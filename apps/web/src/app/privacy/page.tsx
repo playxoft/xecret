@@ -35,8 +35,8 @@ const TITLE = 'Privacy policy';
 const DESCRIPTION =
   'What xecret stores, what our encryption model does and does not protect, who else processes it, how long we keep it, and how to exercise your rights.';
 
-const UPDATED = '2026-11-28';
-const EFFECTIVE = '2026-11-28';
+const UPDATED = '2026-12-01';
+const EFFECTIVE = '2026-12-01';
 
 const CANONICAL = absoluteUrl('/privacy');
 
@@ -622,7 +622,7 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 28 November 2026 is not a material change. It names the company that operates
+        The version of 1 December 2026 is not a material change. It names the company that operates
         xecret and how to reach it, and it sets how long deleted data is kept (30 days, then erased,
         under <LegalLink href="#retention">How long we keep it</LegalLink>), where the version
         before it left that period to be decided. It also describes the end-to-end encryption the

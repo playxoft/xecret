@@ -32,7 +32,7 @@ const TITLE = 'Terms of service';
 const DESCRIPTION =
   'The terms for the hosted xecret service: availability and change, plans and billing, your account and your tokens, the AGPL and MIT licences, and liability.';
 
-const UPDATED = '2026-11-28';
+const UPDATED = '2026-12-01';
 /**
  * The day it was written: this version says a plan covers the one organisation
  * it is bought for, gives every account two free organisations rather than one,
@@ -46,7 +46,7 @@ const UPDATED = '2026-11-28';
  * company and the encryption; 3 November 2026, the plan limits) are in
  * §Changes too.
  */
-const EFFECTIVE: string | null = '2026-11-28';
+const EFFECTIVE: string | null = '2026-12-01';
 
 const CANONICAL = absoluteUrl('/terms');
 
@@ -442,7 +442,7 @@ function sectionsFor(paymentsLive: boolean): readonly LegalSection[] {
         // says about trials still follows the clauses it describes, which
         // render only once payments are live.
         <>
-          The version of 28 November 2026 is not a material change. It says that a plan covers the
+          The version of 1 December 2026 is not a material change. It says that a plan covers the
           one organisation it is bought for, with every organisation on a paid plan billed on its
           own. Before it, how many organisations an account could hold followed the best plan among
           the ones it had created: one on Free, three on Pro and ten on Team. Now every account gets
