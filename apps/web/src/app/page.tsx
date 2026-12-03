@@ -206,7 +206,7 @@ const FAQ: readonly ConditionalFaqItem[] = [
   {
     question: 'Can xecret read my secrets?',
     answer:
-      'No. Secret values and notes are end-to-end encrypted: they are encrypted on your device, in the browser or the CLI, under a key that is shared only with the teammates and service tokens you give access to. We store ciphertext and never hold a key that opens it, so a breach of our database, our own staff, or an order to hand data over cannot produce your values. Secret names, project names and the audit log are not encrypted, and the trust model lists exactly what we can see. The one exception is an older environment created before end-to-end encryption became the default: it stays on server-side encryption, which we can decrypt, until its values are moved to a new environment, and its key settings say so.',
+      'No. Secret values and notes are end-to-end encrypted: they are encrypted on your device, in the browser or the CLI, under a key that is shared only with the teammates and service tokens you give access to. We store ciphertext and never hold a key that opens it, so a breach of our database, our own staff, or an order to hand data over cannot produce your values. Secret names, project names and the audit log are not encrypted, and the trust model lists exactly what we can see. The one exception is an older environment created before end-to-end encryption became the default and not yet upgraded: it still uses server-side encryption, which we can decrypt, and says so on screen. An owner or admin can upgrade it to end-to-end encryption in place, from the environment itself.',
   },
   {
     question: 'Do I have to change my application code?',
@@ -625,7 +625,8 @@ export default async function LandingPage() {
             That means we <span className="text-fg font-medium">cannot</span> read your secrets: not
             from a database backup, not with our own production access, and not if we are ordered to
             hand data over. Names are the exception: they stay unencrypted so the dashboard can list
-            and search them, so keep secrets out of the names you give things.
+            and search them, so keep secrets out of the names you give things. The other is an older
+            environment not yet upgraded to end-to-end encryption, which says so on screen.
           </p>
           <div className="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-sm">
             <Link href="/docs/security/trust-model" className={QUIET_LINK}>

@@ -35,8 +35,8 @@ const TITLE = 'Privacy policy';
 const DESCRIPTION =
   'What xecret stores, what our encryption model does and does not protect, who else processes it, how long we keep it, and how to exercise your rights.';
 
-const UPDATED = '2026-12-01';
-const EFFECTIVE = '2026-12-01';
+const UPDATED = '2026-12-03';
+const EFFECTIVE = '2026-12-03';
 
 const CANONICAL = absoluteUrl('/privacy');
 
@@ -224,7 +224,8 @@ const SECTIONS: readonly LegalSection[] = [
         you lose your passphrase, every recovery code and every passkey, we cannot recover your
         vault either. A teammate can share your environments with you again.
       </>,
-      'One exception, stated as plainly. An environment created before end-to-end encryption became the default uses server-side encryption: its values are encrypted under a key our server unwraps with the service’s root key, so we can decrypt them, and importing a .env file into one sends the file to us to parse. The environment’s key settings in the dashboard say so. It cannot be converted in place: create a new environment, move the values across (which encrypts them on your device), and delete the old one. Every environment created since is end-to-end encrypted from its first key.',
+      'One exception, stated as plainly. An environment created before end-to-end encryption became the default, and not yet upgraded, uses server-side encryption: its values are encrypted under a key our server unwraps with the service’s root key, so we can decrypt them, and importing a .env file into one sends the file to us to parse. The environment says so above its values and in its key settings. An owner or admin can upgrade it in place: their browser reads every value once, re-encrypts all of it under a new key the server never holds, and sends back only ciphertext, and the server then deletes the key it held. Every environment created since is end-to-end encrypted from its first key.',
+      'An upgrade does not reach into our backups. A database backup taken before it still holds that environment’s old ciphertext and the server’s old key for it until the backup rotates, so until then the values as they stood on the day of the upgrade could be recovered from it by us. Nothing written after the upgrade can.',
       'What is not encrypted the way values are: the names of your secrets, organisations, projects and environments; membership, roles and access grants; audit metadata; and everything in the request logs. Those are readable by us and by anybody who obtains the database. The values are not.',
       <>
         The guarantee rests on the code that does the encrypting. The CLI is open source and its
@@ -622,17 +623,26 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 1 December 2026 is not a material change. It names the company that operates
-        xecret and how to reach it, and it sets how long deleted data is kept (30 days, then erased,
-        under <LegalLink href="#retention">How long we keep it</LegalLink>), where the version
-        before it left that period to be decided. It also describes the end-to-end encryption the
-        product already uses, under{' '}
-        <LegalLink href="#trust-model">What our encryption protects</LegalLink>, and lists the vault
-        key material that comes with it: material we already held, none of which we can open. Under{' '}
-        <LegalLink href="#cookies">Cookies and browser storage</LegalLink>, it now says that the
+        The version of 3 December 2026 is not a material change. It corrects what{' '}
+        <LegalLink href="#trust-model">What our encryption protects</LegalLink> said about an older
+        environment still on server-side encryption: an owner or admin can now upgrade one to
+        end-to-end encryption in place, where the version before said it could not be converted, and
+        it says what such an upgrade leaves in our database backups. What we can read is no wider
+        than the version before it said; why we process data, who processes it for us, and your
+        rights are unchanged.
+      </>,
+      <>
+        The version of 1 December 2026 was not a material change either. It named the company that
+        operates xecret and how to reach it, and it set how long deleted data is kept (30 days, then
+        erased, under <LegalLink href="#retention">How long we keep it</LegalLink>), where the
+        version before it left that period to be decided. It also described the end-to-end
+        encryption the product already used, under{' '}
+        <LegalLink href="#trust-model">What our encryption protects</LegalLink>, and listed the
+        vault key material that comes with it: material we already held, none of which we can open.
+        Under <LegalLink href="#cookies">Cookies and browser storage</LegalLink>, it said that the
         entries this site keeps in your browser name organisations and projects by their identifiers
-        rather than their slugs. What we can read is narrower than the version before it said, not
-        wider; why we process data, who processes it for us, and your rights are unchanged.
+        rather than their slugs. What we can read was narrower than the version before it said, not
+        wider; why we process data, who processes it for us, and your rights were unchanged.
       </>,
       <>
         This page lives in the same repository as the product, so its history is the git history:

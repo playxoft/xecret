@@ -251,9 +251,10 @@ function ExplainStep({
     <div className="flex flex-col gap-4">
       <div className="text-fg-muted flex flex-col gap-3 text-sm leading-6">
         <p>
-          Everything you store in xecret is encrypted on your device before it leaves it. The key
+          Your secret values and notes are encrypted on your device before they leave it. The key
           comes from a <span className="text-fg">master passphrase</span> only you know. We never
-          see it and can&apos;t recreate it.
+          see it and can&apos;t recreate it. Secret names are not encrypted, so keep anything
+          confidential out of a name.
         </p>
         <p>
           That privacy has one honest catch: if you forget your passphrase, we can&apos;t reset it.

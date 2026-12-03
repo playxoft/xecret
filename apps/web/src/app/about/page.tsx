@@ -348,7 +348,7 @@ const FAQ: readonly ConditionalFaqItem[] = [
   {
     question: 'Can you read my secrets?',
     answer:
-      'No. Secret values and notes are encrypted on your device, in the browser or the CLI, under a key generated for each environment and shared only with the members and service tokens you give access to. We store ciphertext and hold no key that opens it, so neither our staff nor anyone who obtains our database can read your values. What we can see (secret names, project and environment names, and the audit log) is listed plainly in the trust model. The one exception is an older environment created before end-to-end encryption became the default: it stays on server-side encryption, which we can decrypt, until its values are moved to a new environment, and its key settings say so.',
+      'No. Secret values and notes are encrypted on your device, in the browser or the CLI, under a key generated for each environment and shared only with the members and service tokens you give access to. We store ciphertext and hold no key that opens it, so neither our staff nor anyone who obtains our database can read your values. What we can see (secret names, project and environment names, and the audit log) is listed plainly in the trust model. The one exception is an older environment created before end-to-end encryption became the default and not yet upgraded: it still uses server-side encryption, which we can decrypt, and says so on screen. An owner or admin can upgrade it to end-to-end encryption in place, from the environment itself.',
   },
   {
     question: 'How do you make money?',

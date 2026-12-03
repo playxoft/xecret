@@ -47,6 +47,19 @@ We can see secret *names*, who read what and when, and your account details.
 The full list, and the limits of the guarantee, are in
 [what xecret can and cannot see](security/trust-model.md).
 
+The one exception is an environment created before end-to-end encryption
+became the default and not yet upgraded. It still uses server-side encryption,
+which we can decrypt, and it says so on screen. An owner or admin can
+[upgrade it in place](security/trust-model.md#environments-created-before-end-to-end-encryption).
+
+### Is xecret zero-knowledge?
+
+For secret values and notes, yes: they are encrypted and decrypted only on
+your devices, and we hold no key that opens them. Not for everything: secret
+names and other metadata are deliberately left unencrypted, so that listing
+and search stay fast. The trust model lists what is
+[built, partly built and planned](security/trust-model.md#what-is-built-and-what-is-not-yet).
+
 ### What happens if your database is breached?
 
 The attacker gets ciphertext, and the names and metadata beside it. The keys

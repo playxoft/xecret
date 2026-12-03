@@ -86,7 +86,9 @@ What the server does see: secret **names**, project and environment names,
 members, the audit log of who read what, and billing details. Names are
 deliberately plaintext so listing and search stay server-side. And the
 guarantee has edges: the dashboard is JavaScript we serve, public keys are
-trusted on first use, grant signatures are not yet verified. We list them
+trusted on first use, grant signatures are not yet verified, and an older
+environment not yet upgraded to end-to-end encryption is one the server can
+still decrypt. We list them
 rather than bury them: [what xecret can and cannot see](https://xecret.playxoft.com/docs/security/trust-model) ·
 [ADR 0009](docs/adr/0009-zero-knowledge-encryption.md) ·
 [crypto spec](docs/security/e2ee-crypto-spec.md) ·

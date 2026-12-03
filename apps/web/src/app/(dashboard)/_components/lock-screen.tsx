@@ -134,7 +134,7 @@ export function LockScreen({ status, user, onUnlocked }: LockScreenProps) {
           description={
             configured
               ? frame.description
-              : `Signed in as ${user.email}. A master passphrase encrypts everything you store, on your device, before it leaves it.`
+              : `Signed in as ${user.email}. A master passphrase protects the keys that encrypt your secret values, on your device, before they leave it.`
           }
         >
           <div className="flex flex-col gap-6">
