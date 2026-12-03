@@ -18,6 +18,16 @@
 # and no build; the action reads the pull request's metadata through the API and
 # writes a signature file. If a step that runs contributor code is ever added
 # here, this trigger has to change with it.
+#
+# ── The repository policy this trigger depends on ──
+# Since 2 December 2026 GitHub blocks `pull_request_target` on public
+# repositories unless an Actions policy allows it; every run here then ends in
+# "startup failure" with no job, and because this check is required, no pull
+# request can merge without --admin. Repository policy 20990 ("CLA bot: allow
+# its pull_request_target trigger", Settings → Actions → Policies) allows this
+# file's two triggers, `pull_request_target` and `issue_comment`, and targets
+# this file alone. Renaming this file, or adding a trigger, needs the policy
+# updated to match: `gh api repos/playxoft/xecret/actions/policies/20990`.
 name: CLA
 
 on:
