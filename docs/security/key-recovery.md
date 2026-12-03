@@ -3,11 +3,21 @@
 **Status:** Required before any cryptographic code is written. This is a hard gate on Phase 2.
 **Owner:** Nitheesh (Playxoft) · **Last drill:** _never (schedule before first production key)_
 
+> **What this key protects today.** This runbook was written before end-to-end encryption
+> ([ADR 0009](../adr/0009-zero-knowledge-encryption.md)). Secret values and notes in an
+> end-to-end encrypted environment are not protected by the Root KEK and no server key opens
+> them. The Root KEK now protects only the server's own operational secrets (webhook signing
+> secrets, for example) and any environment created before end-to-end encryption that has not
+> been upgraded in place. The hierarchy in §1 and the impacts below apply to those alone. The
+> ceremony, escrow and drill still apply in full.
+
 ---
 
 ## Read this first
 
-If the Root KEK is lost, **every customer's secrets become permanently unrecoverable.**
+If the Root KEK is lost, **every webhook signing secret, and every environment still on
+server-side encryption, becomes permanently unrecoverable.** End-to-end encrypted values are
+unaffected.
 
 A database backup does not help. The backup contains ciphertext, and ciphertext without its
 key is indistinguishable from random noise. There is no vendor to call, no support ticket, no
@@ -160,7 +170,8 @@ is *also* gone, go to §4.4.
 5. Full incident report. Rotate the Root KEK (§6), because the key has been handled by humans.
 
 ### 4.5 Root KEK suspected compromised
-**Impact:** assume all customer secrets are readable by the attacker.
+**Impact:** assume every environment still on server-side encryption, and the server's own
+operational secrets, are readable by the attacker. End-to-end encrypted values are not.
 **Action:**
 1. Rotate the Root KEK immediately (§6). This is fast, because it only re-wraps org keys.
 2. Notify all customers. They must rotate the underlying credentials themselves; xecret

@@ -99,8 +99,10 @@ The limits of the guarantee, stated as plainly as the guarantee itself:
   environment as end-to-end encrypted it refuses a later downgrade; a client at
   first contact cannot detect one.
 - **Environments created before end-to-end encryption shipped** still use
-  server-side envelope encryption until they are moved, and their values can
-  be decrypted by the server.
+  server-side envelope encryption until an owner or admin upgrades them in
+  place, and their values can be decrypted by the server. A database backup
+  taken before an upgrade keeps the old ciphertext and the server's old key
+  for it until the backup rotates.
 - **Exfiltration by someone with legitimate access.** Anyone an environment is
   shared with can read it. Audit logs make it detectable, not preventable, and
   rotating an environment's key after removing someone cannot un-read what they

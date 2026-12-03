@@ -336,7 +336,7 @@ const FAQ: readonly ConditionalFaqItem[] = [
   {
     question: 'Is xecret zero-knowledge?',
     answer:
-      'Yes, for the values and notes you store. Every environment has its own data key, generated in your browser and sealed only to the members and service tokens you give access to, and values are encrypted and decrypted on your device, in the browser or the CLI. We hold no key that opens them, so xecret cannot read your secrets. Secret names, project and environment names and the audit log are not encrypted, so that listing and search stay fast. The trust model lists everything we can see. The one exception is an older environment created before end-to-end encryption became the default: it stays on server-side encryption, which we can decrypt, until its values are moved to a new environment, and its key settings say so.',
+      'Yes, for the values and notes you store. Every environment has its own data key, generated in your browser and sealed only to the members and service tokens you give access to, and values are encrypted and decrypted on your device, in the browser or the CLI. We hold no key that opens them, so xecret cannot read your secrets. Secret names, project and environment names and the audit log are not encrypted, so that listing and search stay fast. The trust model lists everything we can see. The one exception is an older environment created before end-to-end encryption became the default and not yet upgraded: it still uses server-side encryption, which we can decrypt, and says so on screen. An owner or admin can upgrade it to end-to-end encryption in place, from the environment itself.',
   },
   {
     question: 'Do I still need a .env file?',

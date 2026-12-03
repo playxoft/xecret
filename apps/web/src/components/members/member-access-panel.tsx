@@ -242,8 +242,8 @@ export function MemberAccessPanel({
       {keyNotice ? (
         <Alert tone="info" title="Access changed, but the keys have not caught up yet">
           <p>
-            Every environment is end-to-end encrypted, so access and keys are two separate things.
-            An environment they can now read is one they hold <strong>no key</strong> for until
+            In an end-to-end encrypted environment, access and keys are two separate things. An
+            environment they can now read is one they hold <strong>no key</strong> for until
             somebody who does shares it. They will see “waiting for a teammate” until then, and a
             prompt appears on that environment for whoever can help.
           </p>

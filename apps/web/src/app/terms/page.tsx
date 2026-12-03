@@ -32,21 +32,18 @@ const TITLE = 'Terms of service';
 const DESCRIPTION =
   'The terms for the hosted xecret service: availability and change, plans and billing, your account and your tokens, the AGPL and MIT licences, and liability.';
 
-const UPDATED = '2026-12-01';
+const UPDATED = '2026-12-03';
 /**
- * The day it was written: this version says a plan covers the one organisation
- * it is bought for, gives every account two free organisations rather than one,
- * holds a later Free one until it is bought a plan, and moves Team's project
- * ceiling to 60. When it was written no organisation was on a paid plan billed
- * through live payments (the only paid ones were one in Dodo's test mode and
- * one complimentary grant), so it changes nothing anybody pays for, which is
- * why §Changes says it is not a material change. Ship it the day it is
- * deployed: if the build carrying it goes out later, move both dates to that
- * day. The versions before it (27 November, the trials; 23 November, the
- * company and the encryption; 3 November 2026, the plan limits) are in
- * §Changes too.
+ * The day it was written: this version corrects what §Your content says about
+ * an older environment on server-side encryption, which an owner or admin can
+ * now upgrade in place rather than move to a new environment. It changes no
+ * obligation on either side, which is why §Changes says it is not a material
+ * change. Ship it the day it is deployed: if the build carrying it goes out
+ * later, move both dates to that day. The versions before it (1 December, one
+ * plan per organisation; 27 November, the trials; 23 November, the company and
+ * the encryption; 3 November 2026, the plan limits) are in §Changes too.
  */
-const EFFECTIVE: string | null = '2026-12-01';
+const EFFECTIVE: string | null = '2026-12-03';
 
 const CANONICAL = absoluteUrl('/terms');
 
@@ -222,12 +219,13 @@ function sectionsFor(paymentsLive: boolean): readonly LegalSection[] {
           Read <LegalLink href="/docs/security/trust-model">the trust model</LegalLink> first.
           Secret values and notes are end-to-end encrypted: they are encrypted on your devices, and
           we hold no key that can decrypt them. The exception is an environment created before
-          end-to-end encryption became the default: it stays on server-side encryption, which we can
-          decrypt, until you move its values to a new environment, and its key settings say so.
-          Secret names, structure and audit history are not encrypted that way, so keep anything
-          confidential out of a name. And because we cannot decrypt your values, we cannot recover
-          them either: if everybody who holds an environment&rsquo;s key loses access to it, its
-          values are gone, for us as much as for you.
+          end-to-end encryption became the default and not yet upgraded: it still uses server-side
+          encryption, which we can decrypt, until an owner or admin upgrades it to end-to-end
+          encryption in place, and it says so on screen. Secret names, structure and audit history
+          are not encrypted that way, so keep anything confidential out of a name. And because we
+          cannot decrypt your values, we cannot recover them either: if everybody who holds an
+          environment&rsquo;s key loses access to it, its values are gone, for us as much as for
+          you.
         </>,
       ],
     },
@@ -442,17 +440,25 @@ function sectionsFor(paymentsLive: boolean): readonly LegalSection[] {
         // says about trials still follows the clauses it describes, which
         // render only once payments are live.
         <>
-          The version of 1 December 2026 is not a material change. It says that a plan covers the
-          one organisation it is bought for, with every organisation on a paid plan billed on its
-          own. Before it, how many organisations an account could hold followed the best plan among
-          the ones it had created: one on Free, three on Pro and ten on Team. Now every account gets
-          two Free organisations and as many paid ones as it pays for. That is one more for an
-          account on Free alone, and can be fewer for an account that held a paid plan, whose
-          organisations beyond its paid ones and two Free ones now need plans of their own. A Free
-          organisation past the two can still be created, and waits for a paid plan before it can be
-          changed. It also sets Team at 60 projects. When it was published no organisation was on a
-          paid plan billed through live payments, and no account held more than one Free
-          organisation it had created, so it changes nothing anybody pays for or already holds.
+          The version of 3 December 2026 is not a material change. It corrects what{' '}
+          <LegalLink href="#your-data">Your content, and your own compliance</LegalLink> said about
+          an older environment still on server-side encryption: an owner or admin can now upgrade
+          one to end-to-end encryption in place, where the version before it said its values had to
+          be copied out by hand. Nothing anybody pays for, holds or has agreed to changes.
+        </>,
+        <>
+          The version of 1 December 2026 was not a material change either. It said that a plan
+          covers the one organisation it is bought for, with every organisation on a paid plan
+          billed on its own. Before it, how many organisations an account could hold followed the
+          best plan among the ones it had created: one on Free, three on Pro and ten on Team. Now
+          every account gets two Free organisations and as many paid ones as it pays for. That is
+          one more for an account on Free alone, and can be fewer for an account that held a paid
+          plan, whose organisations beyond its paid ones and two Free ones now need plans of their
+          own. A Free organisation past the two can still be created, and waits for a paid plan
+          before it can be changed. It also set Team at 60 projects. When it was published no
+          organisation was on a paid plan billed through live payments, and no account held more
+          than one Free organisation it had created, so it changed nothing anybody pays for or
+          already holds.
         </>,
         <>
           The version of 27 November 2026 was not a material change either.{' '}

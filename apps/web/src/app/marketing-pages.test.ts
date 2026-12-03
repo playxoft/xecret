@@ -180,6 +180,45 @@ describe('no page still publishes the retired lineup', () => {
   });
 });
 
+describe('every page describes an older environment the way the product handles it', () => {
+  // An environment created before end-to-end encryption can be upgraded in
+  // place since #175, but the marketing pages, the terms and the privacy policy
+  // went on telling owners to move its values to a new environment, while the
+  // trust model and the dashboard said "upgrade". Each of these strings was
+  // live on the site.
+  // The vault screens said "everything you store" is encrypted on your device,
+  // which secret names are not.
+  const REPO = join(import.meta.dirname, '..', '..', '..', '..');
+  const OTHERS = [
+    join(import.meta.dirname, 'llms.txt', 'route.ts'),
+    join(import.meta.dirname, '(dashboard)', '_components', 'lock-screen.tsx'),
+    join(import.meta.dirname, '..', 'components', 'vault', 'vault-setup.tsx'),
+    join(REPO, 'apps', 'web', 'public', 'docs', 'faq.md'),
+    join(REPO, 'apps', 'web', 'public', 'docs', 'security', 'trust-model.md'),
+    join(REPO, 'SECURITY.md'),
+    join(REPO, 'README.md'),
+  ].map((path) => readFileSync(path, 'utf8'));
+  const EVERYWHERE = [ALL, ...OTHERS].join('\n');
+
+  it.each([
+    ['moving values to a new environment', /moved to a new environment|move its values to a new/],
+    ['waiting until values are moved', /until (its |their )?values are moved|until they are moved/],
+    ['an environment that cannot be converted', /cannot be converted in place/],
+    ['everything stored being encrypted', /everything you store/i],
+  ])('never describes %s', (_label, pattern) => {
+    expect(EVERYWHERE).not.toMatch(pattern);
+  });
+
+  it('every page that names the exception says it can be upgraded in place', () => {
+    for (const [page, source] of SOURCES) {
+      if (!source.includes('server-side encryption')) continue;
+      expect(source, `${page} names the exception without the upgrade`).toMatch(
+        /upgrades?\s+(it|one|them)(\s+to\s+end-to-end\s+encryption)?\s+in\s+place/,
+      );
+    }
+  });
+});
+
 describe('every page that states a price states the current one', () => {
   // The pages that quote figures at all. `/privacy` states retention but no
   // price, so it is checked in the retention suite instead.

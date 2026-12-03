@@ -3,7 +3,7 @@ title: What xecret can and cannot see
 navTitle: Trust model
 description: Secret values are end-to-end encrypted, so xecret cannot read them. The key hierarchy, what each kind of breach yields, what we can see, and where the guarantee stops.
 keywords: [end-to-end encrypted secret manager, zero knowledge secrets, secret manager security, aes-256-gcm, x25519, key hierarchy, threat model]
-updated: 2026-11-22
+updated: 2026-12-03
 ---
 
 A security product that overstates its guarantees has broken the only thing it
@@ -105,7 +105,7 @@ emails you an encrypted archive of it first. See
 | An attacker who gets… | Gets |
 |---|---|
 | A database backup | **Ciphertext.** Plus the metadata listed below, and the wrapped keys, which let them try guesses at each person's passphrase offline, at Argon2id's cost per guess. A strong passphrase holds; a weak one may not. |
-| The database *and* our root key | The same. The root key protects the server's own operational secrets, such as webhook signing secrets, and opens no end-to-end encrypted value. |
+| The database *and* our root key | The same, for every end-to-end encrypted environment. The root key protects the server's own operational secrets, such as webhook signing secrets, and opens no end-to-end encrypted value. It does open an [older environment](#environments-created-before-end-to-end-encryption) not yet upgraded. |
 | Somebody inside xecret, or a court order | The same again. We hold no key to hand over. |
 | Your CLI token | On its own: the ciphertext you can reach, and your passphrase wrap to guess against offline. With the key the CLI keeps in your OS keychain (or, where there is none, its 0600 credentials file) as well: everything you can read. Revoke it; every use is audited. |
 | A CI service token | One environment of one project: the server scopes the token to it, and the token can open only that environment's key. Read-only unless you made it otherwise. |
@@ -248,6 +248,28 @@ whose CLI cached the environment before the upgrade keeps that offline copy
 until its next successful read replaces it, or until `xecret cache clear`; the
 CLI refuses to serve it once it has seen the environment as end-to-end
 encrypted.
+
+## What is built, and what is not yet
+
+Every protection on this page, and where it stands today. *Partly built* means
+it works, with its gap named beside it.
+
+| Protection | Status |
+|---|---|
+| Values and notes encrypted and decrypted only on your devices | **Built** |
+| Each ciphertext bound to its organisation, environment, secret and version | **Built** |
+| CI service tokens that decrypt on the runner | **Built** |
+| Unlocking with a passphrase, a passkey or a recovery code, with no escrow copy | **Built** |
+| Every value fetched, and every denial, written to an append-only audit log | **Built** |
+| Upgrading an older environment to end-to-end encryption in place | **Built** |
+| CLI releases signed with cosign | **Built** |
+| A warning when a teammate's public key changes | **Partly built.** The dashboard remembers each key it has sealed to, warns when one changes, and shows fingerprints to compare. A key seen for the first time is trusted. |
+| Refusing an environment that stops reporting end-to-end encryption | **Partly built.** Only once a client has seen it end-to-end encrypted. |
+| Rotating an environment's key after removing a member | **Partly built.** Rotation works, but the dashboard does not prompt for it on removal yet, so make it part of offboarding. |
+| Checking grant signatures | **Planned.** Every grant is signed today; clients do not check the signatures yet. |
+| Detecting an older value or key served as the current one | **Planned.** |
+| Dashboard builds you can verify independently (signed and reproducible) | **Planned.** |
+| An independent security audit | **Not done yet.** |
 
 ## What xecret does not protect you from
 

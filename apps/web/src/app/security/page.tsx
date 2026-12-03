@@ -398,7 +398,7 @@ const FAQ: readonly FaqItem[] = [
   {
     question: 'Can xecret read my secrets?',
     answer:
-      'No. Secret values and notes are encrypted on your device, in the browser or the CLI, under a key generated for each environment and sealed only to the members and service tokens you give access to. We store ciphertext and hold no key that opens it, so neither our staff nor anyone who obtains our database can read your values. We can see secret names, organisation, project and environment names, members, and the audit log. The one exception is an older environment created before end-to-end encryption became the default: it stays on server-side encryption, which we can decrypt, until its values are moved to a new environment, and its key settings say so.',
+      'No. Secret values and notes are encrypted on your device, in the browser or the CLI, under a key generated for each environment and sealed only to the members and service tokens you give access to. We store ciphertext and hold no key that opens it, so neither our staff nor anyone who obtains our database can read your values. We can see secret names, organisation, project and environment names, members, and the audit log. The one exception is an older environment created before end-to-end encryption became the default and not yet upgraded: it still uses server-side encryption, which we can decrypt, and says so on screen. An owner or admin can upgrade it to end-to-end encryption in place, from the environment itself.',
   },
   {
     question: 'What would an attacker get from xecret’s database?',
@@ -577,9 +577,9 @@ export default function SecurityPage() {
               </div>
               <p className="border-line-subtle text-fg-muted border-t p-5 text-sm leading-6 sm:p-6">
                 <span className="text-fg font-medium">One exception, stated plainly.</span> An older
-                environment created before end-to-end encryption became the default stays on
-                server-side encryption, which we can decrypt, until its values are moved to a new
-                environment, and its key settings say so.
+                environment created before end-to-end encryption became the default, and not yet
+                upgraded, still uses server-side encryption, which we can decrypt, and says so on
+                screen. An owner or admin can upgrade it to end-to-end encryption in place.
               </p>
             </div>
           </Reveal>
