@@ -14,8 +14,10 @@ import {
 import type { SettingsSectionGroup } from './settings-sections';
 
 /**
- * The frame every settings area shares — the account's, an organisation's and
- * an environment's — so the three look and behave as one thing.
+ * The frame the account's settings and an organisation's share, so the two
+ * look and behave as one thing. An environment's settings open in a dialog
+ * over the environment page instead (`EnvironmentSettingsDialog`), with the
+ * same sections as tabs.
  *
  * The area's heading on top; under it, the list of the area's sections beside
  * whichever one is open, and only that one. See `settings-sections.ts` for why

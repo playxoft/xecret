@@ -58,7 +58,6 @@ const { modeIsAllowed, modePinKey, readModePins, recordModePin } =
   await import('@/components/envkeys/pins');
 const { ProjectScreen } = await import('./project-screen');
 const { EnvironmentScreen } = await import('./environment-screen');
-const { EnvironmentSettingsLayout } = await import('./environment-settings-screen');
 const projectPage = await import('../app/[orgId]/[projectId]/page');
 const environmentPage = await import('../app/[orgId]/[projectId]/[envSlug]/page');
 const settingsLayout = await import('../app/[orgId]/[projectId]/[envSlug]/settings/layout');
@@ -102,9 +101,15 @@ describe('which project addresses take the redirect', () => {
     expect(environment.type).toBe(EnvironmentScreen);
     expect(environment.props).toMatchObject({ projectId: PROJECT_ID, envSlug: 'production' });
 
-    const settings = await pageFor(settingsLayout.default, params);
-    expect(settings.type).toBe(EnvironmentSettingsLayout);
-    expect(settings.props).toMatchObject({ projectId: PROJECT_ID, envSlug: 'production' });
+    // The settings' old addresses draw nothing of their own for an id: the
+    // section beneath redirects to the environment's page with the dialog
+    // open (`environment-settings-dialog.test.ts`).
+    const section = createElement('p', null, 'the section');
+    const settings = await settingsLayout.default({
+      params: Promise.resolve(params),
+      children: section,
+    } as never);
+    expect(settings).toBe(section);
   });
 
   it('treats only the canonical spelling as an id', async () => {

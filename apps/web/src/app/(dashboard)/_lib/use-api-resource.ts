@@ -55,13 +55,51 @@ export interface ApiResource<T> {
    * of the page, which is a worse failure than an early "no".
    */
   reload: () => Promise<void>;
+  /**
+   * Re-runs the request in the background: what is on screen stays there while
+   * it runs, and stays there if it fails (`resourceAfterFailure`).
+   *
+   * For a re-read nobody asked to watch, after a change made somewhere else on
+   * the page. A failure there must not take the page with it: the environment
+   * page draws its table only while the project reads, and a re-read of the
+   * project that failed after a settings change swapped the table, and every
+   * value staged in it, for a retry state. It is not silent about it, though:
+   * the data is marked `stale`, for the page to say so, and the promise answers
+   * whether the new data landed, for a caller that has a reason to try again.
+   */
+  refresh: () => Promise<boolean>;
+  /**
+   * The data on screen is from before a background `refresh` that failed. Clear
+   * again once any read lands.
+   */
+  stale: boolean;
 }
 
-interface ResourceState<T> {
+/** A resource as it sits in state. */
+export interface ResourceState<T> {
   /** The path this outcome describes. `null` until the first response lands. */
   path: string | null;
   data: T | null;
   error: unknown;
+  /** Kept through a failed background refresh: see `ApiResource.stale`. */
+  stale?: boolean;
+}
+
+/**
+ * The resource after a read of `path` failed with `cause`: the failure, in
+ * place of the data, except for a background `refresh` of data already on
+ * screen, which keeps the data, the same object, and marks it stale.
+ */
+export function resourceAfterFailure<T>(
+  current: ResourceState<T>,
+  path: string,
+  cause: unknown,
+  background: boolean,
+): ResourceState<T> {
+  if (background && current.path === path && current.data !== null) {
+    return { ...current, stale: true };
+  }
+  return { path, data: null, error: cause };
 }
 
 /**
@@ -84,14 +122,17 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
    * attempt's response — resolving the caller against the very data it asked to
    * have replaced.
    */
-  const waiting = useRef<{ attempt: number; resolve: () => void }[]>([]);
+  const waiting = useRef<{ attempt: number; resolve: (landed: boolean) => void }[]>([]);
   const nextAttempt = useRef(0);
+  /** The attempts `refresh` asked for, whose failure keeps what is on screen. */
+  const background = useRef(new Set<number>());
 
-  const settle = useCallback((completed: number) => {
+  // `landed` is whether a response was handed to state; `refresh` passes it on.
+  const settle = useCallback((completed: number, landed = false) => {
     const pending = waiting.current;
     waiting.current = pending.filter((waiter) => waiter.attempt > completed);
     for (const waiter of pending) {
-      if (waiter.attempt <= completed) waiter.resolve();
+      if (waiter.attempt <= completed) waiter.resolve(landed);
     }
   }, []);
 
@@ -119,13 +160,14 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
         if (controller.signal.aborted) return;
         setState({ path, data, error: null });
         setReloading(false);
-        settle(attempt);
+        settle(attempt, true);
       })
       .catch((cause: unknown) => {
         // An abort is this effect cleaning up after itself, not a failure the
         // user should be told about.
         if (controller.signal.aborted) return;
-        setState({ path, data: null, error: cause });
+        const quietly = background.current.has(attempt);
+        setState((current) => resourceAfterFailure(current, path, cause, quietly));
         setReloading(false);
         // A failed refresh settles its waiters too. They asked "is the answer
         // current yet", and "the server would not say" is an answer — leaving
@@ -171,6 +213,19 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
     setAttempt(target);
 
     return new Promise<void>((resolve) => {
+      waiting.current.push({ attempt: target, resolve: () => resolve() });
+    });
+  }, []);
+
+  const refresh = useCallback(() => {
+    // As `reload`, without the visible part: nothing on screen says a
+    // background re-read is running, and a failure of it keeps what is there.
+    nextAttempt.current += 1;
+    const target = nextAttempt.current;
+    background.current.add(target);
+    setAttempt(target);
+
+    return new Promise<boolean>((resolve) => {
       waiting.current.push({ attempt: target, resolve });
     });
   }, []);
@@ -182,5 +237,7 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
     error: describesCurrentPath ? state.error : null,
     loading: path !== null && (!describesCurrentPath || reloading),
     reload,
+    refresh,
+    stale: describesCurrentPath && state.stale === true,
   };
 }

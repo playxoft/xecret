@@ -48,6 +48,12 @@ import { apiPath, appPath, withQuery } from '../_lib/paths';
 import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
+import {
+  EnvironmentSettingsDialog,
+  SettingsCatchUpNotice,
+  useProductionMark,
+} from './environment-settings-screen';
+import type { EnvironmentSettingsChange } from './environment-settings-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization } from './session';
 
@@ -216,7 +222,10 @@ export function EnvironmentScreen({
     );
   }
 
-  const isProduction = environment?.isProduction ?? false;
+  // The project's, or the settings dialog's when that read is newer: the table
+  // confirms production writes by it (`useProductionMark`).
+  const production = useProductionMark(project.data, environment?.isProduction ?? false);
+  const isProduction = production.isProduction;
 
   /**
    * The organisation's secret policy (P19 §8), read once for the whole screen.
@@ -280,6 +289,34 @@ export function EnvironmentScreen({
     setExternalWrites((current) => current + 1);
     secrets.reload();
   }
+
+  /**
+   * A change made in the settings, which open over this page: what it changes
+   * here is read again. The project carries the heading, the production mark
+   * the table confirms by, the parent badge and the export policy. A new key
+   * (rotated, or the environment upgraded to one) is read again by the dialog
+   * through `keys`, which is this page's own; what is left is the listing, and
+   * the values the table holds open under the key that was retired.
+   *
+   * In the background (`refresh`): a re-read nobody here asked for must not
+   * swap the table, and the edits staged in it, for a retry state when it
+   * fails. Stable, so the open dialog is not handed a new one on every render.
+   */
+  const { refresh: refreshProject } = project;
+  const { refresh: refreshSecrets } = secrets;
+  const settingsChanged = useCallback(
+    (change: EnvironmentSettingsChange) => {
+      // Once more if it fails, and then said (`SettingsCatchUpNotice`).
+      void refreshProject().then((landed) => {
+        if (!landed) void refreshProject();
+      });
+      if (change === 'key') {
+        refreshSecrets();
+        setExternalWrites((current) => current + 1);
+      }
+    },
+    [refreshProject, refreshSecrets, setExternalWrites],
+  );
 
   return (
     <SecretPolicyProvider policy={secretPolicy}>
@@ -368,14 +405,23 @@ export function EnvironmentScreen({
                 controls that also act on this environment's secrets. What is
                 left here acts on the *environment*, which is what the page
                 heading is about. */}
-              <Button variant="ghost" size="icon" asChild>
-                <Link
-                  href={appPath.environmentSettings(orgId, projectId, envSlug)}
+              <EnvironmentSettingsDialog
+                orgId={orgId}
+                projectId={projectId}
+                envSlug={envSlug}
+                environmentName={environment?.name ?? envSlug}
+                keys={keys}
+                onChanged={settingsChanged}
+                onEnvironmentRead={production.settingsRead}
+              >
+                <Button
+                  variant="ghost"
+                  size="icon"
                   aria-label={`Settings for ${environment?.name ?? envSlug}`}
                 >
                   <SettingsIcon className="size-4" />
-                </Link>
-              </Button>
+                </Button>
+              </EnvironmentSettingsDialog>
             </>
           }
         />
@@ -400,6 +446,8 @@ export function EnvironmentScreen({
             onStopComparing={() => changeCompared([])}
           />
         ) : null}
+
+        <SettingsCatchUpNotice show={project.stale} onRetry={() => void refreshProject()} />
 
         {/* The key banners sit above the table rather than replacing it: the
           names are plaintext in both modes, so a person waiting for a key share
@@ -615,6 +663,8 @@ interface SecretList {
   /** `null` once every page has been read. */
   loadMore: (() => void) | null;
   reload: () => void;
+  /** Re-reads in the background: a failure keeps the rows (`listingAfterFailure`). */
+  refresh: () => void;
 }
 
 /**
@@ -641,7 +691,8 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
     loadMoreError: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  // Each re-read, and whether it is one nobody on the page asked for.
+  const [request, setRequest] = useState({ attempt: 0, background: false });
 
   const path = apiPath.secrets(orgId, projectId, envSlug);
 
@@ -669,12 +720,15 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         // Not a plain replace: a re-read refused because the session locked
-        // keeps the rows on screen, and the staged edits in the table with them.
-        setState((current) => listingAfterFailure(current, path, cause));
+        // keeps the rows on screen, and the staged edits in the table with them,
+        // and so does any background one.
+        setState((current) =>
+          listingAfterFailure(current, path, cause, { background: request.background }),
+        );
       });
 
     return () => controller.abort();
-  }, [path, attempt]);
+  }, [path, request]);
 
   const describesCurrentEnvironment = state.path === path;
   const cursor = describesCurrentEnvironment ? state.cursor : null;
@@ -721,6 +775,13 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
     loadMoreError: describesCurrentEnvironment ? state.loadMoreError : null,
     loadingMore,
     loadMore: cursor === null ? null : loadMore,
-    reload: useCallback(() => setAttempt((current) => current + 1), []),
+    reload: useCallback(
+      () => setRequest((current) => ({ attempt: current.attempt + 1, background: false })),
+      [],
+    ),
+    refresh: useCallback(
+      () => setRequest((current) => ({ attempt: current.attempt + 1, background: true })),
+      [],
+    ),
   };
 }

@@ -6,7 +6,11 @@ import {
   appPath,
   canonicalOrgAddress,
   canonicalProjectAddress,
+  ENVIRONMENT_SETTINGS_SECTIONS,
+  environmentSettingsSectionFromPath,
+  environmentSettingsSectionFromQuery,
   parseDashboardPath,
+  withEnvironmentSettings,
   withQuery,
 } from './paths';
 
@@ -102,8 +106,12 @@ describe('a project address', () => {
     expect(appPath.environment('acme', PROJECT_ID, 'production')).toBe(
       `/app/acme/${PROJECT_ID}/production`,
     );
+    // The settings open over the environment's own page, the section in the query.
     expect(appPath.environmentSettings('acme', PROJECT_ID, 'production')).toBe(
-      `/app/acme/${PROJECT_ID}/production/settings`,
+      `/app/acme/${PROJECT_ID}/production?settings=general`,
+    );
+    expect(appPath.environmentSettings('acme', PROJECT_ID, 'production', 'policy')).toBe(
+      `/app/acme/${PROJECT_ID}/production?settings=policy`,
     );
   });
 
@@ -328,18 +336,25 @@ describe('the settings sections', () => {
     }
   });
 
-  it('read an environment’s sections as that environment', () => {
-    expect(
-      parseDashboardPath(
-        `${appPath.environmentSettings('acme', 'payments-api', 'production')}/policy`,
-      ),
-    ).toEqual({
+  it('read an environment’s sections as that environment, at the old address and the new', () => {
+    const production = {
       orgId: 'acme',
       projectId: 'payments-api',
       envSlug: 'production',
       isAccountArea: false,
       isAdminArea: false,
-    });
+    };
+    // The address the sections had as pages, which still answers with a
+    // redirect: the shell is already on the right environment while it does.
+    expect(parseDashboardPath('/app/acme/payments-api/production/settings/policy')).toEqual(
+      production,
+    );
+    // The dialog's: the environment's own path, which is all the shell reads.
+    const open = new URL(
+      appPath.environmentSettings('acme', 'payments-api', 'production', 'policy'),
+      'https://xecret.test',
+    );
+    expect(parseDashboardPath(open.pathname)).toEqual(production);
   });
 });
 
@@ -428,5 +443,66 @@ describe('the admin page', () => {
   it('leaves an owner’s promo code beside the rest of billing', () => {
     expect(apiPath.billingPromoCode('acme')).toBe('/api/orgs/acme/billing/promo-code');
     expect(apiPath.billingPromoCodeRedeem('acme')).toBe('/api/orgs/acme/billing/promo-code/redeem');
+  });
+});
+
+/**
+ * An environment's settings open in a dialog over its page, and the address
+ * names the open section: `?settings=policy`. The addresses the sections had
+ * as pages redirect there.
+ */
+describe('an environment’s settings address', () => {
+  const at = (search: string, hash = '') => ({
+    pathname: '/app/acme/payments-api/production',
+    search,
+    hash,
+  });
+
+  it('reads the open section from the query, and nothing as closed', () => {
+    expect(environmentSettingsSectionFromQuery(null)).toBeNull();
+    expect(environmentSettingsSectionFromQuery(undefined)).toBeNull();
+    for (const section of ENVIRONMENT_SETTINGS_SECTIONS) {
+      expect(environmentSettingsSectionFromQuery(section)).toBe(section);
+    }
+  });
+
+  it('opens General for a value that names no section, rather than nothing', () => {
+    for (const value of ['', 'Policy', 'billing', '__proto__', 'policy/']) {
+      expect(environmentSettingsSectionFromQuery(value), value).toBe('general');
+    }
+  });
+
+  it('opens and closes on the address it is at, keeping everything else in it', () => {
+    expect(withEnvironmentSettings(at(''), 'general')).toBe(
+      '/app/acme/payments-api/production?settings=general',
+    );
+    expect(withEnvironmentSettings(at('?settings=general'), 'danger')).toBe(
+      '/app/acme/payments-api/production?settings=danger',
+    );
+    expect(withEnvironmentSettings(at('?settings=policy'), null)).toBe(
+      '/app/acme/payments-api/production',
+    );
+    // Another parameter and a fragment are not the dialog's to drop.
+    expect(withEnvironmentSettings(at('?view=all&settings=policy', '#DB_URL'), null)).toBe(
+      '/app/acme/payments-api/production?view=all#DB_URL',
+    );
+    expect(withEnvironmentSettings(at('?view=all', '#DB_URL'), 'inheritance')).toBe(
+      '/app/acme/payments-api/production?view=all&settings=inheritance#DB_URL',
+    );
+  });
+
+  it('reads the old pages’ addresses as the section each one was', () => {
+    expect(environmentSettingsSectionFromPath(undefined)).toBe('general');
+    expect(environmentSettingsSectionFromPath([])).toBe('general');
+    expect(environmentSettingsSectionFromPath(['encryption'])).toBe('encryption');
+    expect(environmentSettingsSectionFromPath(['inheritance'])).toBe('inheritance');
+    expect(environmentSettingsSectionFromPath(['policy'])).toBe('policy');
+    expect(environmentSettingsSectionFromPath(['danger'])).toBe('danger');
+  });
+
+  it('reads a path below settings that was never a section as nothing, which is a 404', () => {
+    for (const segments of [['nonsense'], ['policy', 'extra'], ['Policy'], ['']]) {
+      expect(environmentSettingsSectionFromPath(segments), segments.join('/')).toBeNull();
+    }
   });
 });

@@ -18,10 +18,10 @@ import { EnvKeyUnavailableState } from './env-key-notice';
 import type { EnvironmentRef } from './env-keys';
 import { PendingSharesBanner } from './pending-shares';
 import { RotationDialog } from './rotation-dialog';
-import { useEnvironmentKeys } from './use-environment-keys';
+import type { EnvironmentKeyHandle } from './use-environment-keys';
 
 /**
- * The environment's key, on its settings page.
+ * The environment's key, in its settings.
  *
  * ── Why rotation lives here as well as in the banner ──
  * The banner on the environment screen fires on `needsRotation` — after somebody
@@ -37,6 +37,17 @@ import { useEnvironmentKeys } from './use-environment-keys';
  * to somebody who may manage the environment, offers the way out: an in-place
  * upgrade to end-to-end encryption (`encryption-upgrade-panel.tsx`), after which
  * the rest of this card appears as it does for every other environment.
+ *
+ * ── Whose reader of the key ──
+ * The environment page's. The settings open in a dialog over that page, which
+ * holds the same key open for its own table and its banners, and two readers
+ * of one key are two answers that can disagree: a share made here left the
+ * page's "waiting for a key" banner counting people who already had one, and
+ * an empty environment the page upgraded on its own left this card offering
+ * an upgrade that had already happened. So the card is handed the page's
+ * `keys` and reads nothing itself: whatever either does to the key, both show.
+ * A rotation or an upgrade is also reported through `onKeyChanged`, for the
+ * page to drop the values its table holds open under the key that was retired.
  */
 export function EnvironmentKeyCard({
   orgId,
@@ -45,18 +56,24 @@ export function EnvironmentKeyCard({
   environmentName,
   isProduction,
   canManage,
+  keys,
+  onKeyChanged,
 }: EnvironmentRef & {
   environmentName: string;
   isProduction: boolean;
   /** Rotation is `environment.update`. Everyone else reads the state only. */
   canManage: boolean;
+  /** The environment page's reader of this environment's key (`useEnvironmentKeys`). */
+  keys: EnvironmentKeyHandle;
+  /** Called once the key has been rotated, or the environment upgraded to one. */
+  onKeyChanged?: () => void;
 }) {
-  const keys = useEnvironmentKeys({
-    orgId,
-    projectId,
-    envSlug,
-  });
   const [rotating, setRotating] = useState(false);
+
+  function keyChanged() {
+    keys.reload();
+    onKeyChanged?.();
+  }
 
   const material = keys.state.status === 'open' ? keys.state.material : null;
   const keyState =
@@ -88,7 +105,7 @@ export function EnvironmentKeyCard({
             isProduction={isProduction}
             canManage={canManage}
             placement="card"
-            onUpgraded={keys.reload}
+            onUpgraded={keyChanged}
           />
         ) : keys.state.status === 'unavailable' ? (
           <EnvKeyUnavailableState reason={keys.state.reason} onRetry={keys.reload} />
@@ -176,7 +193,7 @@ export function EnvironmentKeyCard({
           isProduction={isProduction}
           open={rotating}
           onOpenChange={setRotating}
-          onRotated={keys.reload}
+          onRotated={keyChanged}
         />
       ) : null}
     </Card>
