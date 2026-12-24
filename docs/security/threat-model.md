@@ -936,9 +936,16 @@ webhooks) and three policies. What each could have become, and what stops it:
   read a template the same way from one implementation pinned by shared fixtures, both apply
   them to every value-carrying write including the CLI's import, and both refuse a write when the
   policy cannot be read rather than treating it as absent.
-- **Read alerts as a mail bomb** (T1). One email an hour per organisation at most, whatever the
-  number of new addresses; sightings are written after the response and never slow or refuse a
-  read.
+- **Read alerts as a mail bomb** (T1). One email a day per organisation at most, whatever the
+  number of new addresses, and an IPv4 address counts as its /24 (an IPv6 address as its /64), so
+  an attacker rotating through one provider's block adds one line to the digest, not one per
+  address; sightings are written after the response and never slow or refuse a read. Each owner
+  and admin can switch the email off for themselves (migration 0038), which leaves the sightings
+  recorded and listed in the environment's settings: an attacker holding one admin's session can
+  silence that admin's inbox, not the others', and the switch is audited as
+  `auth.profile_updated`. The daily cadence is the trade the owner chose for fewer emails: a read
+  from somewhere new while a digest is owed can wait up to a day and a half to be told, and the
+  environment's settings list it at once.
 
 **Residual risk:** Low. The new surface reuses the existing authorisation call at every
 crossing, and no feature here gives the server a plaintext it did not already have. Two
@@ -1009,3 +1016,4 @@ customer's own systems after legitimate secret delivery.
 | 2026-10-21 | not recorded | P12, review round 3: in T14, an operator's grant over an old subscription's id (a paid row with no product) is left out of the hourly sweeps, which had ended a cancelling or held one to Free, and reported by the reconciler once; `plan:set` refuses, without `--over-dodo`, a Free row waiting on a paid checkout's subscription instead of detaching it as ended; the stranded-checkout sweep ends a wait by the snapshot decision's own reading of ended (a cancellation past its period included) and filters the Dodo mode in its query; alerts the hourly job would repeat are raised once (migration 0027). The trial's early end by payment rests on a staging check that is now a hard gate before live mode |
 | 2026-10-21 | not recorded | P19, review round 2 (F1): T15 restated. `is_production` flipped on an environment that already holds a crossing link bypassed M3 entirely; turning it on now asks about an existing parent or template reference into one that is not production, and turning it off now asks about every still-production environment, in this project or another, that depends on it; a confirmed flip files `environment.link_crosses_protection` the same as a confirmed new link |
 | 2026-11-22 | not recorded | ADR 0009 reflected in the asset table, T6, T7, T9 and T10: the Root KEK opens only webhook signing secrets and server-mode environments; a dump is an offline Argon2id oracle against passphrases; a Worker or an insider can no longer decrypt end-to-end encrypted values, and their remaining reach is the client code served and the unverified-key trade-offs |
+| 2026-12-24 | not recorded | Calmer read alerts: in T15, the read-alert throttle is one email a day per organisation (was an hour), an IPv4 address is stored and compared as its /24 (migration 0038 folds the whole addresses stored before it), and each owner and admin may switch the email off for themselves, which the switch audits and which leaves sightings recorded. |

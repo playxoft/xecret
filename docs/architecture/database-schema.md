@@ -1028,7 +1028,24 @@ audit_logs: no FKs by design; references are soft
       earned and the id of the last admitted attempt; pruned hourly; additive;
       grants. MUST be applied before the build that reads it: without the table every
       password and code sign-in is refused
+0038  user_notification_preferences: one row per account that changed a setting (no
+      row is every default), read_alert_emails ("Email me about new read
+      locations", default on); and environment_read_sightings' IPv4 addresses folded
+      into their /24 (a device's rows in one /24 merged into its earliest, the rest
+      deleted, then every v4 address rewritten); grants for the new table. MUST be
+      applied before the build that reads it: that build chooses each read-alert
+      digest's recipients through the new table. (0035 to 0037 are described in
+      docs/operations/billing.md.)
 ```
+
+Migration 0038 is the calmer read alerts. From its build a sighting records an IPv4 address as
+its /24, as it already recorded an IPv6 address as its /64, and the migration rewrites the rows
+stored before it so that no device alerts again for reading from a neighbouring address after the
+deploy. The old build goes on recording whole addresses until the new one is deployed; the new
+build matches a stored whole address as its /24 (`recordReadSighting`, with `<<=`), and the
+scheduled prune folds such rows the same way (`foldWholeIpv4Sightings`). The new table decides
+who is mailed, never what is recorded: an account that switches the email off is left off the
+digest of every organisation it owns or administers, and nothing else changes.
 
 Migration 0034 adds the durable brake on guessing at the in-app sign-in page. The web app's
 `server/sign-in-throttle.ts` counts each attempt **before** WorkOS is asked, in one statement that

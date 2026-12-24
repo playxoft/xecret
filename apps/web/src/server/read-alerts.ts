@@ -3,8 +3,8 @@ import {
   claimReadAlertDigest,
   findOrganizationById,
   findUserById,
-  listAdministratorAddresses,
   listOrgsOwedReadAlerts,
+  listReadAlertRecipients,
   loadEntitlements,
   recordReadSighting,
   takeOwedSightings,
@@ -21,8 +21,8 @@ import { readAlertsActive } from './schemas/resources';
 import type { EnvironmentScope } from './tenancy';
 
 /**
- * New-location read alerts (P19 §7): the first read of an environment from an
- * address — or by a device — nobody had seen read it before is told to the
+ * New-location read alerts (P19 §7): the first read of an environment from a
+ * network (or by a device) nobody had seen read it before is told to the
  * organisation's owners and admins.
  *
  * ── A read is never slower, and never refused, for being noted ──
@@ -35,35 +35,68 @@ import type { EnvironmentScope } from './tenancy';
  * environment with alerts off, costs nothing more than that.
  *
  * ── What counts as "new" ──
- * One (environment, principal, address) triple, recorded in
+ * One (environment, principal, network) triple, recorded in
  * `environment_read_sightings` (migration 0032). The principal is the *device*
- * for a CLI login and a CI token — each login and each token is its own row —
+ * for a CLI login and a CI token (each login and each token is its own row)
  * and the *person* for a browser session, so a new laptop is a new sighting and
- * a new browser tab is not. An IPv6 address is recorded as its /64 — the unit a
- * single host's privacy addresses rotate within, so one laptop is one sighting
- * rather than one a day — and an IPv4 address whole; a v4 address reaching us
- * as v4-mapped v6 is recorded as the v4 address it is.
+ * a new browser tab is not.
  *
- * ── One mail an hour, at most ──
- * A new sighting mails immediately only if the organisation has not been
- * mailed in the last hour (`claimReadAlertDigest`, one statement, so two reads
- * arriving together send one mail). Otherwise it waits, owed, for the
- * scheduled sweep, which sends one digest per organisation once its hour is
- * up. A CI fleet on rotating addresses therefore produces one email an hour
- * listing them, never one per runner.
+ * The address is recorded as the network it belongs to, never whole: an IPv4
+ * address as its /24 (203.0.113.5 is 203.0.113.0/24), so one office, one NAT
+ * pool or one CI provider's rack is one sighting rather than one per address;
+ * an IPv6 address as its /64, the unit a single host's privacy addresses rotate
+ * within, so one laptop is one sighting rather than one a day. A v4 address
+ * reaching us as v4-mapped v6 is recorded as the v4 network it is in. A row
+ * stored whole before migration 0038 counts as its /24 (`recordReadSighting`).
+ *
+ * ── One mail a day, at most ──
+ * A new sighting mails at once only if the organisation has not been mailed in
+ * the last day (`claimReadAlertDigest`, one statement, so two reads arriving
+ * together send one mail between them). Otherwise it waits, owed, for the
+ * scheduled sweep, which sends one digest per organisation once its day is up.
+ * A CI fleet on rotating addresses therefore produces one email a day listing
+ * them, never one per runner, and the first new network after a quiet day is
+ * still told straight away.
+ *
+ * ── Who it goes to ──
+ * The organisation's active owners and admins, less each who has switched
+ * "Email me about new read locations" off in their account settings
+ * (`listReadAlertRecipients`, migration 0038). The switch is the person's, not
+ * the organisation's: the sightings are recorded whoever is mailed, the
+ * environment's policy settings list them, and the audit log is unchanged.
+ * When nobody is left, nothing is mailed.
  *
  * ── What a digest says ──
- * Where and by whom — project and environment slugs, whether it is production,
- * the reader's email or token name, the address, when — and where to switch
- * the alerts off. Never a secret's name or value: this mail goes to an inbox,
- * and the question it answers is "was that us?", not "what was read?".
+ * Where and by whom (project and environment slugs, whether it is production,
+ * the reader's email or token name, the network, when) and where to switch the
+ * alerts off, for an environment or for oneself. Never a secret's name or
+ * value: this mail goes to an inbox, and the question it answers is "was that
+ * us?", not "what was read?".
  */
 
 /** The throttle: at most one alert mail per organisation per this long. */
-export const READ_ALERT_DIGEST_INTERVAL_MS = 60 * 60_000;
+export const READ_ALERT_DIGEST_INTERVAL_MS = 24 * 60 * 60_000;
 
-/** Sightings one digest lists. More wait for the next one, an hour later. */
-export const READ_ALERT_DIGEST_SIZE = 50;
+/**
+ * How much sooner than a full day the scheduled sweep may send the next
+ * digest. The sweep runs at fixed times (10:17 and 22:17 UTC today), and a
+ * digest it sent at 10:17:05 would otherwise hold back the next day's run at
+ * 10:17:02, by three seconds, for another twelve hours: the steady state of a
+ * busy organisation would be a digest every day and a half. An hour covers the
+ * drift of a scheduled run and the time one sweep takes to reach its last
+ * organisation. A read never claims early; only the sweep does.
+ */
+export const READ_ALERT_SWEEP_GRACE_MS = 60 * 60_000;
+
+/**
+ * Sightings one digest lists. More wait for the next one, a day later.
+ *
+ * Raised from 50 when the throttle went from an hour to a day: at 50, the most
+ * an organisation could be told about would have fallen from 1,200 sightings a
+ * day to 50, and a CI fleet meeting more new networks than that in a day would
+ * have built a backlog that only grew, each digest further behind the last.
+ */
+export const READ_ALERT_DIGEST_SIZE = 200;
 
 /** Organisations one sweep serves. The rest are served by the next scheduled run. */
 export const READ_ALERT_SWEEP_ORGS = 50;
@@ -177,8 +210,8 @@ async function noteNow(
     orgId,
     new Date(Date.now() - READ_ALERT_DIGEST_INTERVAL_MS),
   );
-  // Mailed within the hour: this sighting stays owed, and the sweep includes
-  // it in the next digest once the hour is up.
+  // Mailed within the day: this sighting stays owed, and the sweep includes it
+  // in the next digest once the day is up.
   if (!claimed) return;
 
   await sendDigest(services, scope.organization);
@@ -219,12 +252,21 @@ async function sightingPrincipalOf(
 
 /**
  * Takes what is owed and mails it. The caller has already won the throttle.
- * Answers how many sightings the digest covered.
+ * Answers how many sightings the digest covered: none when nobody was left to
+ * mail it to.
  *
- * Owed sightings are marked notified as they are taken, before the send — so a
+ * Owed sightings are marked notified as they are taken, before the send, so a
  * mail that fails does not repeat them in the next digest. Under-notifying on a
  * mail failure is the direction to err: the environment's settings list every
  * sighting either way, and a failed send is logged.
+ *
+ * ── When every owner and admin has switched the email off ──
+ * Nothing is mailed, and what was owed is cleared as if it had been, the way an
+ * organisation that lost the feature has its debt cleared (see the sweep).
+ * Left owed, it would put the organisation on every sweep's bounded work list
+ * for nothing, and whoever switched the email back on would be sent a backlog
+ * of reads from before they asked for it. The sightings themselves stay,
+ * listed in each environment's settings.
  */
 async function sendDigest(
   services: ServiceContext,
@@ -243,11 +285,16 @@ async function sendDigest(
     return owed.length;
   }
 
-  const recipients = await listAdministratorAddresses(
-    services.db,
-    organization.id,
-    RECIPIENT_LIMIT,
-  );
+  const recipients = await listReadAlertRecipients(services.db, organization.id, RECIPIENT_LIMIT);
+  if (recipients.length === 0) {
+    const rest = await takeOwedSightings(services.db, organization.id, UNENTITLED_DRAIN);
+    log.info('Every owner and admin has switched read-location emails off; nothing was sent', {
+      orgId: organization.id,
+      sightings: owed.length + rest.length,
+    });
+    return 0;
+  }
+
   const origin = publicOrigin(services.env);
   const settingsUrls = new Map<string, string>();
   for (const sighting of owed) {
@@ -275,6 +322,8 @@ async function sendDigest(
           organizationName: organization.name,
           sightings,
           settingsUrls,
+          // The person's own switch, which stops this mail for them alone.
+          preferencesUrl: `${origin}/app/settings/notifications`,
         }),
       );
     } catch (cause) {
@@ -305,8 +354,15 @@ const FALLBACK_LABEL: Readonly<Record<SightingPrincipalKind, string>> = {
 };
 
 /**
- * The scheduled sweep: every organisation owed a digest whose hour is up, up
- * to {@link READ_ALERT_SWEEP_ORGS}, gets one. Answers how many were sent.
+ * The scheduled sweep: every organisation owed a digest whose day is up, up to
+ * {@link READ_ALERT_SWEEP_ORGS}, gets one. Answers how many were sent.
+ *
+ * "Up" is {@link READ_ALERT_SWEEP_GRACE_MS} short of a full day here, so that a
+ * digest this sweep sent yesterday never holds today's run back by the seconds
+ * the two runs drift apart. Between runs the owed wait: with the sweep at 10:17
+ * and 22:17 UTC, a sighting can wait up to a day and a half after the last
+ * mail, unless a later new sighting finds the day up first and takes the owed
+ * ones with it.
  *
  * ── An organisation that lost the feature ──
  * Its owed sightings are cleared, not mailed and not left owed. Not mailed,
@@ -320,7 +376,9 @@ const FALLBACK_LABEL: Readonly<Record<SightingPrincipalKind, string>> = {
  * Each organisation's failure is its own: logged, and the next one served.
  */
 export async function sweepReadAlertDigests(services: ServiceContext): Promise<number> {
-  const notSince = new Date(Date.now() - READ_ALERT_DIGEST_INTERVAL_MS);
+  const notSince = new Date(
+    Date.now() - (READ_ALERT_DIGEST_INTERVAL_MS - READ_ALERT_SWEEP_GRACE_MS),
+  );
   const orgIds = await listOrgsOwedReadAlerts(services.db, notSince, READ_ALERT_SWEEP_ORGS);
 
   let sent = 0;
@@ -349,16 +407,28 @@ export async function sweepReadAlertDigests(services: ServiceContext): Promise<n
 /* ── addresses ────────────────────────────────────────────────────────────── */
 
 /**
- * The address a sighting records: IPv4 whole; IPv6 as its /64, in RFC 5952
- * canonical compressed form with the prefix length (`2001:db8:1:2::/64`); a
- * v4-mapped v6 address (`::ffff:203.0.113.5`) as the v4 address it carries.
- * `null` for anything that is not an address — the read is then simply not
+ * The network a sighting records, never the whole address: an IPv4 address as
+ * its /24 (`203.0.113.0/24`); an IPv6 address as its /64, in RFC 5952 canonical
+ * compressed form with the prefix length (`2001:db8:1:2::/64`); a v4-mapped v6
+ * address (`::ffff:203.0.113.5`) as the /24 of the v4 address it carries.
+ * `null` for anything that is not an address: the read is then simply not
  * noted, rather than recorded under a string the `inet` column would refuse.
+ *
+ * ── Why a /24, and why IPv6 stays at /64 ──
+ * A /24 is the smallest block routed between networks on the internet, so the
+ * addresses of one office, one NAT pool or one cloud provider's rack sit in
+ * one; a reader moving inside it is the same reader in the same place. An IPv6
+ * /64 is already the equivalent: one link, the unit a host's privacy addresses
+ * rotate within. A /48 or /56 would be a whole site or customer, which is
+ * coarser than the v4 rule and was not needed to stop one device repeating.
  */
 export function normaliseReadAddress(raw: string): string | null {
   const value = raw.trim();
   if (value === '') return null;
-  if (!value.includes(':')) return normaliseIpv4(value);
+  if (!value.includes(':')) {
+    const v4 = normaliseIpv4(value);
+    return v4 === null ? null : ipv4Network(v4.split('.').map(Number));
+  }
 
   const hextets = parseIpv6(value.replace(/%.*$/, ''));
   if (hextets === null) return null;
@@ -366,10 +436,15 @@ export function normaliseReadAddress(raw: string): string | null {
   if (hextets.slice(0, 5).every((hextet) => hextet === 0) && hextets[5] === 0xffff) {
     const high = hextets[6]!;
     const low = hextets[7]!;
-    return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+    return ipv4Network([high >> 8, high & 0xff, low >> 8]);
   }
 
   return `${compressIpv6([...hextets.slice(0, 4), 0, 0, 0, 0])}/64`;
+}
+
+/** The /24 an IPv4 address is in, from its octets: the first three, then `.0/24`. */
+function ipv4Network(octets: readonly number[]): string {
+  return `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
 }
 
 function normaliseIpv4(value: string): string | null {
@@ -449,7 +524,7 @@ export interface SightingPayload {
   principalKind: SightingPrincipalKind;
   /** An email, `email (device)`, or a token name. */
   principalLabel: string | null;
-  /** A v4 address, or a v6 /64. */
+  /** The network: a v4 /24 or a v6 /64. */
   address: string;
   firstSeenAt: string;
   lastSeenAt: string;

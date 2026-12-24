@@ -1,4 +1,8 @@
-import { pruneReadSightings, pruneWebhookDeliveries } from '@xecret/db/repositories';
+import {
+  foldWholeIpv4Sightings,
+  pruneReadSightings,
+  pruneWebhookDeliveries,
+} from '@xecret/db/repositories';
 import { json } from '@/server/http';
 import { describeError } from '@/server/logging';
 import { publicRoute } from '@/server/route';
@@ -14,10 +18,15 @@ import { isScheduledRequest } from '@/server/scheduled';
  *  - **Read sightings** not seen for {@link SIGHTING_RETENTION_DAYS} days. An
  *    address pruned this way is "new" again the next time it reads, which is
  *    the right answer for one nobody has seen in six months.
+ *  - **Read sightings still holding a whole IPv4 address**, folded into the
+ *    /24 every sighting is recorded as since migration 0038. The migration
+ *    folded what was stored before it; these are what the build before it
+ *    went on recording until this one was deployed. One cheap look once there
+ *    are none (`foldWholeIpv4Sightings`).
  *
  * Anything else — every request from the internet — gets a bare 404 with no
  * body, decided before anything is built. Each pruning is independent: one
- * that fails is logged and answered as `null`, and the other still runs.
+ * that fails is logged and answered as `null`, and the others still run.
  */
 
 /** How long a finished delivery stays in the log. Not exported: a route file exports its handlers. */
@@ -55,7 +64,24 @@ const prune = publicRoute(async ({ services }) => {
     readSightings = null;
   }
 
-  return json({ webhookDeliveriesPruned: webhookDeliveries, readSightingsPruned: readSightings });
+  let foldedSightings: number | null;
+  try {
+    foldedSightings = await foldWholeIpv4Sightings(services.db);
+  } catch (cause) {
+    log.error(
+      'Could not fold whole IPv4 read sightings into their /24; they wait for the next run',
+      {
+        error: describeError(cause),
+      },
+    );
+    foldedSightings = null;
+  }
+
+  return json({
+    webhookDeliveriesPruned: webhookDeliveries,
+    readSightingsPruned: readSightings,
+    readSightingsFolded: foldedSightings,
+  });
 });
 
 export async function POST(request: Request): Promise<Response> {

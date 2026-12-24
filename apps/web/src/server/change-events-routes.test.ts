@@ -71,6 +71,7 @@ const pullRoute =
 
 let t: TestDatabase;
 let envelope: EnvelopeService;
+let env: Record<string, unknown>;
 let audit: AuditRecord[] = [];
 let deferred: Promise<unknown>[] = [];
 let caller: Principal | null;
@@ -97,7 +98,7 @@ beforeEach(() => {
   audit = [];
   deferred = [];
   hits = [];
-  const env = { XECRET_PUBLIC_URL: ORIGIN, XECRET_ENV: 'test' };
+  env = { XECRET_PUBLIC_URL: ORIGIN, XECRET_ENV: 'test' };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -358,7 +359,7 @@ describe('reads are noted for the new-address alerts', () => {
   async function sightings(env: Env) {
     return (
       await t.pg.query<{ principal_kind: string; ip_address: string }>(
-        `select principal_kind, host(ip_address) as ip_address from environment_read_sightings where environment_id = $1`,
+        `select principal_kind, ip_address::text as ip_address from environment_read_sightings where environment_id = $1`,
         [env.id],
       )
     ).rows;
@@ -376,10 +377,38 @@ describe('reads are noted for the new-address alerts', () => {
     await settle();
 
     expect(await sightings(production)).toEqual([
-      { principal_kind: 'user', ip_address: '203.0.113.5' },
+      // 203.0.113.5, recorded as the /24 it is in, never whole.
+      { principal_kind: 'user', ip_address: '203.0.113.0/24' },
     ]);
     // Off by default outside production.
     expect(await sightings(development)).toEqual([]);
+  });
+
+  it('mails the alert with neither the secret’s name nor its value in it', async () => {
+    env['ZEPTOMAIL_TOKEN'] = 'zepto-test-token';
+    env['ZEPTOMAIL_FROM_ADDRESS'] = 'no-reply@example.com';
+    const NAME = 'CANARY_PAYMENT_KEY';
+    const LABEL = 'canary-value-never-mailed';
+    const { org, production } = await setup();
+    expect((await create(org, production, NAME, LABEL)).status).toBe(201);
+
+    // A reveal and a pull: the two reads that hand a value over.
+    const { path, params } = f.envPath(org, 'production', `/secrets/${NAME}`);
+    expect((await f.call(secretRoute.GET, 'GET', path, { ...params, name: NAME })).status).toBe(
+      200,
+    );
+    expect((await pull(org, production)).status).toBe(200);
+    await settle();
+
+    const mails = hits.filter((hit) => hit.url === 'https://api.zeptomail.com/v1.1/email');
+    expect(mails.length).toBeGreaterThan(0);
+    for (const sent of mails) {
+      expect(sent.body).toContain('203.0.113.0/24');
+      expect(sent.body).not.toContain(NAME);
+      expect(sent.body).not.toContain(LABEL);
+      expect(sent.body).not.toContain(blob(LABEL));
+      expect(sent.body).not.toContain(tag(LABEL));
+    }
   });
 
   it('a reveal is a read too', async () => {

@@ -720,7 +720,7 @@ describe('new-address read alerts on a resolved pull', () => {
   // production — never fired production's alert, which is on by default.
   async function sightingsIn(env: Env): Promise<{ ip_address: string }[]> {
     const { rows } = await t.pg.query<{ ip_address: string }>(
-      `select host(ip_address) as ip_address from environment_read_sightings where environment_id = $1`,
+      `select ip_address::text as ip_address from environment_read_sightings where environment_id = $1`,
       [env.id],
     );
     return rows;
@@ -756,7 +756,7 @@ describe('new-address read alerts on a resolved pull', () => {
 
       const answer = await pull(org, 'staging');
       expect(answer.status).toBe(200);
-      expect(await sightingsIn(production)).toEqual([{ ip_address: '203.0.113.5' }]);
+      expect(await sightingsIn(production)).toEqual([{ ip_address: '203.0.113.0/24' }]);
       // Staging's own default is off: not production, and never switched on.
       expect(await sightingsIn(staging)).toEqual([]);
     });
@@ -777,7 +777,7 @@ describe('new-address read alerts on a resolved pull', () => {
 
     expect((await pull(org, 'staging')).status).toBe(200);
     expect(await sightingsIn(production)).toEqual([]);
-    expect(await sightingsIn(staging)).toEqual([{ ip_address: '203.0.113.5' }]);
+    expect(await sightingsIn(staging)).toEqual([{ ip_address: '203.0.113.0/24' }]);
   });
 });
 

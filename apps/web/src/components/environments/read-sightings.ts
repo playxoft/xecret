@@ -6,10 +6,12 @@
  * reason: that module imports the repositories and the mailer.
  *
  * ── What one row is ──
- * One (principal, address) pair that has read this environment: the *person*
- * for a browser session, the *device* for a CLI login, the token for CI. An
- * IPv6 address arrives as its /64 — the unit one host's privacy addresses
- * rotate within — so a laptop is one row, not one a day.
+ * One (principal, network) pair that has read this environment: the *person*
+ * for a browser session, the *device* for a CLI login, the token for CI. The
+ * address arrives as its network, never whole: an IPv4 address as its /24, so
+ * the neighbouring addresses of one office or one CI provider are one row, and
+ * an IPv6 address as its /64, the unit one host's privacy addresses rotate
+ * within, so a laptop is one row, not one a day.
  */
 
 export type SightingPrincipalKind = 'user' | 'cli_token' | 'service_token';
@@ -19,7 +21,7 @@ export interface ReadSighting {
   principalKind: SightingPrincipalKind;
   /** An email, `email (device)`, or a token name. `null` when it could not be resolved. */
   principalLabel: string | null;
-  /** A v4 address, or a v6 /64. */
+  /** The network: a v4 /24 (`203.0.113.0/24`) or a v6 /64. */
   address: string;
   firstSeenAt: string;
   lastSeenAt: string;
@@ -80,8 +82,10 @@ export function principalLine(sighting: Pick<ReadSighting, 'principalKind' | 'pr
  * Whether the alert covering a sighting has gone out.
  *
  * `notifiedAt === null` means owed: the organisation was mailed in the last
- * hour, and this one waits for the hourly digest. It is never "will not be
- * sent" — a sighting recorded at all is one the plan covered.
+ * day, and this one waits for the daily digest. It is never "will not be
+ * sent": a sighting recorded at all is one the plan covered. (One cleared
+ * unsent, because the plan lost the alert or every owner and admin has
+ * switched the email off, has its `notifiedAt` set like one that was mailed.)
  */
 export function alertState(sighting: Pick<ReadSighting, 'notifiedAt'>): 'sent' | 'pending' {
   return sighting.notifiedAt === null ? 'pending' : 'sent';
@@ -121,7 +125,7 @@ export function sightingsNotice(
   if (sightings.length === 0) {
     return {
       kind: 'empty',
-      text: 'No reads of this environment have been recorded yet. The first read from each address or device will appear here.',
+      text: 'No reads of this environment have been recorded yet. The first read from each network or device will appear here.',
     };
   }
   return null;

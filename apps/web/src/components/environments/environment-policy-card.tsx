@@ -205,9 +205,11 @@ export function EnvironmentPolicyCard({
           label="Alert on reads from new addresses"
           description={
             <>
-              The first time this environment is read from an address (or by a device) not seen
-              reading it before, the owners and admins get an email: at most one an hour, listing
-              what is new. It names who read and from where, never a secret.{' '}
+              The first time this environment is read from a network (or by a device) not seen
+              reading it before, the owners and admins get an email: at most one a day, listing what
+              is new. An IPv4 address counts as its /24 and an IPv6 address as its /64, so nearby
+              addresses count once. It names who read and from where, never a secret, and each owner
+              or admin can stop it for themselves in their account’s notification settings.{' '}
               <span className="text-fg">{readAlertsSource(environment)}</span>
             </>
           }
@@ -349,11 +351,11 @@ function PolicySwitch({
 /**
  * The sightings, newest first, or the sentence that explains their absence.
  *
- * One row per principal and address: who, as what kind of credential, from
+ * One row per principal and network: who, as what kind of credential, from
  * where, when first and last seen, and whether the email covering it has gone
- * out. A row whose alert is still owed says it waits for the hourly digest —
- * the organisation was mailed less than an hour ago — which is the honest
- * answer to "why did nobody get told?".
+ * out. A row whose alert is still owed says it waits for the daily digest (the
+ * organisation was mailed within the last day), which is the honest answer to
+ * "why did nobody get told?".
  */
 function SightingsList({
   response,

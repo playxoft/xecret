@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AuditRecord } from '@xecret/core/audit';
+import { foldWholeIpv4Sightings } from '@xecret/db/repositories';
 import { createTestDatabase, TEST_DATABASE_TIMEOUT_MS } from '@xecret/db/testing';
 import type { TestDatabase } from '@xecret/db/testing';
 import type { Principal } from './actor';
@@ -10,8 +11,8 @@ import { createLogger } from './logging';
 import type { LogEntry, RequestLog } from './logging';
 
 /**
- * New-location read alerts (P19 §7), end to end: noting a read, the hourly
- * throttle, the five-minute sweep, and the read-sightings route — against a
+ * New-location read alerts (P19 §7), end to end: noting a read, the daily
+ * throttle, the scheduled sweep, who is mailed, and the read-sightings route, against a
  * real database with every migration applied.
  *
  * Real: tenancy and the entitlement engine reading the subscription row; every
@@ -284,19 +285,28 @@ async function sightingsOf(environmentId: string) {
   return rows.rows;
 }
 
-async function lastMailedLongAgo(world: World): Promise<void> {
+/** Moves the organisation's last digest `ago` (a Postgres interval) into the past. */
+async function lastMailedAgo(world: World, ago: string): Promise<void> {
   await t.pg.query(
-    `update read_alert_digests set last_sent_at = now() - interval '2 hours' where org_id = $1`,
-    [world.orgId],
+    `update read_alert_digests set last_sent_at = now() - $2::interval where org_id = $1`,
+    [world.orgId, ago],
   );
+}
+
+/** More than a day ago: the throttle has passed for a read and for the sweep. */
+async function lastMailedLongAgo(world: World): Promise<void> {
+  await lastMailedAgo(world, '25 hours');
 }
 
 /* ── addresses ────────────────────────────────────────────────────────────── */
 
 describe('normaliseReadAddress', () => {
-  it('keeps IPv4 whole', () => {
-    expect(alerts.normaliseReadAddress('203.0.113.5')).toBe('203.0.113.5');
-    expect(alerts.normaliseReadAddress(' 198.51.100.7 ')).toBe('198.51.100.7');
+  it('reduces IPv4 to its /24, so neighbouring addresses are one network', () => {
+    expect(alerts.normaliseReadAddress('203.0.113.5')).toBe('203.0.113.0/24');
+    expect(alerts.normaliseReadAddress('203.0.113.9')).toBe('203.0.113.0/24');
+    expect(alerts.normaliseReadAddress('203.0.113.255')).toBe('203.0.113.0/24');
+    expect(alerts.normaliseReadAddress(' 198.51.100.7 ')).toBe('198.51.100.0/24');
+    expect(alerts.normaliseReadAddress('203.0.114.5')).toBe('203.0.114.0/24');
   });
 
   it('reduces IPv6 to its /64, in canonical compressed form', () => {
@@ -311,9 +321,9 @@ describe('normaliseReadAddress', () => {
     expect(alerts.normaliseReadAddress('::1')).toBe('::/64');
   });
 
-  it('reads a v4-mapped v6 address as the v4 address it carries', () => {
-    expect(alerts.normaliseReadAddress('::ffff:203.0.113.5')).toBe('203.0.113.5');
-    expect(alerts.normaliseReadAddress('::FFFF:cb00:7105')).toBe('203.0.113.5');
+  it('reads a v4-mapped v6 address as the /24 of the v4 address it carries', () => {
+    expect(alerts.normaliseReadAddress('::ffff:203.0.113.5')).toBe('203.0.113.0/24');
+    expect(alerts.normaliseReadAddress('::FFFF:cb00:7105')).toBe('203.0.113.0/24');
   });
 
   it('answers null for anything that is not an address', () => {
@@ -346,7 +356,9 @@ describe('a read from somewhere new', () => {
     expect(message!.subject).toBe('New read location in Acme');
     expect(message!.text).toContain('api/production (production)');
     expect(message!.text).toContain(world.owner.email);
-    expect(message!.text).toContain('203.0.113.5');
+    // The network, never the address itself.
+    expect(message!.text).toContain('from 203.0.113.0/24');
+    expect(message!.text + message!.html).not.toContain('203.0.113.5');
     // Linked by the organisation's and the project's ids, the dashboard's
     // canonical address, while the text names the project by its Project ID.
     const settings = `${ORIGIN}/app/${world.orgId}/${world.projectId}/production/settings/policy`;
@@ -355,13 +367,17 @@ describe('a read from somewhere new', () => {
     expect(message!.text).not.toContain(`${ORIGIN}/app/${world.orgId}/api/`);
     // The organisation's slug is shown to nobody, so no link carries it.
     expect(message!.text + message!.html).not.toContain(world.slug);
+    // And where each recipient stops the email for themselves.
+    expect(message!.text).toContain(`${ORIGIN}/app/settings/notifications`);
+    expect(message!.html).toContain(`href="${ORIGIN}/app/settings/notifications"`);
+    expect(message!.text).toContain('At most one of these is sent a day');
 
     const [sighting] = await sightingsOf(world.production);
     expect(sighting).toMatchObject({
       principal_kind: 'user',
       principal_id: world.owner.id,
       principal_label: world.owner.email,
-      ip_address: '203.0.113.5',
+      ip_address: '203.0.113.0/24',
     });
     expect(sighting!.notified_at).not.toBeNull();
 
@@ -372,7 +388,7 @@ describe('a read from somewhere new', () => {
     expect(await sightingsOf(world.production)).toHaveLength(1);
   });
 
-  it('holds a second new sighting within the hour for the sweep, which mails it later', async () => {
+  it('holds a second new sighting within the day for the sweep, which mails it later', async () => {
     const world = await seedWorld();
     await readAs(world, sessionOf(world.owner));
     mail = [];
@@ -380,42 +396,61 @@ describe('a read from somewhere new', () => {
     await readAs(world, sessionOf(world.owner), { ip: '198.51.100.7' });
     expect(mail).toEqual([]);
     const owed = (await sightingsOf(world.production)).find(
-      (row) => row.ip_address === '198.51.100.7',
+      (row) => row.ip_address === '198.51.100.0/24',
     );
     expect(owed!.notified_at).toBeNull();
 
-    // Still inside the hour: the sweep leaves it.
+    // Still inside the day: the sweep leaves it.
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+    await lastMailedAgo(world, '20 hours');
     expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
     expect(mail).toEqual([]);
 
-    // The hour is up.
+    // The day is up.
     await lastMailedLongAgo(world);
     expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(1);
     expect(mail).toHaveLength(2);
-    expect(mail[0]!.text).toContain('198.51.100.7');
-    expect(mail[0]!.text).not.toContain('203.0.113.5');
+    expect(mail[0]!.text).toContain('198.51.100.0/24');
+    expect(mail[0]!.text).not.toContain('203.0.113.0/24');
     expect((await sightingsOf(world.production)).every((row) => row.notified_at !== null)).toBe(
       true,
     );
 
-    // And then the throttle holds again.
+    // And then the throttle holds again, for another day.
     mail = [];
     await readAs(world, sessionOf(world.owner), { ip: '192.0.2.44' });
     expect(mail).toEqual([]);
   });
 
-  it('batches a burst of new addresses into one digest', async () => {
+  it('batches a burst of new networks into one digest', async () => {
     const world = await seedWorld();
     await readAs(world, sessionOf(world.owner));
     mail = [];
     for (let i = 1; i <= 5; i += 1) {
-      await readAs(world, sessionOf(world.owner), { ip: `198.51.100.${i}` });
+      await readAs(world, sessionOf(world.owner), { ip: `198.51.${100 + i}.7` });
     }
     expect(mail).toEqual([]);
     await lastMailedLongAgo(world);
     await alerts.sweepReadAlertDigests(servicesFor());
     expect(mail).toHaveLength(2);
     expect(mail[0]!.subject).toBe('5 new read locations in Acme');
+  });
+
+  it('counts neighbouring IPv4 addresses once, as their /24', async () => {
+    const world = await seedWorld();
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.113.5' });
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.113.9' });
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.113.250' });
+    expect((await sightingsOf(world.production)).map((row) => row.ip_address)).toEqual([
+      '203.0.113.0/24',
+    ]);
+    // One mail to each of the two administrators, for the first of them only.
+    expect(mail).toHaveLength(2);
+
+    // The next /24 along is somewhere new.
+    mail = [];
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.114.5' });
+    expect(await sightingsOf(world.production)).toHaveLength(2);
   });
 
   it('records an IPv6 reader by its /64, so its rotating addresses are one sighting', async () => {
@@ -474,6 +509,191 @@ describe('a read from somewhere new', () => {
     await readAs(world, cli(randomUUID()));
     await readAs(world, cli(randomUUID()));
     expect(await sightingsOf(world.production)).toHaveLength(2);
+  });
+});
+
+/* ── after the deploy that changed the address to its /24 ─────────────────── */
+
+describe('a device seen at a whole IPv4 address before migration 0038', () => {
+  /** A sighting as the build before 0038 recorded it: the address whole, alerted three days ago. */
+  async function seenBeforeTheDeploy(world: World, ip = '203.0.113.5'): Promise<void> {
+    await t.pg.query(
+      `insert into environment_read_sightings
+         (id, org_id, environment_id, principal_kind, principal_id, principal_label, ip_address,
+          first_seen_at, last_seen_at, notified_at)
+       values ($1, $2, $3, 'user', $4, $5, $6::inet,
+               now() - interval '3 days', now() - interval '3 days', now() - interval '3 days')`,
+      [randomUUID(), world.orgId, world.production, world.owner.id, world.owner.email, ip],
+    );
+  }
+
+  it('is not alerted about again when it reads from 203.0.113.9, the row still whole', async () => {
+    // As it is between applying the migration and deploying this build: the
+    // previous build recorded the address whole after the migration ran.
+    const world = await seedWorld();
+    await seenBeforeTheDeploy(world);
+
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.113.9' });
+
+    expect(mail).toEqual([]);
+    const rows = await sightingsOf(world.production);
+    expect(rows.map((row) => row.ip_address)).toEqual(['203.0.113.5']);
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+    expect(mail).toEqual([]);
+  });
+
+  it('is not alerted about again once the row is folded into its /24', async () => {
+    const world = await seedWorld();
+    await seenBeforeTheDeploy(world);
+    await seenBeforeTheDeploy(world, '203.0.113.77');
+    await foldWholeIpv4Sightings(t.db);
+    expect((await sightingsOf(world.production)).map((row) => row.ip_address)).toEqual([
+      '203.0.113.0/24',
+    ]);
+
+    await readAs(world, sessionOf(world.owner), { ip: '203.0.113.9' });
+
+    expect(mail).toEqual([]);
+    expect(await sightingsOf(world.production)).toHaveLength(1);
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+  });
+});
+
+/* ── one email a day ──────────────────────────────────────────────────────── */
+
+describe('the daily throttle', () => {
+  it('mails at once only after a full quiet day, and lets the sweep send an hour sooner', async () => {
+    const world = await seedWorld();
+    await readAs(world, sessionOf(world.owner));
+    expect(mail).toHaveLength(2);
+    mail = [];
+
+    // Twenty-three and a half hours later: a read does not mail, because the
+    // day is not up...
+    await lastMailedAgo(world, '23 hours 30 minutes');
+    await readAs(world, sessionOf(world.owner), { ip: '198.51.100.7' });
+    expect(mail).toEqual([]);
+    // ...but the scheduled sweep may, so a digest it sent yesterday at the same
+    // run never holds back today's by the seconds the two runs drift apart.
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(1);
+    expect(mail).toHaveLength(2);
+    expect(mail[0]!.text).toContain('198.51.100.0/24');
+    mail = [];
+
+    // Twenty-two hours on, not even the sweep.
+    await lastMailedAgo(world, '22 hours');
+    await readAs(world, sessionOf(world.owner), { ip: '192.0.2.44' });
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+    expect(mail).toEqual([]);
+
+    // A full day on, the first new network is told at once, with what was owed.
+    await lastMailedAgo(world, '24 hours 5 minutes');
+    await readAs(world, sessionOf(world.owner), { ip: '192.0.3.44' });
+    expect(mail).toHaveLength(2);
+    expect(mail[0]!.subject).toBe('2 new read locations in Acme');
+    expect(mail[0]!.text).toContain('192.0.2.0/24');
+    expect(mail[0]!.text).toContain('192.0.3.0/24');
+  });
+
+  it('sends no more than one digest a day however many networks read', async () => {
+    const world = await seedWorld();
+    for (let i = 0; i < 12; i += 1) {
+      await readAs(world, sessionOf(world.owner), { ip: `10.${i}.0.1` });
+      await alerts.sweepReadAlertDigests(servicesFor());
+    }
+    // The first read's mail, to each of the two administrators, and nothing since.
+    expect(mail).toHaveLength(2);
+    expect(mail[0]!.subject).toBe('New read location in Acme');
+  });
+});
+
+/* ── who it goes to ───────────────────────────────────────────────────────── */
+
+describe('an owner or admin who switched the email off', () => {
+  async function switchOff(person: Person): Promise<void> {
+    await t.pg.query(
+      `insert into user_notification_preferences (user_id, read_alert_emails) values ($1, false)
+       on conflict (user_id) do update set read_alert_emails = false`,
+      [person.id],
+    );
+  }
+
+  it('is left out of the digest, and the others still get it', async () => {
+    const world = await seedWorld();
+    await switchOff(world.admin);
+    await readAs(world, sessionOf(world.owner));
+    expect(mail.map((message) => message.to)).toEqual([world.owner.email]);
+  });
+
+  it('when everybody has, mails nobody, and still records and lists every read', async () => {
+    const world = await seedWorld();
+    await switchOff(world.owner);
+    await switchOff(world.admin);
+
+    await readAs(world, sessionOf(world.owner));
+    await lastMailedLongAgo(world);
+    await readAs(world, sessionOf(world.owner), { ip: '198.51.100.7' });
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+
+    expect(mail).toEqual([]);
+    // Recorded, and cleared rather than left owed for ever.
+    const rows = await sightingsOf(world.production);
+    expect(rows.map((row) => row.ip_address)).toEqual(['203.0.113.0/24', '198.51.100.0/24']);
+    expect(rows.every((row) => row.notified_at !== null)).toBe(true);
+    expect(
+      lines.some(
+        (line) => line.level === 'info' && /switched read-location emails off/.test(line.message),
+      ),
+    ).toBe(true);
+
+    // The environment's policy settings still list them.
+    caller = sessionOf(world.admin);
+    const response = await sightingsRoute.GET(
+      new Request(
+        `${ORIGIN}/api/orgs/${world.slug}/projects/api/environments/production/read-sightings`,
+        { headers: { origin: ORIGIN } },
+      ),
+      { params: Promise.resolve(params(world)) },
+    );
+    const body = (await response.json()) as { sightings: { address: string }[] };
+    expect(body.sightings.map((row) => row.address)).toEqual(['198.51.100.0/24', '203.0.113.0/24']);
+
+    // And switching back on mails what is new from then on, not the backlog.
+    await t.pg.query(`delete from user_notification_preferences where user_id = $1`, [
+      world.owner.id,
+    ]);
+    await lastMailedLongAgo(world);
+    await readAs(world, sessionOf(world.owner), { ip: '192.0.2.44' });
+    expect(mail.map((message) => message.to)).toEqual([world.owner.email]);
+    expect(mail[0]!.subject).toBe('New read location in Acme');
+    expect(mail[0]!.text).toContain('192.0.2.0/24');
+  });
+});
+
+/* ── what a digest never says ─────────────────────────────────────────────── */
+
+describe('a digest', () => {
+  it('never carries a secret’s name or value', async () => {
+    const world = await seedWorld();
+    const NAME = 'CANARY_STRIPE_SECRET_KEY';
+    const VALUE = 'sk_live_canary_value_never_mailed';
+    await t.pg.query(
+      `insert into secrets (id, environment_id, name, value_type, note, created_by)
+       values ($1, $2, $3, 'string', $4, $5)`,
+      [randomUUID(), world.production, NAME, VALUE, world.owner.id],
+    );
+
+    await readAs(world, sessionOf(world.owner));
+    await lastMailedLongAgo(world);
+    await readAs(world, sessionOf(world.owner), { ip: '198.51.100.7' });
+    await alerts.sweepReadAlertDigests(servicesFor());
+
+    expect(mail.length).toBeGreaterThan(0);
+    for (const message of mail) {
+      const everything = message.subject + message.text + message.html;
+      expect(everything).not.toContain(NAME);
+      expect(everything).not.toContain(VALUE);
+    }
   });
 });
 
@@ -586,7 +806,7 @@ describe('GET …/read-sightings', () => {
       sightings: { principalKind: string; principalLabel: string; address: string }[];
       alerts: unknown;
     };
-    expect(body.sightings.map((row) => row.address)).toEqual(['198.51.100.7', '203.0.113.5']);
+    expect(body.sightings.map((row) => row.address)).toEqual(['198.51.100.0/24', '203.0.113.0/24']);
     expect(body.sightings[1]).toMatchObject({
       principalKind: 'user',
       principalLabel: world.owner.email,

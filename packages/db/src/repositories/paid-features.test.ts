@@ -12,12 +12,16 @@ import {
 } from './overrides';
 import {
   claimReadAlertDigest,
+  foldWholeIpv4Sightings,
   listAdministratorAddresses,
   listOrgsOwedReadAlerts,
+  listReadAlertRecipients,
   listReadSightings,
+  loadNotificationPreferences,
   loadOrgPolicies,
   pruneReadSightings,
   recordReadSighting,
+  saveNotificationPreferences,
   saveSecretPolicy,
   saveTokenPolicy,
   takeOwedSightings,
@@ -50,7 +54,8 @@ import {
 
 /**
  * Personal overrides, webhooks, policies and read sightings (P19, migrations
- * 0029–0032), against a real PostgreSQL with every migration applied.
+ * 0029–0032), and who the read alerts are mailed to (0038), against a real
+ * PostgreSQL with every migration applied.
  */
 
 let t: TestDatabase;
@@ -703,6 +708,49 @@ describe('organisation policies', () => {
   });
 });
 
+/* ── who a read alert is mailed to (migration 0038) ──────────────────────── */
+
+describe('read-alert recipients', () => {
+  const emailOf = async (userId: string) =>
+    (await t.pg.query<{ email: string }>(`select email from users where id = $1`, [userId]))
+      .rows[0]!.email;
+
+  it('have the email on until they switch it off, and back on', async () => {
+    const id = await user();
+    expect(await loadNotificationPreferences(t.db, id)).toEqual({ readAlertEmails: true });
+    expect(await saveNotificationPreferences(t.db, id, { readAlertEmails: false })).toEqual({
+      readAlertEmails: false,
+    });
+    expect(await loadNotificationPreferences(t.db, id)).toEqual({ readAlertEmails: false });
+    expect(await saveNotificationPreferences(t.db, id, { readAlertEmails: true })).toEqual({
+      readAlertEmails: true,
+    });
+    expect(await loadNotificationPreferences(t.db, id)).toEqual({ readAlertEmails: true });
+  });
+
+  it('are the owners and admins who have not switched it off, and nobody once all have', async () => {
+    const f = await fixture();
+    const admin = await member(f.orgId, 'admin');
+    const quiet = await member(f.orgId, 'admin');
+    await member(f.orgId, 'developer');
+    await saveNotificationPreferences(t.db, quiet.userId, { readAlertEmails: false });
+
+    const recipients = await listReadAlertRecipients(t.db, f.orgId, 10);
+    expect(recipients.map((row) => row.email).sort()).toEqual(
+      [await emailOf(f.ownerId), await emailOf(admin.userId)].sort(),
+    );
+    // Filtered before the limit: the one who opted out takes nobody's place.
+    expect(await listReadAlertRecipients(t.db, f.orgId, 2)).toHaveLength(2);
+
+    await saveNotificationPreferences(t.db, f.ownerId, { readAlertEmails: false });
+    await saveNotificationPreferences(t.db, admin.userId, { readAlertEmails: false });
+    expect(await listReadAlertRecipients(t.db, f.orgId, 10)).toEqual([]);
+
+    // Only the read alerts: every other notice still reaches all three.
+    expect(await listAdministratorAddresses(t.db, f.orgId, 10)).toHaveLength(3);
+  });
+});
+
 /* ── read sightings ──────────────────────────────────────────────────────── */
 
 describe('read sightings', () => {
@@ -715,34 +763,189 @@ describe('read sightings', () => {
     ipAddress: ip,
   });
 
-  it('is new once per principal and address', async () => {
+  it('is new once per principal and network', async () => {
     const f = await fixture();
-    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.7'))).toEqual({ isNew: true });
-    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.7'))).toEqual({ isNew: false });
-    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.8'))).toEqual({ isNew: true });
-    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.7', randomUUID()))).toEqual({
+    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.0/24'))).toEqual({
       isNew: true,
     });
-    expect(await listReadSightings(t.db, f.orgId, f.environmentId, 10)).toHaveLength(3);
+    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.0/24'))).toEqual({
+      isNew: false,
+    });
+    expect(await recordReadSighting(t.db, sighting(f, '198.51.101.0/24'))).toEqual({
+      isNew: true,
+    });
+    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.0/24', randomUUID()))).toEqual({
+      isNew: true,
+    });
+    expect(await recordReadSighting(t.db, sighting(f, '2001:db8:1:2::/64'))).toEqual({
+      isNew: true,
+    });
+    expect(await recordReadSighting(t.db, sighting(f, '2001:db8:1:2::/64'))).toEqual({
+      isNew: false,
+    });
+    const rows = await listReadSightings(t.db, f.orgId, f.environmentId, 10);
+    expect(rows.map((row) => row.ipAddress).sort()).toEqual([
+      '198.51.100.0/24',
+      '198.51.100.0/24',
+      '198.51.101.0/24',
+      '2001:db8:1:2::/64',
+    ]);
+  });
+
+  it('counts a whole address stored before migration 0038 as the /24 it lies in', async () => {
+    const f = await fixture();
+    // As the build before 0038 recorded it, and goes on recording it until the
+    // build after is deployed: the address whole.
+    await t.pg.query(
+      `insert into environment_read_sightings
+         (id, org_id, environment_id, principal_kind, principal_id, principal_label, ip_address,
+          first_seen_at, last_seen_at, notified_at)
+       values ($1, $2, $3, 'cli_token', $4, 'laptop', '203.0.113.5',
+               now() - interval '3 days', now() - interval '3 days', now() - interval '3 days')`,
+      [randomUUID(), f.orgId, f.environmentId, f.ownerId],
+    );
+
+    // The same device, from 203.0.113.9, after the deploy: nothing new.
+    expect(await recordReadSighting(t.db, sighting(f, '203.0.113.0/24'))).toEqual({
+      isNew: false,
+    });
+    const [row] = await listReadSightings(t.db, f.orgId, f.environmentId, 10);
+    expect(row).toMatchObject({ ipAddress: '203.0.113.5' });
+    expect(Date.now() - row!.lastSeenAt.getTime()).toBeLessThan(60_000);
+    expect(await listReadSightings(t.db, f.orgId, f.environmentId, 10)).toHaveLength(1);
+
+    // A neighbouring network is still somewhere new.
+    expect(await recordReadSighting(t.db, sighting(f, '203.0.114.0/24'))).toEqual({
+      isNew: true,
+    });
+  });
+
+  it('folds whole v4 addresses into their /24, as migration 0038 did', async () => {
+    const f = await fixture();
+    const other = randomUUID();
+    const seed = (
+      principalId: string,
+      ip: string,
+      firstDaysAgo: number,
+      lastDaysAgo: number,
+      notifiedDaysAgo: number | null,
+      label: string | null,
+    ) =>
+      t.pg.query(
+        `insert into environment_read_sightings
+           (id, org_id, environment_id, principal_kind, principal_id, principal_label, ip_address,
+            first_seen_at, last_seen_at, notified_at)
+         values ($1, $2, $3, 'cli_token', $4, $5, $6::inet,
+                 now() - make_interval(days => $7), now() - make_interval(days => $8),
+                 case when $9::int is null then null else now() - make_interval(days => $9::int) end)`,
+        [
+          randomUUID(),
+          f.orgId,
+          f.environmentId,
+          principalId,
+          label,
+          ip,
+          firstDaysAgo,
+          lastDaysAgo,
+          notifiedDaysAgo,
+        ],
+      );
+    // One device, three addresses in one /24 (the earliest alerted, the later
+    // two still owed), one elsewhere, and its IPv6 network; another device in
+    // the same /24.
+    await seed(f.ownerId, '203.0.113.5', 9, 8, 9, 'laptop');
+    await seed(f.ownerId, '203.0.113.9', 5, 1, null, 'laptop (renamed)');
+    await seed(f.ownerId, '203.0.113.200', 3, 2, null, null);
+    await seed(f.ownerId, '198.51.100.7', 4, 4, null, 'laptop');
+    await seed(f.ownerId, '2001:db8:1:2::/64', 2, 2, 2, 'laptop');
+    await seed(other, '203.0.113.7', 6, 6, null, 'ci');
+
+    // Two merged away and three rewritten here, and whatever earlier tests left.
+    expect(await foldWholeIpv4Sightings(t.db)).toBeGreaterThanOrEqual(5);
+
+    const rows = await t.pg.query<{
+      principal_id: string;
+      ip_address: string;
+      principal_label: string | null;
+      first_days: number;
+      last_days: number;
+      notified_days: number | null;
+    }>(
+      `select principal_id, ip_address::text as ip_address, principal_label,
+              round(extract(epoch from now() - first_seen_at) / 86400)::int as first_days,
+              round(extract(epoch from now() - last_seen_at) / 86400)::int as last_days,
+              round(extract(epoch from now() - notified_at) / 86400)::int as notified_days
+         from environment_read_sightings where environment_id = $1
+        order by principal_id = $2 desc, ip_address`,
+      [f.environmentId, f.ownerId],
+    );
+    expect(rows.rows).toEqual([
+      {
+        principal_id: f.ownerId,
+        ip_address: '198.51.100.0/24',
+        principal_label: 'laptop',
+        first_days: 4,
+        last_days: 4,
+        notified_days: null,
+      },
+      {
+        principal_id: f.ownerId,
+        ip_address: '2001:db8:1:2::/64',
+        principal_label: 'laptop',
+        first_days: 2,
+        last_days: 2,
+        notified_days: 2,
+      },
+      {
+        // Seen first nine days ago, last yesterday; told about nine days ago,
+        // so nothing in the network is owed any more; labelled as last seen.
+        principal_id: f.ownerId,
+        ip_address: '203.0.113.0/24',
+        principal_label: 'laptop (renamed)',
+        first_days: 9,
+        last_days: 1,
+        notified_days: 9,
+      },
+      {
+        principal_id: other,
+        ip_address: '203.0.113.0/24',
+        principal_label: 'ci',
+        first_days: 6,
+        last_days: 6,
+        notified_days: null,
+      },
+    ]);
+
+    // Nothing left to fold: one look, and nothing changed.
+    expect(await foldWholeIpv4Sightings(t.db)).toBe(0);
+    expect(await recordReadSighting(t.db, sighting(f, '203.0.113.0/24'))).toEqual({
+      isNew: false,
+    });
   });
 
   it('throttles the digest to one claim per window', async () => {
     const f = await fixture();
-    const hourAgo = new Date(Date.now() - 3_600_000);
-    expect(await claimReadAlertDigest(t.db, f.orgId, hourAgo)).toBe(true);
-    expect(await claimReadAlertDigest(t.db, f.orgId, hourAgo)).toBe(false);
-    // Once the last send is older than the window, the next claim succeeds.
+    const dayAgo = new Date(Date.now() - 86_400_000);
+    expect(await claimReadAlertDigest(t.db, f.orgId, dayAgo)).toBe(true);
+    expect(await claimReadAlertDigest(t.db, f.orgId, dayAgo)).toBe(false);
+    // Still inside the window twenty-three hours later.
     await t.pg.query(
-      `update read_alert_digests set last_sent_at = now() - interval '2 hours' where org_id = $1`,
+      `update read_alert_digests set last_sent_at = now() - interval '23 hours' where org_id = $1`,
       [f.orgId],
     );
-    expect(await claimReadAlertDigest(t.db, f.orgId, hourAgo)).toBe(true);
+    expect(await claimReadAlertDigest(t.db, f.orgId, dayAgo)).toBe(false);
+    // Once the last send is older than the window, the next claim succeeds.
+    await t.pg.query(
+      `update read_alert_digests set last_sent_at = now() - interval '25 hours' where org_id = $1`,
+      [f.orgId],
+    );
+    expect(await claimReadAlertDigest(t.db, f.orgId, dayAgo)).toBe(true);
   });
 
   it('hands each owed sighting out once, with what an alert names', async () => {
     const f = await fixture();
-    await recordReadSighting(t.db, sighting(f, '198.51.100.20'));
-    await recordReadSighting(t.db, sighting(f, '198.51.100.21'));
+    await recordReadSighting(t.db, sighting(f, '198.51.102.0/24'));
+    await recordReadSighting(t.db, sighting(f, '198.51.103.0/24'));
 
     expect(await listOrgsOwedReadAlerts(t.db, new Date(), 100)).toContain(f.orgId);
 
@@ -763,7 +966,7 @@ describe('read sightings', () => {
 
   it('prunes what has not been seen in a long while', async () => {
     const f = await fixture();
-    await recordReadSighting(t.db, sighting(f, '198.51.100.30'));
+    await recordReadSighting(t.db, sighting(f, '198.51.104.0/24'));
     await t.pg.query(
       `update environment_read_sightings set last_seen_at = now() - interval '200 days' where org_id = $1`,
       [f.orgId],
@@ -771,6 +974,6 @@ describe('read sightings', () => {
     expect(await pruneReadSightings(t.db, new Date(Date.now() - 180 * 86_400_000))).toBeGreaterThan(
       0,
     );
-    expect(await recordReadSighting(t.db, sighting(f, '198.51.100.30'))).toEqual({ isNew: true });
+    expect(await recordReadSighting(t.db, sighting(f, '198.51.104.0/24'))).toEqual({ isNew: true });
   });
 });
