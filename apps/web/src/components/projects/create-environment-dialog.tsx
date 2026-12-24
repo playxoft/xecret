@@ -26,7 +26,7 @@ import {
   Switch,
   useToast,
 } from '@/components/ui';
-import type { CreateEnvironmentResponse } from './types';
+import type { CreateEnvironmentResponse, Environment } from './types';
 
 export interface CreateEnvironmentDialogProps {
   orgId: string;
@@ -35,7 +35,8 @@ export interface CreateEnvironmentDialogProps {
   nextSortOrder: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreated: () => void;
+  /** The environment just created, so the caller can open it. */
+  onCreated: (environment: Environment) => void;
 }
 
 const NAME_MAX_LENGTH = 100;
@@ -125,7 +126,7 @@ function CreateEnvironmentForm({
   projectId: string;
   nextSortOrder: number;
   onOpenChange: (open: boolean) => void;
-  onCreated: () => void;
+  onCreated: (environment: Environment) => void;
   onSubmittingChange: (submitting: boolean) => void;
 }) {
   const { toast } = useToast();
@@ -214,7 +215,7 @@ function CreateEnvironmentForm({
       });
 
       onOpenChange(false);
-      onCreated();
+      onCreated(created.environment);
     } catch (cause) {
       setBusy(false);
       // The ceiling reached between this screen's listing and the request: said

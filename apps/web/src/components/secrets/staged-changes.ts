@@ -223,9 +223,8 @@ export interface DraftSeed {
 /**
  * Another environment a draft row may be written to.
  *
- * Structurally what `ComparedEnvironment` already is, so the table passes its
- * list straight through rather than mapping it — and this module stays unaware
- * of how those environments were put on screen.
+ * Kept deliberately small, so this module stays unaware of how those
+ * environments were put on screen. The single-environment table passes none.
  */
 export interface SaveTarget {
   slug: string;
@@ -244,7 +243,7 @@ export interface SaveTarget {
   byName: ReadonlyMap<string, SecretSummary>;
   /**
    * Whether that environment is production, for a secret policy scoped to
-   * production (P19 §8). `ComparedEnvironment` carries it already. Absent is
+   * production (P19 §8). Absent is
    * read as not production — the reading that applies *fewer* rules, which is
    * the safe direction for a client check the server's name rule backs up.
    */

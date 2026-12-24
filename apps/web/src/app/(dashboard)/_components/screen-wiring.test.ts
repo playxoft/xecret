@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -46,11 +46,11 @@ describe('the notes of an end-to-end encrypted environment are opened before the
     expect(attribute(table, 'onNotesWritten')).toBe('rememberNotes');
   });
 
-  it('in every compared environment', () => {
-    const hook = source('../../../components/secrets/use-compared-secrets.ts');
-    expect(hook).toMatch(/io\.openNotes\(response\.data\)/);
+  it('in every column of the side-by-side view', () => {
+    const hook = source('../../../components/secrets/use-environment-columns.ts');
+    expect(hook).toMatch(/io\.openNotes\(listing\.value\.data\)/);
     // And the map the cells read from is built from what that returned.
-    expect(hook).toMatch(/new Map\(listing\.map\(/);
+    expect(hook).toMatch(/new Map\(opened\.map\(/);
   });
 });
 
@@ -60,6 +60,12 @@ describe('a rename reaches the breadcrumb trail', () => {
   // the heading on the new name and the crumb above it on the old one.
   it('from the project screen', () => {
     const screen = source('./project-screen.tsx');
+    const actions = screen.slice(screen.indexOf('<ProjectActions'));
+    expect(attribute(actions, 'onChanged')).toContain('refreshTrail()');
+  });
+
+  it('from the environment screen, where the Manage menu now lives', () => {
+    const screen = source('./environment-screen.tsx');
     const actions = screen.slice(screen.indexOf('<ProjectActions'));
     expect(attribute(actions, 'onChanged')).toContain('refreshTrail()');
   });
@@ -272,52 +278,102 @@ describe('the project’s Manage menu edits the description in place', () => {
     expect(form).toMatch(/<Button type="submit"[^>]*disabled=\{unchanged\}>\s*Save changes/);
   });
 
-  // The heading is where the description is read; the project screen hands it
-  // whatever the project says, so a saved description shows on reload.
-  it('shown under the project’s heading', () => {
+  // A project has no page of its own any more, so its description is read at
+  // the top of the Manage menu, which every environment's heading carries, and
+  // under the heading of a project with no environment yet.
+  it('shown at the top of the Manage menu, and under an empty project’s heading', () => {
+    const text = source('../../../components/projects/project-actions.tsx');
+    const menu = text.slice(
+      text.indexOf('<DropdownMenuContent'),
+      text.indexOf('</DropdownMenuContent>'),
+    );
+    expect(menu.indexOf('{project.description}')).toBeGreaterThan(-1);
+    expect(menu.indexOf('{project.description}')).toBeLessThan(menu.indexOf('Members…'));
     const screen = source('./project-screen.tsx');
-    expect(attribute(screen, 'description')).toBe('project.data?.project.description ?? undefined');
+    expect(attribute(screen, 'description')).toBe('project.data.project.description ?? undefined');
   });
 });
 
 describe('the environment switcher', () => {
   const screen = source('./environment-screen.tsx');
+  const single = screen.slice(screen.indexOf('function SingleEnvironmentView'));
 
   // A strip of its own, under the heading — not one more control in the
-  // heading's actions, where the legend has no room.
-  it('sits under the heading, not among its actions', () => {
-    expect(attribute(screen, 'actions')).not.toContain('<EnvironmentSwitcher');
-    expect(screen.indexOf('<EnvironmentSwitcher')).toBeGreaterThan(screen.indexOf('<PageHeader'));
+  // heading's actions. Built once by the screen and drawn by both views.
+  it('sits under the heading, not among its actions, in both views', () => {
+    expect(attribute(single, 'actions')).not.toContain('switcher');
+    expect(single.indexOf('{switcher}')).toBeGreaterThan(single.indexOf('<PageHeader'));
+    const multi = source('./multi-environment-screen.tsx');
+    expect(attribute(multi, 'actions')).toBe('projectActions');
+    expect(multi.indexOf('{switcher}')).toBeGreaterThan(multi.indexOf('<PageHeader'));
   });
 
-  // Every way the switcher takes an environment off the page — the Compare
-  // menu, a legend ×, "Stop comparing", a chord — goes through the screen's
-  // guard, which hears from the table how many compared cells are unsaved.
-  it('takes compared environments off through the guard that knows about unsaved cells', () => {
+  // Every change of view goes through `show`, which writes the address and,
+  // when the change takes work off the screen (the single table, or a column),
+  // asks the unsaved-changes guard first.
+  it('changes the view through the address, asking first when work would go', () => {
     const switcher = screen.slice(screen.indexOf('<EnvironmentSwitcher'));
-    expect(attribute(switcher, 'onCompare')).toBe('toggleCompared');
-    expect(attribute(switcher, 'onStopComparing')).toBe('() => changeCompared([])');
-    expect(screen).toMatch(/function toggleCompared\(slug: string\) \{\s*changeCompared\(/);
+    expect(attribute(switcher, 'onShow')).toBe('show');
+    expect(attribute(switcher, 'viewHref')).toBe('hrefOf');
     expect(screen).toMatch(
-      /if \(drops && unsavedCompared > 0\) \{[\s\S]*?setPendingCompared\(\{ next, closing \}\);\s*return;/,
+      /const drops = shown === null \|\| \[\.\.\.shown\]\.some\(\(slug\) => !slugs\.has\(slug\)\);\s*if \(drops && askBeforeLeaving\(href\)\) return;/,
     );
-    // And confirming applies exactly the comparison that was asked about.
-    expect(screen).toMatch(/setCompared\(pendingCompared\.next\);\s*setPendingCompared\(null\);/);
-
-    const table = screen.slice(screen.indexOf('<SecretTable'));
-    expect(attribute(table, 'onComparedUnsavedChange')).toBe('setUnsavedCompared');
-    const tableSource = source('../../../components/secrets/secret-table.tsx');
-    expect(tableSource).toMatch(
-      /onComparedUnsavedChange\?\.\(comparedUnsaved\);\s*return \(\) => onComparedUnsavedChange\?\.\(0\);/,
-    );
+    // A change of query alone needs no round trip.
+    expect(screen).toMatch(/window\.history\.pushState\(null, '', href\)/);
   });
 
-  // Comparing used to be a shift-click nobody could find. It is a menu now, and
-  // a shifted click on a capsule is the browser's again.
-  it('does not take over a modified click', () => {
+  // Shift+click is the switcher's now: cancelled with `preventDefault`, so the
+  // browser never opens a window, and turned into a toggle. Everything else
+  // (Ctrl, Cmd, a middle click) is left to the link.
+  it('takes Shift+click and Shift+Enter, and leaves every other click to the link', () => {
     const switcher = source('../../../components/projects/environment-switcher.tsx');
-    expect(switcher).not.toMatch(/shiftKey/);
-    expect(switcher).not.toMatch(/onClick: \(event: MouseEvent/);
+    expect(switcher).toMatch(/onClick=\{\(event\) => capsuleClick\(event, environment\.slug\)\}/);
+    expect(switcher).toMatch(
+      /onKeyDown=\{\(event\) => capsuleKeyDown\(event, environment\.slug\)\}/,
+    );
+    expect(switcher).toMatch(/interceptCapsuleClick\(event, \(\) => toggle\(slug\)\)/);
+    const rule = source('../../../components/projects/environment-view.ts');
+    expect(rule).toMatch(
+      /if \(flags\.ctrlKey \|\| flags\.metaKey \|\| flags\.altKey\) return 'browser';/,
+    );
+    expect(rule).toMatch(/event\.preventDefault\(\);\s*onToggle\(\);/);
+  });
+});
+
+describe('Compare is gone', () => {
+  it('from the switcher, the screen and the table', () => {
+    const files = [
+      '../../../components/projects/environment-switcher.tsx',
+      './environment-screen.tsx',
+      '../../../components/secrets/secret-table.tsx',
+      '../../../components/secrets/secret-row.tsx',
+    ];
+    for (const file of files) {
+      const text = source(file);
+      for (const marker of [
+        'onCompare',
+        'comparedEnvironments',
+        'onStopComparing',
+        'onComparedUnsavedChange',
+        'ComparedValue',
+        'useComparedSecrets',
+        'Stop comparing',
+        'CompareMenu',
+        'CompareLegend',
+      ]) {
+        expect(text, `${file} still mentions ${marker}`).not.toContain(marker);
+      }
+    }
+  });
+
+  it('down to its files', () => {
+    for (const file of [
+      '../../../components/secrets/compared-value.tsx',
+      '../../../components/secrets/use-compared-secrets.ts',
+      '../../../components/secrets/absent-row.tsx',
+    ]) {
+      expect(existsSync(new URL(file, import.meta.url)), file).toBe(false);
+    }
   });
 });
 
@@ -577,5 +633,91 @@ describe('the members table', () => {
       /aria-label=\{organization === null \? 'Members' : `Members of \$\{organization\.name\}`\}/,
     );
     expect(screen).not.toMatch(/Members of \$\{orgId\}/);
+  });
+});
+
+describe('the side-by-side editor, where a static render cannot see', () => {
+  const grid = source('../../../components/secrets/environment-grid.tsx');
+  const cell = source('../../../components/secrets/environment-grid-cell.tsx');
+  const field = source('../../../components/secrets/value-field.tsx');
+
+  it('forgets the "Reveal all" snapshot when it masks, by hand, on the clock or on a hidden tab', () => {
+    expect(grid).toMatch(/const mask = \(\) => \{\s*setRevealedAll\(false\);\s*forgetValues\(\);/);
+    expect(grid).toMatch(/if \(revealedAll\) \{\s*setRevealedAll\(false\);\s*forgetValues\(\);/);
+  });
+
+  it('re-reads a renamed environment fresh, dropping the snapshot filed under the old name', () => {
+    const rename = grid.slice(grid.indexOf('await renameInEach('));
+    const handler = rename.slice(0, rename.indexOf('return outcomes;'));
+    expect(handler).toContain('data.reloadFresh(done)');
+    expect(handler).not.toMatch(/data\.reload\(done\)/);
+  });
+
+  it('refuses the whole rename while any holder has a problem', () => {
+    expect(grid).toMatch(
+      /const refused = problems !== null && !renameRunnable\(problems, holders\.length\);/,
+    );
+    expect(grid).toMatch(/const canRun =[\s\S]*?!refused;/);
+  });
+
+  it('names the environments a rename or delete did not check, in its report', () => {
+    // Both reports pass them to `summarizeAcross`, which says they were not checked.
+    expect(
+      grid.match(
+        /summarizeAcross\(\s*(?:DELETED|RENAMED),[^;]*?uncertain\.map\(\(column\) => column\.name\)/g,
+      ),
+    ).toHaveLength(2);
+    // And the dialog lists them before anything happens.
+    expect(grid).toContain('title="May also hold it, not included"');
+  });
+
+  it('holds a note in production for the confirmation, and counts a note being typed', () => {
+    expect(cell).toMatch(
+      /if \(!column\.isProduction && !needsServerDisclosure\(serverMode, disclosureKey\)\) \{\s*return writeNote\(next\);\s*\}/,
+    );
+    expect(cell).toMatch(/title=\{`Save the note on \$\{secretName\} in \$\{column\.name\}\?`\}/);
+    expect(cell).toMatch(/const dirty = \(editing && draft !== baseline\) \|\| noteDirty;/);
+    expect(cell).toMatch(/onNoteDirtyChange=\{setNoteDirty\}/);
+    expect(field).toMatch(
+      /const noteDirty = editingNote && draft\.trim\(\) !== \(note \?\? ''\)\.trim\(\);/,
+    );
+  });
+
+  // A server-encrypted environment's IO sends a note in clear, as it sends a
+  // value: the first note of the page there waits for the same disclosure and
+  // checkbox, worded for the note, and counts as the column's acknowledgement
+  // only once it has landed.
+  it('holds a note in a server-encrypted environment for the disclosure', () => {
+    const dialog = cell.slice(cell.indexOf('{pendingNote !== null ? ('));
+    const note = dialog.slice(0, dialog.indexOf(') : null}'));
+    expect(note).toContain('<WriteConfirmDialog');
+    expect(note).toContain('production={column.isProduction}');
+    expect(note).toContain('serverReadable={serverMode ? [column.name] : []}');
+    expect(note).toContain('subject="note"');
+    expect(note).toMatch(
+      /await writeNote\(pendingNote\.note\);[\s\S]*?if \(serverMode\) acknowledgeServerWrite\(disclosureKey\);\s*pendingNote\.settle\(true\);/,
+    );
+    const dialogSource = source('../../../components/secrets/write-confirm-dialog.tsx');
+    expect(dialogSource).toContain('serverReadableNotice(serverReadable, subject)');
+    expect(dialogSource).toMatch(/will be able to read the \{subject\}(?:\{' '\})?\s+written/);
+  });
+
+  it('confirms a cell write into production or a server-encrypted environment first', () => {
+    expect(cell).toMatch(
+      /if \(column\.isProduction \|\| needsServerDisclosure\(serverMode, disclosureKey\)\) \{\s*setConfirming\(true\);/,
+    );
+    expect(cell).toMatch(/serverReadable=\{serverMode \? \[column\.name\] : \[\]\}/);
+  });
+
+  it('confirms a create that reaches production or a server-encrypted environment first', () => {
+    expect(grid).toMatch(/if \(createDisclosure\(draftTargets\(draft\)\)\.confirm\) \{/);
+    expect(grid).toMatch(/serverReadable=\{disclosure\.serverReadable\}/);
+  });
+
+  it('retries a link to production with the confirmation only after the warning, in cells, creates and copies', () => {
+    expect(cell).toMatch(/confirmCrossesProtection: confirmCrossing,/);
+    expect(cell).toMatch(/const crossing = confirmCrossing \? null : crossingMessage\(cause\);/);
+    expect(grid).toMatch(/confirmCrossingIn: draft\.confirmCrossing,/);
+    expect(grid).toMatch(/setCopying\(\{ \.\.\.copying, confirmCrossing: true \}\);/);
   });
 });

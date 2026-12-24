@@ -1,16 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { api } from '@/lib/api';
-import { pluralize } from '@/lib/format';
 import { PageHeader } from '@/components/layout';
 import {
   Badge,
   Button,
   ChevronDownIcon,
-  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuLabel,
@@ -32,22 +32,34 @@ import {
   useEnvironmentKeys,
 } from '@/components/envkeys';
 import { OverridesCard } from '@/components/overrides/overrides-card';
-import { usePlanFeature } from '@/components/plans/plan-entitlements';
+import { usePlanFeature, usePlanLimit } from '@/components/plans/plan-entitlements';
 import { LockedMenuItem } from '@/components/plans/plan-lock';
 import { secretPolicyFrom } from '@/components/policies/policy-checks';
 import { SecretPolicyProvider, useOrgPolicies } from '@/components/policies/secret-policy-context';
+import { CreateEnvironmentDialog } from '@/components/projects/create-environment-dialog';
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import { EnvironmentSwitcher } from '@/components/projects/environment-switcher';
+import {
+  ENVS_PARAM,
+  parseEnvsParam,
+  rememberEnvironment,
+  resolveView,
+  viewHref,
+} from '@/components/projects/environment-view';
+import { ProjectActions } from '@/components/projects/project-actions';
 import type { ProjectResponse } from '@/components/projects/types';
 import { ExportDialog } from '@/components/secrets/export-dialog';
 import { ImportDialog } from '@/components/secrets/import-dialog';
 import { SecretTable, SecretTableSkeleton } from '@/components/secrets/secret-table';
 import type { SecretListResponse, SecretSummary } from '@/components/secrets/types';
 import { useOpenedNotes } from '@/components/secrets/use-opened-notes';
+import { askBeforeLeaving } from '@/components/ui/leave-guard';
 import { apiPath, appPath, withQuery } from '../_lib/paths';
 import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
+import type { ApiResource } from '../_lib/use-api-resource';
+import { MultiEnvironmentView } from './multi-environment-screen';
 import {
   EnvironmentSettingsDialog,
   SettingsCatchUpNotice,
@@ -55,11 +67,33 @@ import {
 } from './environment-settings-screen';
 import type { EnvironmentSettingsChange } from './environment-settings-screen';
 import { ErrorState } from './resource-states';
-import { canAdminister, useOrganization } from './session';
+import { canAdminister, useOrganization, useSession } from './session';
 
 /** The API clamps `limit` to 200. Most environments arrive in one request. */
 const PAGE_SIZE = 200;
 
+/**
+ * A project's environments: one on its own, or several side by side.
+ *
+ * `/app/{orgId}/{projectId}/{envSlug}` is that environment's table, and the
+ * same address with `?envs=all` or `?envs=development,staging` is the
+ * side-by-side editor (see `environment-view.ts` for the address, and why it is
+ * a query). Opening a project lands here, on the environment it remembers.
+ *
+ * ── What lives here for the whole project ──
+ * A project has no page of its own any more, so its controls are on this one:
+ * the Manage menu (members, invite, import archive, rename, description,
+ * delete) at the end of the heading's actions, and "New environment" beside
+ * the capsules and in their `⋯` menu. The project's description is at the top
+ * of the Manage menu.
+ *
+ * ── Changing the view ──
+ * Which environments are on screen is the address's query, written with the
+ * browser's own history API when only the query changes, so a shift-click
+ * needs no round trip and keeps this screen mounted. A change that takes work
+ * off the screen (the single table and its staged edits, or a column holding
+ * a typed value) goes through the unsaved-changes guard first.
+ */
 export function EnvironmentScreen({
   orgId,
   projectId,
@@ -69,11 +103,183 @@ export function EnvironmentScreen({
   projectId: string;
   envSlug: string;
 }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const organization = useOrganization(orgId);
+  const { refreshTrail } = useSession();
   // One request answers two questions: what this environment is, and what its
   // siblings are for the switcher. Asking `…/environments/{envSlug}` instead
   // would give a secret count this screen can already see, and would still need
   // a second call to populate the switcher.
   const project = useApiResource<ProjectResponse>(apiPath.project(orgId, projectId));
+  const environments = project.data?.environments ?? null;
+  const [creating, setCreating] = useState(false);
+
+  const selection = parseEnvsParam(searchParams?.get(ENVS_PARAM));
+  const view = environments === null ? null : resolveView(environments, envSlug, selection);
+  const shown = view?.mode === 'multi' ? new Set(view.slugs) : null;
+
+  const environmentHref = useCallback(
+    (slug: string) => appPath.environment(orgId, projectId, slug),
+    [orgId, projectId],
+  );
+  const hrefOf = useCallback(
+    (slugs: Iterable<string>) => viewHref(environmentHref, environments ?? [], envSlug, slugs),
+    [environmentHref, environments, envSlug],
+  );
+
+  // The address says what it means once: a set of one is that environment's
+  // own address, a set of every one is `all`, and slugs the project does not
+  // have are dropped. Only when there is a query to tidy: any other parameter
+  // on a plain address is left alone.
+  const canonical =
+    view === null || selection.kind === 'single'
+      ? null
+      : view.mode === 'single'
+        ? environmentHref(view.slug)
+        : hrefOf(view.slugs);
+  useEffect(() => {
+    if (canonical === null) return;
+    const target = new URL(canonical, window.location.origin);
+    const here = window.location;
+    if (target.pathname === here.pathname && target.search === here.search) return;
+    if (target.pathname === here.pathname) window.history.replaceState(null, '', canonical);
+    else router.replace(canonical);
+  }, [canonical, router]);
+
+  // Remembered for the next time this project is opened, once the project
+  // confirms the environment exists. See `landingEnvironment`.
+  const exists = environments?.some((entry) => entry.slug === envSlug) ?? false;
+  useEffect(() => {
+    if (exists) rememberEnvironment(projectId, envSlug);
+  }, [exists, projectId, envSlug]);
+
+  /**
+   * Goes to a view of these environments: a shift-click, "All", or the
+   * checkboxes in the switcher's menu.
+   */
+  function show(slugs: ReadonlySet<string>) {
+    if (environments === null) return;
+    const href = hrefOf(slugs);
+    // Leaving the single table unmounts it and every staged edit in it, and
+    // dropping a column unmounts that column's editors. Adding a column to a
+    // side-by-side view loses nothing and asks nothing.
+    const drops = shown === null || [...shown].some((slug) => !slugs.has(slug));
+    if (drops && askBeforeLeaving(href)) return;
+    const target = new URL(href, window.location.origin);
+    if (target.pathname === window.location.pathname) window.history.pushState(null, '', href);
+    else router.push(href);
+  }
+
+  const canCreateEnvironment = canAdminister(organization, 'environment.create');
+  const createLock = usePlanLimit('environmentsPerProject', environments?.length ?? null);
+
+  const switcher =
+    environments !== null && environments.length > 0 ? (
+      // A strip of its own under the heading rather than a cluster in its
+      // actions, and only as wide as its contents.
+      <EnvironmentSwitcher
+        environments={environments}
+        currentSlug={envSlug}
+        shown={shown}
+        href={environmentHref}
+        viewHref={hrefOf}
+        onShow={show}
+        {...(canCreateEnvironment ? { onCreate: () => setCreating(true) } : {})}
+        createLock={createLock}
+      />
+    ) : null;
+
+  const projectActions =
+    organization !== null && project.data !== null ? (
+      <ProjectActions
+        orgId={orgId}
+        project={project.data.project}
+        environments={project.data.environments}
+        organization={organization}
+        onChanged={() => {
+          void project.reload();
+          // For a rename: the breadcrumb reads the name from the shell's own
+          // request, which this screen's reload does not touch.
+          refreshTrail();
+        }}
+      />
+    ) : null;
+
+  let body: ReactNode;
+  if (view?.mode === 'multi' && environments !== null) {
+    body = (
+      <MultiEnvironmentView
+        orgId={orgId}
+        projectId={projectId}
+        environments={environments}
+        shown={environments.filter((entry) => shown?.has(entry.slug) === true)}
+        all={view.all}
+        switcher={switcher}
+        projectActions={projectActions}
+      />
+    );
+  } else if (
+    (view === null && selection.kind !== 'single') ||
+    (view?.mode === 'single' && view.slug !== envSlug)
+  ) {
+    // On the way to the view the address asked for: nothing of this
+    // environment's is fetched for a table that is about to be replaced.
+    body = <SecretTableSkeleton />;
+  } else {
+    body = (
+      <SingleEnvironmentView
+        orgId={orgId}
+        projectId={projectId}
+        envSlug={envSlug}
+        project={project}
+        switcher={switcher}
+        projectActions={projectActions}
+      />
+    );
+  }
+
+  return (
+    <>
+      {body}
+      {environments !== null ? (
+        <CreateEnvironmentDialog
+          orgId={orgId}
+          projectId={projectId}
+          nextSortOrder={environments.length}
+          open={creating}
+          onOpenChange={setCreating}
+          // Into the environment just made: it is empty and ready for its first
+          // secret, which is the next thing anybody does.
+          onCreated={(created) => {
+            void project.reload();
+            router.push(environmentHref(created.slug));
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** One environment's secrets, with everything that acts on that environment. */
+function SingleEnvironmentView({
+  orgId,
+  projectId,
+  envSlug,
+  project,
+  switcher,
+  projectActions,
+}: {
+  orgId: string;
+  projectId: string;
+  envSlug: string;
+  /** The project, read once by the screen for the heading, the switcher and this. */
+  project: ApiResource<ProjectResponse>;
+  /** The environment capsules, drawn under the heading. */
+  switcher: ReactNode;
+  /** The project's Manage menu, at the end of the heading's actions. */
+  projectActions: ReactNode;
+}) {
   const environment = project.data?.environments.find((entry) => entry.slug === envSlug);
 
   const secrets = useSecretList(orgId, projectId, envSlug);
@@ -139,88 +345,15 @@ export function EnvironmentScreen({
   const [externalWrites, setExternalWrites] = useState(0);
 
   /**
-   * The environments chosen in the switcher's Compare menu, shown beside this
-   * one's values.
-   *
-   * Held by slug rather than by object, so it survives the project reloading
-   * underneath it, and reset on every change of environment: "compare dev with
-   * staging" does not mean "compare production with staging" once you have
-   * navigated to production, and silently carrying the set across would put
-   * staging's values on production's page without anybody asking.
-   */
-  const [compared, setCompared] = useState<readonly string[]>([]);
-  const [comparedFor, setComparedFor] = useState(envSlug);
-  /**
-   * How many compared cells hold a value typed and not yet saved, as the table
-   * — which owns those editors — reports it.
-   */
-  const [unsavedCompared, setUnsavedCompared] = useState(0);
-  /**
-   * A removal held while the discard is confirmed: the comparison it would
-   * leave, and the names of what it closes — taken when it was asked, so the
-   * question does not reword itself under the reader.
-   */
-  const [pendingCompared, setPendingCompared] = useState<{
-    next: readonly string[];
-    closing: string;
-  } | null>(null);
-  /**
    * The personal-override dialog's name — `''` for a new one — or `null`.
    *
    * Held here because the "My overrides" card is drawn only once there is an
    * override to show, so the first one is set from this screen's menu; the
-   * card's own buttons open the same dialog through the same state. Closed on a
-   * change of environment with the rest, so a value typed for staging can never
-   * be saved as production's.
+   * card's own buttons open the same dialog through the same state. This
+   * screen remounts on a change of environment (see the page's `key`), so a
+   * value typed for staging can never be saved as production's.
    */
   const [overrideFor, setOverrideFor] = useState<string | null>(null);
-  if (comparedFor !== envSlug) {
-    setComparedFor(envSlug);
-    if (compared.length > 0) setCompared([]);
-    if (pendingCompared !== null) setPendingCompared(null);
-    if (overrideFor !== null) setOverrideFor(null);
-  }
-
-  const comparedSet = useMemo(() => new Set(compared), [compared]);
-
-  // Ordered by the project's own `sort_order` rather than by the order they
-  // were clicked, so dev sits above staging sits above production however the
-  // comparison was assembled.
-  const comparedEnvironments = useMemo(
-    () => (project.data?.environments ?? []).filter((entry) => comparedSet.has(entry.slug)),
-    [project.data, comparedSet],
-  );
-
-  /**
-   * Every change the switcher makes to the comparison, asked first when it
-   * takes an environment *off* while a compared cell holds unsaved work.
-   *
-   * Closing an environment unmounts its cells, and a credential typed into one
-   * and not yet saved goes with them. It can take more than its own column:
-   * a row for a key only that environment holds goes too, with whatever was
-   * typed into this environment's cell in it. Which rows those are is the
-   * table's business, so any unsaved compared cell is reason enough to ask —
-   * the table's own "Show only …" button asks on the same rule. Adding an
-   * environment unmounts nothing, and never asks.
-   */
-  function changeCompared(next: readonly string[]) {
-    const drops = compared.some((slug) => !next.includes(slug));
-    if (drops && unsavedCompared > 0) {
-      const closing = comparedEnvironments
-        .filter((entry) => !next.includes(entry.slug))
-        .map((entry) => entry.name)
-        .join(' and ');
-      setPendingCompared({ next, closing });
-      return;
-    }
-    setCompared(next);
-  }
-
-  function toggleCompared(slug: string) {
-    changeCompared(
-      compared.includes(slug) ? compared.filter((entry) => entry !== slug) : [...compared, slug],
-    );
-  }
 
   // The project's, or the settings dialog's when that read is newer: the table
   // confirms production writes by it (`useProductionMark`).
@@ -422,30 +555,14 @@ export function EnvironmentScreen({
                   <SettingsIcon className="size-4" />
                 </Button>
               </EnvironmentSettingsDialog>
+              {projectActions}
             </>
           }
         />
 
-        {project.data !== null && project.data.environments.length > 1 ? (
-          // Capsules rather than a dropdown. Comparing a value across
-          // environments is the most repeated act on this screen, and a
-          // dropdown costs two clicks and hides its options until the first.
-          //
-          // A strip of its own under the heading rather than a cluster in its
-          // actions: while a comparison is open it says which environment is
-          // on screen and which are beside it, in words, and that sentence
-          // needs room the header's action cluster, sharing a line with the
-          // title, does not have. Only as wide as its contents, though — see
-          // "Compact" in the switcher.
-          <EnvironmentSwitcher
-            environments={project.data.environments}
-            currentSlug={envSlug}
-            href={(slug) => appPath.environment(orgId, projectId, slug)}
-            onCompare={toggleCompared}
-            comparing={comparedSet}
-            onStopComparing={() => changeCompared([])}
-          />
-        ) : null}
+        {/* The capsules, with "All" and "New environment". Built by the
+            screen, which owns the address they change. */}
+        {switcher}
 
         <SettingsCatchUpNotice show={project.stale} onRetry={() => void refreshProject()} />
 
@@ -509,10 +626,6 @@ export function EnvironmentScreen({
             // `isProduction` — which decides what gets confirmed — so an empty list
             // is the safe premise to start from.
             environments={project.data?.environments ?? []}
-            comparedEnvironments={comparedEnvironments}
-            // Already asked: the table's own button confirms before it calls this.
-            onStopComparing={() => setCompared([])}
-            onComparedUnsavedChange={setUnsavedCompared}
             externalWrites={externalWrites}
             secrets={listing}
             onLoadMore={secrets.loadMore}
@@ -556,29 +669,6 @@ export function EnvironmentScreen({
           open={exporting}
           onOpenChange={setExporting}
         />
-
-        {/* The switcher's way out of a comparison, when it would discard a
-          value typed into a compared cell — the same question the table's own
-          "Show only …" asks, raised here because the switcher is not inside
-          the table. */}
-        {pendingCompared !== null ? (
-          <ConfirmDialog
-            open
-            onOpenChange={(open) => (open ? undefined : setPendingCompared(null))}
-            title={`Stop comparing with ${pendingCompared.closing}?`}
-            description={`${pluralize(unsavedCompared, 'value')} you have not saved ${
-              unsavedCompared === 1 ? 'is' : 'are'
-            } open in the compared cells, and closing ${pendingCompared.closing} can discard ${
-              unsavedCompared === 1 ? 'it' : 'them'
-            }. Save first to keep ${unsavedCompared === 1 ? 'it' : 'them'}.`}
-            confirmLabel="Close anyway"
-            cancelLabel="Keep comparing"
-            onConfirm={() => {
-              setCompared(pendingCompared.next);
-              setPendingCompared(null);
-            }}
-          />
-        ) : null}
 
         {/* The person's own values for this environment (P19 §2), below the
           shared ones: they change what one machine runs and nothing anybody

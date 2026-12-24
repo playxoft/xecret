@@ -151,7 +151,7 @@ export type {
   SecretRef,
 } from './secret-io';
 
-export { ioOf, useEnvironmentKeys } from './use-environment-keys';
+export { ioOf, readEnvironmentKeyState, useEnvironmentKeys } from './use-environment-keys';
 export type { EnvironmentKeyHandle, EnvironmentKeyState } from './use-environment-keys';
 
 export type {

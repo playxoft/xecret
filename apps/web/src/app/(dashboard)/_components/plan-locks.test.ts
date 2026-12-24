@@ -157,24 +157,37 @@ describe('A project: the environment ceiling', () => {
     }));
   }
 
-  it('locks New environment once the project holds as many as the plan allows', () => {
+  // "New environment" itself sits beside the environment capsules now, on the
+  // environment page, and its lock is pinned in `environment-switcher.test.ts`.
+  // A project's own address draws only for a project with no environment.
+  it('offers Create environment on a project with none, a plain button below the ceiling', () => {
+    answers.current = [['/projects/', { project: PROJECT, environments: environments(0) }]];
+    const html = render(
+      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
+      entitlementsFor('free'),
+    );
+    expect(html).toContain('Create environment');
+    expect(locked(html, 'Create environment')).toBe(false);
+  });
+
+  it('locks it while the organisation waits for a paid plan', () => {
+    answers.current = [['/projects/', { project: PROJECT, environments: environments(0) }]];
+    const html = render(
+      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
+      entitlementsFor('free', { awaitingPaidPlan: true, controlPlaneActive: false }),
+    );
+    expect(locked(html, 'Create environment')).toBe(true);
+  });
+
+  it('draws no list for a project with environments: opening it lands on its keys', () => {
     answers.current = [['/projects/', { project: PROJECT, environments: environments(3) }]];
     const html = render(
       createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
       entitlementsFor('free'),
     );
-    expect(locked(html, 'New environment')).toBe(true);
-    expect(html).toContain('Your Free plan allows 3 environments per project.');
-  });
-
-  it('leaves it a plain button below the ceiling', () => {
-    answers.current = [['/projects/', { project: PROJECT, environments: environments(2) }]];
-    const html = render(
-      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
-      entitlementsFor('free'),
-    );
-    expect(html).toContain('New environment');
-    expect(locked(html, 'New environment')).toBe(false);
+    expect(html).toContain('Opening this project');
+    expect(html).not.toContain('Env 0');
+    expect(html).not.toContain('New environment');
   });
 });
 
