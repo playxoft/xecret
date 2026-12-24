@@ -81,6 +81,154 @@ describe('a rename reaches the breadcrumb trail', () => {
   });
 });
 
+describe('the environment’s settings open over its page', () => {
+  // A dialog rather than a page of their own (`environment-settings-screen.tsx`),
+  // so the page under them stays mounted, and has to be told what changed.
+  const screen = source('./environment-screen.tsx');
+
+  it('from the Settings button beside the heading, made the dialog’s trigger', () => {
+    const actions = attribute(screen, 'actions') ?? '';
+    expect(actions).toContain('<EnvironmentSettingsDialog');
+    const dialog = actions.slice(actions.indexOf('<EnvironmentSettingsDialog'));
+    expect(dialog.indexOf('<SettingsIcon')).toBeGreaterThan(-1);
+    expect(dialog.indexOf('<SettingsIcon')).toBeLessThan(
+      dialog.indexOf('</EnvironmentSettingsDialog>'),
+    );
+    // No link to a settings page is left on it.
+    expect(screen).not.toContain('appPath.environmentSettings(');
+  });
+
+  it('handing it the page’s own reader of the key, so the two never disagree', () => {
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'keys')).toBe('keys');
+    expect(screen).toMatch(/const keys = useEnvironmentKeys\(/);
+  });
+
+  it('and the page reads again, in the background, what a change in them changes on it', () => {
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'onChanged')).toBe('settingsChanged');
+
+    // Stable, so the open dialog is not handed a new handler on every render
+    // of the page, which re-renders for reasons of its own.
+    const handler = screen.slice(screen.indexOf('const settingsChanged = useCallback('));
+    const body = handler.slice(
+      0,
+      handler.indexOf('[refreshProject, refreshSecrets, setExternalWrites]'),
+    );
+    expect(body.length).toBeGreaterThan(0);
+    // The heading, the production mark the table confirms by, the parent badge
+    // and the export policy all come from the project: re-read in the
+    // background, whose failure keeps the table and its staged edits.
+    expect(screen).toMatch(/const \{ refresh: refreshProject \} = project;/);
+    expect(body).toContain('void refreshProject();');
+    // A new key retires every value the table holds open, as the page's own
+    // rotation does; the key itself is re-read by the dialog, through `keys`.
+    expect(body).toMatch(
+      /if \(change === 'key'\) \{\s*refreshSecrets\(\);\s*setExternalWrites\(\(current\) => current \+ 1\);/,
+    );
+    expect(body).not.toMatch(/\.reload\(\)/);
+  });
+});
+
+describe('an open rotation is not restarted by the page behind it re-rendering', () => {
+  // Every caller hands the dialog `target={{ orgId, projectId, envSlug }}`
+  // inline, a new object on every render of the page behind it. Keyed on that
+  // object, the recipients were re-read mid-rotation and the dialog put back to
+  // "ready", offering a second rotation over the first.
+  it('keys the recipients read on what the target names, not on the object', () => {
+    const dialog = source('../../../components/envkeys/rotation-dialog.tsx');
+    expect(dialog).toMatch(/const \{ orgId, projectId, envSlug \} = target;/);
+    expect(dialog).toContain('}, [orgId, projectId, envSlug, material.edkVersion]);');
+    expect(dialog).not.toMatch(/\}, \[target[,\]]/);
+  });
+});
+
+describe('the leave guard answers history by its tested rules', () => {
+  // `environment-settings-history.test.ts` drives these rules against a
+  // history that behaves like a browser's; this pins that the guard is the
+  // one running them.
+  const guard = source('../../../components/ui/unsaved-changes-guard.tsx');
+
+  it('arms its decoy only with an entry behind the page, counted as the browser counts it', () => {
+    expect(guard).toContain('if (entriesBehind(window) < 1) return;');
+    expect(guard).not.toContain('window.history.length');
+  });
+
+  it('keeps where its decoy is, says when it cannot, and answers each pop by decoyPop', () => {
+    expect(guard).toContain('decoy.current = standing ? { at: currentEntryIndex(window) } : null;');
+    expect(guard).toContain(
+      'markLeaveGuardDecoyExposed(decoy, decoy.current !== null && decoy.current.at === null);',
+    );
+    expect(guard).toMatch(/switch \(\s*decoyPop\(\{\s*own: isOwnPop\(pending, landedAt\),/);
+    expect(guard).toContain('backOnDecoy: backOnDecoy(decoy.current?.at ?? null, landedAt),');
+  });
+
+  it('marks its decoy in history state, and adopts one it comes back up on', () => {
+    expect(guard).toContain(
+      "window.history.pushState(decoyState(window.history.state), '', window.location.href);",
+    );
+    expect(guard).toMatch(
+      /if \(!isDecoyState\(window\.history\.state\)\) return;\s*considered\.current = true;\s*standOnDecoy\(decoy, true\);/,
+    );
+  });
+
+  it('leaves to the nearest other page, and arms again when its own pop lands on this one', () => {
+    expect(guard).toContain('unwind(unwinding, stepsToLeave(window));');
+    expect(guard).toMatch(
+      /window\.location\.pathname === pending\.from\) \{\s*considered\.current = false;\s*if \(armed\.current\) armDecoy\(decoy, considered\);/,
+    );
+  });
+
+  it('waits on a timer only where it cannot tell its own pop, and stops it when the pop comes', () => {
+    expect(guard).toMatch(/if \(pending\.target === null\) \{\s*pending\.timer = setTimeout\(/);
+    expect(guard).toContain('if (unwinding.current === pending) unwinding.current = null;');
+    expect(guard).toContain('if (pending?.timer != null) clearTimeout(pending.timer);');
+  });
+});
+
+describe('the production mark under the settings dialog', () => {
+  // After "Mark as production", a failed re-read left the page confirming
+  // writes as though the environment were not production. `productionMark`
+  // is tested on its own; this pins the page going by it, and catching up.
+  const screen = source('./environment-screen.tsx');
+
+  it('comes from the settings’ own read when that is newer than the page’s', () => {
+    expect(screen).toContain(
+      'const production = useProductionMark(project.data, environment?.isProduction ?? false);',
+    );
+    expect(screen).toContain('const isProduction = production.isProduction;');
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'onEnvironmentRead')).toBe('production.settingsRead');
+    const settings = source('./environment-settings-screen.tsx');
+    expect(settings).toMatch(
+      /useEffect\(\(\) => \{\s*if \(loaded !== null\) onEnvironmentRead\(loaded\);\s*\}, \[loaded, onEnvironmentRead\]\);/,
+    );
+  });
+
+  it('re-reads the project once more when the re-read fails, and says so if it fails again', () => {
+    expect(screen).toMatch(
+      /void refreshProject\(\)\.then\(\(landed\) => \{\s*if \(!landed\) void refreshProject\(\);\s*\}\);/,
+    );
+    expect(screen).toContain(
+      '<SettingsCatchUpNotice show={project.stale} onRetry={() => void refreshProject()} />',
+    );
+  });
+});
+
+describe('the key is read again when the settings’ Encryption key section opens', () => {
+  // Through the page's reader, which read it when the page loaded: another
+  // administrator may have rotated or shared it since.
+  it('on every opening of the section', () => {
+    const settings = source('./environment-settings-screen.tsx');
+    const section = settings.slice(
+      settings.indexOf('export function EnvironmentEncryptionSettings'),
+    );
+    expect(section).toMatch(
+      /const \{ reload: readKeyAgain \} = keys;\s*useEffect\(\(\) => \{\s*readKeyAgain\(\);\s*\}, \[readKeyAgain\]\);/,
+    );
+  });
+});
+
 describe('the project’s Manage menu edits the description in place', () => {
   // The open menu renders into a portal, which static markup never draws, so
   // the placement is read off the source: directly under Rename, in the same
@@ -337,7 +485,15 @@ describe('staged work survives a lock it cannot be saved through', () => {
     const screen = source('./environment-screen.tsx');
     const hook = screen.slice(screen.indexOf('function useSecretList'));
     expect(hook).toMatch(
-      /\.catch\(\(cause: unknown\) => \{\s*if \(controller\.signal\.aborted\) return;[\s\S]*?setState\(\(current\) => listingAfterFailure\(current, path, cause\)\);/,
+      /\.catch\(\(cause: unknown\) => \{\s*if \(controller\.signal\.aborted\) return;[\s\S]*?setState\(\(current\) =>\s*listingAfterFailure\(current, path, cause, \{ background: request\.background \}\),?\s*\);/,
+    );
+    // And a background re-read, the one a settings change asks for, is the
+    // only kind that says so.
+    expect(hook).toMatch(
+      /refresh: useCallback\(\s*\(\) => setRequest\(\(current\) => \(\{ attempt: current\.attempt \+ 1, background: true \}\)\)/,
+    );
+    expect(hook).toMatch(
+      /reload: useCallback\(\s*\(\) => setRequest\(\(current\) => \(\{ attempt: current\.attempt \+ 1, background: false \}\)\)/,
     );
   });
 
@@ -345,7 +501,7 @@ describe('staged work survives a lock it cannot be saved through', () => {
     const guard = source('../../../components/ui/unsaved-changes-guard.tsx');
     const handler = guard.slice(guard.indexOf('const onBeforeUnload'));
     expect(handler.slice(0, handler.indexOf('event.preventDefault()'))).toMatch(
-      /if \(!asksBeforeUnload\(unwinding\.current\)\) return;/,
+      /if \(!asksBeforeUnload\(unwinding\.current !== null\)\) return;/,
     );
   });
 });

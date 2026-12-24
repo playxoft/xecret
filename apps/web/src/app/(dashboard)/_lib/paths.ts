@@ -81,6 +81,82 @@ export function adminTabFromQuery(value: string | null | undefined): AdminTab {
 }
 
 /**
+ * The sections of an environment's settings, as `?settings=` names them.
+ *
+ * The settings open in a dialog over the environment's own page rather than on
+ * pages of their own, and the address says which section is open
+ * (`/app/{org}/{project}/{env}?settings=policy`), so a reload lands on the same
+ * section, Back closes the dialog, and a link sent to somebody opens it for
+ * them. General is first: it is what the Settings button opens on.
+ *
+ * The addresses the sections had as pages, `…/{env}/settings` and
+ * `…/{env}/settings/{section}`, are in emails and documentation nobody can
+ * take back, so they still answer, with a redirect to the dialog's address.
+ * See `environmentSettingsSectionFromPath`.
+ */
+export const ENVIRONMENT_SETTINGS_SECTIONS = [
+  'general',
+  'encryption',
+  'inheritance',
+  'policy',
+  'danger',
+] as const;
+export type EnvironmentSettingsSection = (typeof ENVIRONMENT_SETTINGS_SECTIONS)[number];
+
+/** The query parameter an environment's address carries while its settings are open. */
+export const ENVIRONMENT_SETTINGS_PARAM = 'settings';
+
+export function isEnvironmentSettingsSection(value: string): value is EnvironmentSettingsSection {
+  return (ENVIRONMENT_SETTINGS_SECTIONS as readonly string[]).includes(value);
+}
+
+/**
+ * The section `?settings=` opens: `null` without the parameter, which is the
+ * dialog closed, and General for a value that names no section (an empty one
+ * included), so a link that lost its value on the way still opens the settings
+ * rather than nothing.
+ */
+export function environmentSettingsSectionFromQuery(
+  value: string | null | undefined,
+): EnvironmentSettingsSection | null {
+  if (value === null || value === undefined) return null;
+  return isEnvironmentSettingsSection(value) ? value : 'general';
+}
+
+/**
+ * The section an address from when the settings were pages meant: General for
+ * `…/settings` itself, the section for `…/settings/{section}`, and `null` for
+ * a path below `settings` that was never a section, which stays a 404.
+ */
+export function environmentSettingsSectionFromPath(
+  segments: readonly string[] | undefined,
+): EnvironmentSettingsSection | null {
+  if (segments === undefined || segments.length === 0) return 'general';
+  const [section] = segments;
+  if (segments.length !== 1 || section === undefined) return null;
+  return isEnvironmentSettingsSection(section) ? section : null;
+}
+
+/**
+ * The address the browser is at, with the environment's settings open on
+ * `section`, or closed for `null`. Everything else in it is kept: the path,
+ * any other parameter, the fragment.
+ *
+ * Built from the current address rather than from the slugs, because the
+ * dialog only ever changes the one parameter of an address it is already at.
+ */
+export function withEnvironmentSettings(
+  location: { pathname: string; search: string; hash: string },
+  section: EnvironmentSettingsSection | null,
+): string {
+  const search = new URLSearchParams(location.search);
+  if (section === null) search.delete(ENVIRONMENT_SETTINGS_PARAM);
+  else search.set(ENVIRONMENT_SETTINGS_PARAM, section);
+  const query = search.toString();
+  return `${location.pathname}${query.length > 0 ? `?${query}` : ''}${location.hash}`;
+}
+
+/**
  * Pages. Everything under `/app` requires a session.
  *
  * An organisation's pages are named by its **id**, `/app/{orgId}/…`, never by
@@ -139,8 +215,18 @@ export const appPath = {
     `${appPath.org(orgId)}/${segment(projectId)}`,
   environment: (orgId: string, projectId: string, env: string): string =>
     `${appPath.project(orgId, projectId)}/${segment(env)}`,
-  environmentSettings: (orgId: string, projectId: string, env: string): string =>
-    `${appPath.environment(orgId, projectId, env)}/settings`,
+  /**
+   * The environment's page with its settings open on `section`, General unless
+   * another is named. A dialog over the page, not a page of its own; see
+   * `ENVIRONMENT_SETTINGS_SECTIONS`.
+   */
+  environmentSettings: (
+    orgId: string,
+    projectId: string,
+    env: string,
+    section: EnvironmentSettingsSection = 'general',
+  ): string =>
+    `${appPath.environment(orgId, projectId, env)}?${ENVIRONMENT_SETTINGS_PARAM}=${segment(section)}`,
   account: (): string => '/app/settings/account',
   // The account area's other sections. There is no `settingsSecurity` any
   // more: `/app/settings/security` was one long page of five cards, and it is
@@ -148,6 +234,8 @@ export const appPath = {
   // it redirects to the vault, which is what the emails that carry it are
   // about — but nothing new should link to a page that no longer exists.
   settingsAppearance: (): string => '/app/settings/appearance',
+  /** The account's email settings. The read-alert digest links here, so keep the address. */
+  settingsNotifications: (): string => '/app/settings/notifications',
   settingsSignIn: (): string => '/app/settings/sign-in',
   settingsVault: (): string => '/app/settings/vault',
   settingsUnlock: (): string => '/app/settings/unlock',
@@ -184,6 +272,8 @@ export const apiPath = {
   me: (): string => '/api/auth/me',
   sessions: (): string => '/api/auth/sessions',
   account: (): string => '/api/auth/account',
+  /** The account's notification settings: `GET` them, `PATCH` `{ readAlertEmails }`. */
+  accountNotifications: (): string => '/api/auth/account/notifications',
   /** The vault's state, and the material an unlock attempt needs. */
   vault: (): string => '/api/auth/vault',
   vaultUnlock: (): string => '/api/auth/vault/unlock',

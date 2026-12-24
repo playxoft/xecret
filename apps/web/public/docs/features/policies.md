@@ -3,7 +3,7 @@ title: Policies and new-address read alerts
 navTitle: Policies and alerts
 description: Require IP allowlists and short lifetimes on tokens, enforce secret naming and strength rules, disable plaintext export, and get told when a new address reads production.
 keywords: [secret policy, token ip allowlist, token expiry policy, disable env export, read alerts, secret entropy rules]
-updated: 2026-10-21
+updated: 2026-12-24
 ---
 
 Rules an organisation sets for itself, and a notification it can ask for. Each
@@ -123,30 +123,41 @@ laptop, which is how most leaked `.env` files begin.
 
 *Environment settings → Policy → Read alerts*, Pro and above.
 
-The first time an environment is read from an address (or by a device) that
+The first time an environment is read from a network (or by a device) that
 has not read it before, the organisation's owners and admins are emailed. A CLI
-login and a CI token each count as a device; a browser counts as its person; an
-IPv6 address counts as its /64, so a laptop's rotating privacy addresses are one
-address.
+login and a CI token each count as a device; a browser counts as its person.
 
+- **Nearby addresses count once.** An IPv4 address counts as its /24 network,
+  so 203.0.113.5 and 203.0.113.9 are both `203.0.113.0/24`: one office, one NAT
+  gateway or one CI provider's rack is one location, not one per address. An
+  IPv6 address counts as its /64, so a laptop's rotating privacy addresses are
+  one location too. The network is what is stored and what the email shows,
+  never the full address.
 - **On by default for production**, off elsewhere. Each environment can be
   switched either way, or back to the default.
 - **A read is a read of every environment it draws values from.** A pull of
   staging that inherits from production, or whose template reaches
   `${production.DB_PASSWORD}`, is noted as a read of production under
   production's setting, and of staging under staging's.
-- **Digest-throttled**: at most one email an hour per organisation. Everything
-  else seen in the hour waits for the next digest, so a CI fleet on rotating
-  addresses produces one email listing them, never one per runner. Digests are
-  sent by a scheduled run, currently twice a day (10:17 and 22:17 UTC), so what
-  waits for one can arrive up to twelve hours after the read; the first alert
-  after a quiet hour is still sent straight away.
+- **One email a day, at most**, per organisation. The first new location after a
+  quiet day is emailed straight away. Everything seen after that waits for the
+  next daily digest, so a CI fleet on rotating addresses produces one email a
+  day listing them, never one per runner. Digests are sent by a scheduled run,
+  currently twice a day (10:17 and 22:17 UTC), so what waits for one can arrive
+  up to a day and a half after the read.
+- **Each owner and admin can switch the email off for themselves**, under
+  *Account settings → Notifications → Email me about new read locations*. It is
+  on by default. Switching it off stops the email for that person only: reads
+  are still recorded and listed in the environment's settings, and the other
+  owners and admins are still emailed. If every one of them has switched it off,
+  no email is sent at all.
 - **Recorded after the response.** A read is never slower, and never refused, for
   being noted.
 
-The environment's settings list its recent new addresses, whether or not mail
-reached anybody. If the plan stops including alerts, nothing is recorded or sent
-until it does again.
+The environment's settings list its recent new locations, whether or not mail
+reached anybody, and mark each one nobody was emailed about "Not emailed". To
+stop the alerts for an environment altogether, switch them off there. If the
+plan stops including alerts, nothing is recorded or sent until it does again.
 
 ## Next
 

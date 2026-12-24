@@ -182,6 +182,51 @@ export function autoUpgradeEligible(preview: UpgradePreview, vaultUnlocked: bool
 }
 
 /**
+ * Whether the panel upgrades the environment on its own, now: the banner
+ * above the values, for an environment `autoUpgradeEligible` says has nothing
+ * to decide, not already tried in this tab, and not while the environment's
+ * settings are open over the page.
+ *
+ * ── Why the settings hold it back ──
+ * The settings dialog covers the banner, and its Encryption key section has an
+ * Upgrade button of its own. An upgrade started underneath, by a banner nobody
+ * can see, changed the environment while the person was reading about it, and
+ * left that button offering what had already happened. Closing the dialog
+ * lets the banner go ahead, where it can be seen doing so.
+ */
+export function upgradesAutomatically(state: {
+  placement: 'card' | 'banner';
+  preview: UpgradePreview | null;
+  vaultUnlocked: boolean;
+  /** Tried already in this tab, and not landed. */
+  triedBefore: boolean;
+  /** The environment's settings are open over the page (`?settings=`). */
+  settingsOpen: boolean;
+}): boolean {
+  return (
+    state.placement === 'banner' &&
+    !state.settingsOpen &&
+    !state.triedBefore &&
+    state.preview !== null &&
+    autoUpgradeEligible(state.preview, state.vaultUnlocked)
+  );
+}
+
+/**
+ * What the panel shows after it asks for the preview: the answer, or, when the
+ * question failed, no preview at all. Never the previous answer beside the
+ * failure: a preview from before the environment changed (upgraded in another
+ * tab, or by the banner while the settings were open) offered an Upgrade
+ * button, and a dialog, for an upgrade that had already happened.
+ */
+export function previewAfterRead(outcome: { ok: true; preview: UpgradePreview } | { ok: false }): {
+  preview: UpgradePreview | null;
+  failed: boolean;
+} {
+  return outcome.ok ? { preview: outcome.preview, failed: false } : { preview: null, failed: true };
+}
+
+/**
  * The upgrade cannot go ahead as things stand, for a reason a person can act on.
  *
  * Distinct from a failed request because the fix is not "try again": it is a

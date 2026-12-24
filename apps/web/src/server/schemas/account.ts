@@ -81,3 +81,22 @@ export function toAccountProfile(user: User): AccountProfilePayload {
     avatarUrl: user.avatarUrl,
   };
 }
+
+/**
+ * Changing the account's notification settings (`PATCH
+ * /api/auth/account/notifications`).
+ *
+ * One switch today, and required rather than optional: a body with nothing in
+ * it would change nothing, and refusing it is clearer than answering 200 to a
+ * request that did not say what it wanted.
+ */
+export const notificationPreferencesPatchSchema = z.strictObject(
+  { readAlertEmails: z.boolean() },
+  UNEXPECTED_FIELD,
+);
+
+/** What the notification settings routes say about the account. */
+export interface NotificationPreferencesPayload {
+  /** "Email me about new read locations": on unless the account switched it off. */
+  readAlertEmails: boolean;
+}

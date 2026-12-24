@@ -1028,7 +1028,29 @@ audit_logs: no FKs by design; references are soft
       earned and the id of the last admitted attempt; pruned hourly; additive;
       grants. MUST be applied before the build that reads it: without the table every
       password and code sign-in is refused
+0038  user_notification_preferences: one row per account that changed a setting (no
+      row is every default), read_alert_emails ("Email me about new read
+      locations", default on), with its grant; and environment_read_sightings.emailed,
+      nullable, no default (true emailed, false cleared with nobody emailed, null owed
+      or covered before 0038). Additive only, rewriting no row, so safe to apply
+      while the build before it is live. MUST be applied before the build that
+      reads it: that build chooses each read-alert digest's recipients through the
+      new table and writes the new column. (0035 to 0037 are described in
+      docs/operations/billing.md.)
 ```
+
+Migration 0038 is the calmer read alerts. From its build a sighting records an IPv4 address as
+its /24, as it already recorded an IPv6 address as its /64. The migration does **not** rewrite
+the whole IPv4 addresses already stored: the build before it matches a sighting by exact address,
+so rows rewritten under it would make every device it had seen new again and alert every owner
+and admin on the next read, and a rewrite racing live writes could meet a row on the unique
+constraint and roll back. Instead the build after it matches a stored whole address as the /24 it
+lies in (`recordReadSighting`, with `<<=`), and its scheduled prune folds such rows into their
+/24, merging a device's rows in one /24 into its earliest (`foldWholeIpv4Sightings`). The new
+table decides who is mailed, never what is recorded: an account that switches the email off is
+left off the digest of every organisation it owns or administers, and nothing else changes. The
+`emailed` column is what lets the environment's settings say "Not emailed" of a sighting cleared
+with nobody told, rather than "Alert sent".
 
 Migration 0034 adds the durable brake on guessing at the in-app sign-in page. The web app's
 `server/sign-in-throttle.ts` counts each attempt **before** WorkOS is asked, in one statement that

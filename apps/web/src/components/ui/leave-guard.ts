@@ -84,6 +84,164 @@ export function isLeaveGuardArmed(): boolean {
 }
 
 /**
+ * The guard standing on a decoy it cannot recognise again: a duplicate history
+ * entry of its own (see `UnsavedChangesGuard`) whose place in history the
+ * browser will not tell it.
+ *
+ * The decoy is pushed the first time there is work to lose and stays after the
+ * work is saved, and a pop that lands below it is the guard's Back press to
+ * answer. With the Navigation API the guard knows the decoy's index, so a pop
+ * that lands back *on* the decoy, from an entry something else added over it,
+ * is told apart and left alone. Without it the two look the same, and anything
+ * that adds an entry over the decoy and pops back off it spends the decoy
+ * without meaning to: the environment settings dialog takes the current entry
+ * instead while this is true. Owned like the armed guard, so a guard unmounting
+ * after another has marked one cannot clear the live one's.
+ */
+let exposedDecoyOwner: object | null = null;
+
+/** Called by the guard whenever it steps onto or off a decoy it cannot recognise again. */
+export function markLeaveGuardDecoyExposed(owner: object, exposed: boolean): void {
+  if (exposed) exposedDecoyOwner = owner;
+  else if (exposedDecoyOwner === owner) exposedDecoyOwner = null;
+}
+
+/** Whether the guard stands on a decoy it cannot recognise again. Read at the moment of the act. */
+export function isLeaveGuardDecoyExposed(): boolean {
+  return exposedDecoyOwner !== null;
+}
+
+/**
+ * The key a decoy entry carries in its history state, so a guard that mounts
+ * on one (a reload while standing on it) adopts it rather than pushing a second
+ * duplicate over the first, which "leave and lose them" would then land on.
+ */
+export const DECOY_STATE_KEY = 'xecretLeaveGuardDecoy';
+
+/** The state a decoy is pushed with: the entry's own, Next's included, and the mark. */
+export function decoyState(state: unknown): Record<string, unknown> {
+  return {
+    ...(typeof state === 'object' && state !== null ? state : {}),
+    [DECOY_STATE_KEY]: true,
+  };
+}
+
+/** Whether an entry's history state says it is a decoy. */
+export function isDecoyState(state: unknown): boolean {
+  return (
+    typeof state === 'object' &&
+    state !== null &&
+    (state as Record<string, unknown>)[DECOY_STATE_KEY] === true
+  );
+}
+
+/** The parts of the browser the guard's history rules read. `window` is one. */
+export interface HistoryPosition {
+  readonly navigation?:
+    | {
+        readonly currentEntry?: { readonly index: number } | null;
+        entries?(): readonly { readonly url: string | null }[];
+      }
+    | undefined;
+  readonly history: { readonly length: number };
+  readonly location?: { readonly pathname: string };
+}
+
+/** The current entry's index, where the Navigation API says; otherwise `null`. */
+export function currentEntryIndex(browser: HistoryPosition): number | null {
+  const index = browser.navigation?.currentEntry?.index;
+  return typeof index === 'number' && index >= 0 ? index : null;
+}
+
+/**
+ * How many history entries are behind the current one.
+ *
+ * `history.length` cannot say: it counts the entries *forward* of this one as
+ * well, so a tab that went forward and came back (a dialog opened and closed
+ * with Back, say) reads as having somewhere to go back to when it has nothing.
+ * The Navigation API knows the current entry's index, which is the answer; a
+ * browser without it gets `history.length - 1`, the most there can be.
+ */
+export function entriesBehind(browser: HistoryPosition): number {
+  return currentEntryIndex(browser) ?? Math.max(0, browser.history.length - 1);
+}
+
+/**
+ * How many entries back "leave and lose them" goes: to the nearest entry that
+ * is another page, past every duplicate of this one (the decoy, one a reload
+ * left behind, the settings dialog's `?settings=` entries) rather than a fixed
+ * two, which landed on a duplicate and left the page under it unguarded.
+ *
+ * Read from the Navigation API's entries where the browser has them. When none
+ * of them is another page, it goes back past all of them: what came before is
+ * another site, which the API does not list. Without the API, two, never more
+ * than there can be.
+ */
+export function stepsToLeave(browser: HistoryPosition): number {
+  const index = currentEntryIndex(browser);
+  const entries = browser.navigation?.entries?.();
+  const here = browser.location?.pathname;
+  if (index === null || entries === undefined || here === undefined) {
+    return Math.min(2, entriesBehind(browser));
+  }
+  for (let behind = index - 1; behind >= 0; behind -= 1) {
+    const url = entries[behind]?.url;
+    if (url !== null && url !== undefined && new URL(url).pathname !== here) {
+      return index - behind;
+    }
+  }
+  return index + 1;
+}
+
+/** A traversal the guard asked for: the index it lands on, where the browser says. */
+export interface Unwinding {
+  target: number | null;
+}
+
+/**
+ * Whether a pop is the one the guard asked for. Where the target is known, only
+ * a pop that lands on it, however late it arrives; where it is not, the first
+ * pop while one is awaited.
+ */
+export function isOwnPop(unwinding: Unwinding | null, landedAt: number | null): boolean {
+  if (unwinding === null) return false;
+  return unwinding.target === null || unwinding.target === landedAt;
+}
+
+/**
+ * Whether a pop landed back on the decoy, or above it: a return from an entry
+ * something else added over the decoy, which leaves the decoy where it was.
+ * Only answerable with both indexes known.
+ */
+export function backOnDecoy(decoyAt: number | null, landedAt: number | null): boolean {
+  return decoyAt !== null && landedAt !== null && landedAt >= decoyAt;
+}
+
+/**
+ * What the guard does with a `popstate`, from where it stands:
+ *
+ *  - `ours`: the pop the guard asked for itself (`isOwnPop`), already decided;
+ *  - `not-ours`: no decoy to spend, or a return to it from above
+ *    (`backOnDecoy`), so the pop is somebody else's;
+ *  - `follow-through`: the decoy was spent by Back with nothing left to
+ *    protect, so the press was meant for the entry behind it: go there too;
+ *  - `ask`: the decoy was spent by Back with work at stake: put it back and
+ *    ask before anything is lost.
+ *
+ * Pure, so the history it leaves can be tested without a browser.
+ */
+export function decoyPop(state: {
+  own: boolean;
+  decoy: boolean;
+  backOnDecoy: boolean;
+  armed: boolean;
+}): 'ours' | 'not-ours' | 'follow-through' | 'ask' {
+  if (state.own) return 'ours';
+  if (!state.decoy || state.backOnDecoy) return 'not-ours';
+  return state.armed ? 'ask' : 'follow-through';
+}
+
+/**
  * Whether the browser's "Leave site?" prompt should be raised for staged work.
  *
  * Not when the guard itself is the one navigating — `unwinding` — since

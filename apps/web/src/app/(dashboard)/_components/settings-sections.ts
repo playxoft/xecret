@@ -1,4 +1,5 @@
 import { appPath } from '../_lib/paths';
+import type { EnvironmentSettingsSection } from '../_lib/paths';
 import { canAdminister } from './session';
 import type { SessionOrganization } from './session';
 
@@ -15,6 +16,15 @@ import type { SessionOrganization } from './session';
  * shows that section alone. A route rather than a `?section=` or a client-side
  * tab, so a section is a link somebody can be sent, a reload lands where it
  * was, and Back goes to the section before rather than out of the area.
+ *
+ * An environment's settings are the exception, and the reason is where they
+ * are opened from: the environment's own page, which they now open over, as a
+ * dialog, rather than taking the reader away from it. Their sections are tabs
+ * in that dialog, and the address still names the open one
+ * (`?settings=policy`, see `ENVIRONMENT_SETTINGS_SECTIONS`), so a section is
+ * still a link somebody can be sent and a reload still lands where it was.
+ * Back closes the dialog: inside one, the section before is not where anybody
+ * expects Back to go.
  *
  * ── Why it is declared, not read from the page ──
  * The contents rail this replaces built its list from the cards on screen, and
@@ -60,15 +70,18 @@ export interface SettingsSection {
  * A run of sections that belong together. Untitled: the nav is one plain list,
  * and a group is only the little space in its column before the next — see
  * `SettingsNav`.
+ *
+ * Of routed sections by default; an environment's are tabs, which have no
+ * address of their own (`EnvironmentSettingsTab`).
  */
-export interface SettingsSectionGroup {
-  sections: readonly SettingsSection[];
+export interface SettingsSectionGroup<Section extends { hidden?: boolean } = SettingsSection> {
+  sections: readonly Section[];
 }
 
 /** The sections a viewer is shown, empty groups dropped. */
-export function visibleSettingsGroups(
-  groups: readonly SettingsSectionGroup[],
-): readonly SettingsSectionGroup[] {
+export function visibleSettingsGroups<Section extends { hidden?: boolean }>(
+  groups: readonly SettingsSectionGroup<Section>[],
+): readonly SettingsSectionGroup<Section>[] {
   return groups
     .map((group) => ({ ...group, sections: group.sections.filter((section) => !section.hidden) }))
     .filter((group) => group.sections.length > 0);
@@ -139,8 +152,8 @@ export function legacyAnchorTarget(
 /* ─────────────────────────────── the account ─────────────────────────────── */
 
 /**
- * The account's settings: who you are, how xecret looks, how you get in, and
- * the two acts that cannot be undone.
+ * The account's settings: who you are, how xecret looks, what it emails you
+ * about, how you get in, and the two acts that cannot be undone.
  *
  * What were three tabs — General, Security, Danger zone — and a contents rail
  * inside two of them is now one list. The tabs survive as its groups, set a
@@ -162,6 +175,7 @@ export function accountSettingsSections({
       sections: [
         { href: appPath.account(), label: 'Profile', anchors: ['profile'] },
         { href: appPath.settingsAppearance(), label: 'Appearance', anchors: ['appearance'] },
+        { href: appPath.settingsNotifications(), label: 'Notifications' },
       ],
     },
     {
@@ -266,27 +280,18 @@ export function organizationSettingsSections(
 
 /* ───────────────────────────── an environment ────────────────────────────── */
 
-/** The environment's sections below General, by the folder each page lives in. */
-export const ENVIRONMENT_SETTINGS_SECTIONS = [
-  'encryption',
-  'inheritance',
-  'policy',
-  'danger',
-] as const;
-export type EnvironmentSettingsSectionId = (typeof ENVIRONMENT_SETTINGS_SECTIONS)[number];
-
 /**
- * One environment section's address, below the environment's settings.
- *
- * Built from the settings address rather than from the slugs, so this module
- * never spells out how an environment is addressed: that is
- * `appPath.environmentSettings`'s to say, and it says it once.
+ * One section of an environment's settings: a tab in the dialog they open in,
+ * named in the address by `section` (`?settings=policy`).
  */
-export function environmentSettingsSectionHref(
-  settingsHref: string,
-  section: EnvironmentSettingsSectionId,
-): string {
-  return `${settingsHref}/${section}`;
+export interface EnvironmentSettingsTab {
+  section: EnvironmentSettingsSection;
+  label: string;
+  /**
+   * Left out of the tabs for this viewer. Still opened by its address, and
+   * says who can use it.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -294,39 +299,39 @@ export function environmentSettingsSectionHref(
  * the key its values are sealed with, what it inherits, how its values may
  * leave it, and its deletion.
  *
- * General keeps `appPath.environmentSettings`, which the environment page's
- * Settings button and the read-alert emails already link to. Everybody who can
- * open the environment is shown every section but the last, as they were
- * shown every card: each says for itself what a viewer without
- * `environment.update` may not change. Deleting needs `environment.delete`,
- * which is what drew the delete card.
+ * Tabs in the dialog the environment page's Settings button opens, General
+ * first, which is what the button opens on. Everybody who can open the
+ * environment is shown every section but the last, as they were shown every
+ * card: each says for itself what a viewer without `environment.update` may
+ * not change. Deleting needs `environment.delete`, which is what drew the
+ * delete card.
+ *
+ * Every section in `ENVIRONMENT_SETTINGS_SECTIONS` is here, and only those:
+ * `settings-sections.test.ts` holds the two lists together, so a section the
+ * address can name always has a tab, and a tab always has an address.
  *
  * There is no project-level settings area. A project has a name, a description
  * and a delete, which its Manage menu already holds; and the address one would
  * take, `/app/{org}/{project}/settings`, is the address of an environment whose
- * slug is `settings` — a slug the reserved list deliberately leaves to
+ * slug is `settings`, a slug the reserved list deliberately leaves to
  * environments.
  */
 export function environmentSettingsSections(
-  settingsHref: string,
   viewer: SessionOrganization | null,
-): readonly SettingsSectionGroup[] {
-  const at = (section: EnvironmentSettingsSectionId) =>
-    environmentSettingsSectionHref(settingsHref, section);
-
+): readonly SettingsSectionGroup<EnvironmentSettingsTab>[] {
   return [
     {
       sections: [
-        { href: settingsHref, label: 'General' },
-        { href: at('encryption'), label: 'Encryption key' },
-        { href: at('inheritance'), label: 'Inheritance' },
-        { href: at('policy'), label: 'Policy' },
+        { section: 'general', label: 'General' },
+        { section: 'encryption', label: 'Encryption key' },
+        { section: 'inheritance', label: 'Inheritance' },
+        { section: 'policy', label: 'Policy' },
       ],
     },
     {
       sections: [
         {
-          href: at('danger'),
+          section: 'danger',
           label: 'Danger zone',
           hidden: !canAdminister(viewer, 'environment.delete'),
         },

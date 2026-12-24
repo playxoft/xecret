@@ -35,8 +35,8 @@ const TITLE = 'Privacy policy';
 const DESCRIPTION =
   'What xecret stores, what our encryption model does and does not protect, who else processes it, how long we keep it, and how to exercise your rights.';
 
-const UPDATED = '2026-12-03';
-const EFFECTIVE = '2026-12-03';
+const UPDATED = '2026-12-24';
+const EFFECTIVE = '2026-12-24';
 
 const CANONICAL = absoluteUrl('/privacy');
 
@@ -156,6 +156,17 @@ const SECTIONS: readonly LegalSection[] = [
           exactly once.
         </>,
         <>
+          <strong className="text-fg font-medium">
+            Read locations, on a plan with read alerts.
+          </strong>{' '}
+          For each environment whose read alerts are on: which member, CLI login or service token
+          read it, from which network, and when that was first and last seen, so that a read from
+          somewhere new can be told to the organisation&rsquo;s owners and admins. We keep the
+          network, not the full address: for an IPv4 address, the /24 it belongs to (203.0.113.5 is
+          kept as 203.0.113.0/24); for an IPv6 address, its /64. With it we keep, for each account,
+          whether you have switched off the email about new read locations.
+        </>,
+        <>
           <strong className="text-fg font-medium">Membership, and its end.</strong> Which
           organisations your account belongs to and your role in each. When an organisation removes
           you, a record that you were removed (by whom and when) is kept, so that its single sign-on
@@ -199,11 +210,14 @@ const SECTIONS: readonly LegalSection[] = [
           in plain text), attached to a message to your own address, or a notice in its place if you
           chose to reset without it. On a paid plan, an organisation&rsquo;s owners also receive its
           billing emails: a trial ending, a payment that failed, a renewal coming up, a seat change,
-          a receipt being ready. WorkOS also sends, on our behalf, the mail that belongs to signing
-          in: a message to verify your email address, a password reset link when you ask for one, a
-          one-time sign-in code if you choose to sign in by email, and the one-time code that
-          confirms a vault reset. That is the whole of it: no newsletter, no product marketing, and
-          no tracking pixel in the mail we send ourselves.
+          a receipt being ready. On a plan with read alerts, its owners and admins receive at most
+          one email a day naming the networks and devices that read an environment for the first
+          time, unless they switch it off in their account settings. Owners and admins are also told
+          when a webhook endpoint is switched off after failing repeatedly. WorkOS also sends, on
+          our behalf, the mail that belongs to signing in: a message to verify your email address, a
+          password reset link when you ask for one, a one-time sign-in code if you choose to sign in
+          by email, and the one-time code that confirms a vault reset. That is the whole of it: no
+          newsletter, no product marketing, and no tracking pixel in the mail we send ourselves.
         </>,
       ],
       'There is no analytics on this site. No page-view tracker, no session recorder, no advertising pixel, no fingerprinting script. If that ever changes, this paragraph is the first thing that changes with it.',
@@ -387,6 +401,11 @@ const SECTIONS: readonly LegalSection[] = [
         <>
           <strong className="text-fg font-medium">Sessions</strong>: 30 days from creation, and
           immediately on sign-out or on &ldquo;sign out everywhere&rdquo;.
+        </>,
+        <>
+          <strong className="text-fg font-medium">Read locations</strong>: until a network has not
+          read the environment for 180 days, and with the environment or organisation they belong
+          to.
         </>,
         <>
           <strong className="text-fg font-medium">Request logs</strong>: kept only as long as they
@@ -629,7 +648,22 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 3 December 2026 is not a material change. It corrects what{' '}
+        The version of 24 December 2026 is not a material change. It adds to{' '}
+        <LegalLink href="#what-we-collect">What we collect</LegalLink> two things the version before
+        did not describe: the read locations kept for an organisation on a plan with read alerts,
+        which the product already recorded and now keeps as the network a read came from rather than
+        its full address, and the setting that lets each owner and admin stop the email about them.
+        It adds that email, and the notice that a webhook endpoint was switched off, to the mail we
+        send, and says under <LegalLink href="#retention">How long we keep it</LegalLink> when read
+        locations are forgotten. Under{' '}
+        <LegalLink href="#cookies">Cookies and browser storage</LegalLink> it lists one more entry,
+        kept only in your browser, that remembers which environment you last had open in each
+        project. So this policy now describes more of what we hold than the version before did; what
+        we hold about each read location is less precise than it was; and why we process data, who
+        processes it for us, and your rights are unchanged.
+      </>,
+      <>
+        The version of 3 December 2026 was not a material change either. It corrects what{' '}
         <LegalLink href="#trust-model">What our encryption protects</LegalLink> said about an older
         environment still on server-side encryption: an owner or admin can now upgrade one to
         end-to-end encryption in place, where the version before said it could not be converted, and

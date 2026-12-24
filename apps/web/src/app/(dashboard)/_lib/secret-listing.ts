@@ -32,17 +32,22 @@ export interface SecretListState {
  * exists to prevent. Those rows are kept, unchanged. The lock itself is the
  * shell's to deal with (`_lib/lock-catch-up.ts`), and a person who unlocks in
  * another tab can save from here, against the rows they were editing.
+ *
+ * And except for a `background` re-read, which nobody on the page asked for:
+ * the one the environment's settings ask for after they change its key. Its
+ * failure keeps the rows whatever the cause, for the same reason: the table,
+ * and every edit staged in it, would otherwise go with them over a request the
+ * person never made. The next one they do make says what is wrong.
  */
 export function listingAfterFailure(
   current: SecretListState,
   path: string,
   cause: unknown,
+  { background = false }: { background?: boolean } = {},
 ): SecretListState {
-  const lockedUnderRows =
-    isApiError(cause) &&
-    cause.code === 'session_locked' &&
-    current.path === path &&
-    current.items !== null;
+  const rowsOnScreen = current.path === path && current.items !== null;
+  if (rowsOnScreen && background) return current;
+  const lockedUnderRows = isApiError(cause) && cause.code === 'session_locked' && rowsOnScreen;
   if (lockedUnderRows) return current;
 
   return { path, items: null, cursor: null, error: cause, loadMoreError: null };

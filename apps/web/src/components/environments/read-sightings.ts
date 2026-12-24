@@ -6,10 +6,12 @@
  * reason: that module imports the repositories and the mailer.
  *
  * ── What one row is ──
- * One (principal, address) pair that has read this environment: the *person*
- * for a browser session, the *device* for a CLI login, the token for CI. An
- * IPv6 address arrives as its /64 — the unit one host's privacy addresses
- * rotate within — so a laptop is one row, not one a day.
+ * One (principal, network) pair that has read this environment: the *person*
+ * for a browser session, the *device* for a CLI login, the token for CI. The
+ * address arrives as its network, never whole: an IPv4 address as its /24, so
+ * the neighbouring addresses of one office or one CI provider are one row, and
+ * an IPv6 address as its /64, the unit one host's privacy addresses rotate
+ * within, so a laptop is one row, not one a day.
  */
 
 export type SightingPrincipalKind = 'user' | 'cli_token' | 'service_token';
@@ -19,12 +21,17 @@ export interface ReadSighting {
   principalKind: SightingPrincipalKind;
   /** An email, `email (device)`, or a token name. `null` when it could not be resolved. */
   principalLabel: string | null;
-  /** A v4 address, or a v6 /64. */
+  /** The network: a v4 /24 (`203.0.113.0/24`) or a v6 /64. */
   address: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  /** When an alert covering it went out — or was cleared unsent — or `null` while one is owed. */
+  /** When an alert covering it went out, or it was cleared unsent; `null` while one is owed. */
   notifiedAt: string | null;
+  /**
+   * Whether that alert reached an inbox: `true` emailed, `false` cleared with
+   * nobody emailed, `null` while owed or when covered before this was recorded.
+   */
+  emailed: boolean | null;
 }
 
 export interface ReadSightingsResponse {
@@ -35,6 +42,11 @@ export interface ReadSightingsResponse {
     /** Whether the plan includes the alert. */
     entitled: boolean;
     upgradeTo: string | null;
+    /**
+     * Whether a digest would reach anybody now: the deployment sends mail and
+     * at least one owner or admin has "Email me about new read locations" on.
+     */
+    emailing: boolean;
   };
 }
 
@@ -76,15 +88,32 @@ export function principalLine(sighting: Pick<ReadSighting, 'principalKind' | 'pr
   };
 }
 
+export type AlertState = 'sent' | 'pending' | 'not-emailed';
+
+/** The badge each state wears in the list. */
+export const ALERT_STATE_LABELS: Readonly<Record<AlertState, string>> = {
+  sent: 'Alert sent',
+  pending: 'In the next digest',
+  'not-emailed': 'Not emailed',
+};
+
 /**
- * Whether the alert covering a sighting has gone out.
+ * Whether the alert covering a sighting has gone out, and to anybody.
  *
- * `notifiedAt === null` means owed: the organisation was mailed in the last
- * hour, and this one waits for the hourly digest. It is never "will not be
- * sent" — a sighting recorded at all is one the plan covered.
+ *  - `sent`: a digest listing it was emailed (or it was covered before the
+ *    server recorded the difference, when `emailed` is `null`).
+ *  - `not-emailed`: it was cleared with nobody emailed (every owner and admin
+ *    had the email off, the deployment sends no mail, every send failed, or
+ *    the plan lost the alert); or it is still owed and, as things stand,
+ *    nobody would be emailed about it either (`emailing` is false).
+ *  - `pending`: owed, waiting for the daily digest, which will reach somebody.
  */
-export function alertState(sighting: Pick<ReadSighting, 'notifiedAt'>): 'sent' | 'pending' {
-  return sighting.notifiedAt === null ? 'pending' : 'sent';
+export function alertState(
+  sighting: Pick<ReadSighting, 'notifiedAt' | 'emailed'>,
+  emailing: boolean,
+): AlertState {
+  if (sighting.notifiedAt !== null) return sighting.emailed === false ? 'not-emailed' : 'sent';
+  return emailing ? 'pending' : 'not-emailed';
 }
 
 /**
@@ -93,11 +122,14 @@ export function alertState(sighting: Pick<ReadSighting, 'notifiedAt'>): 'sent' |
  * Three different answers, fixed by different people: the switch is off here
  * (an owner or admin, two lines up), the plan does not include the alert (the
  * plan), or nothing new has read the environment yet (nobody — that is good
- * news). `null` when the list is live and has nothing to explain.
+ * news). A fourth when reads are recorded but nobody would be emailed about
+ * them: every owner and admin has switched the email off, each in their own
+ * account settings, or the deployment sends no mail. `null` when the list is
+ * live and has nothing to explain.
  */
 export function sightingsNotice(
   response: ReadSightingsResponse,
-): { kind: 'inactive' | 'unentitled' | 'empty'; text: string } | null {
+): { kind: 'inactive' | 'unentitled' | 'empty' | 'unmailed'; text: string } | null {
   const { alerts, sightings } = response;
 
   if (!alerts.entitled) {
@@ -118,10 +150,16 @@ export function sightingsNotice(
           : 'Alerts are off for this environment, so its reads are not recorded. Switch them on above to start.',
     };
   }
+  if (!alerts.emailing) {
+    return {
+      kind: 'unmailed',
+      text: 'New reads are recorded here, but nobody is emailed about them: no owner or admin has “Email me about new read locations” on in their account settings, or this deployment sends no mail.',
+    };
+  }
   if (sightings.length === 0) {
     return {
       kind: 'empty',
-      text: 'No reads of this environment have been recorded yet. The first read from each address or device will appear here.',
+      text: 'No reads of this environment have been recorded yet. The first read from each network or device will appear here.',
     };
   }
   return null;

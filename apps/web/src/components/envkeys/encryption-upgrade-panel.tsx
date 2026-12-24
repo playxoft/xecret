@@ -1,7 +1,9 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 
+import { ENVIRONMENT_SETTINGS_PARAM } from '@/app/(dashboard)/_lib/paths';
 import { errorMessage, isApiError } from '@/lib/api';
 import { pluralize } from '@/lib/format';
 import {
@@ -21,10 +23,11 @@ import {
 import { useVaultKeys } from '@/components/vault';
 import type { EnvironmentRef } from './env-keys';
 import {
-  autoUpgradeEligible,
   fetchUpgradePreview,
   nothingChanged,
+  previewAfterRead,
   runEncryptionUpgrade,
+  upgradesAutomatically,
   UpgradeRefusedError,
 } from './encryption-upgrade';
 import type {
@@ -101,8 +104,16 @@ export function EncryptionUpgradePanel({
 }: EncryptionUpgradePanelProps) {
   const { toast } = useToast();
   const vault = useVaultKeys();
-  const [preview, setPreview] = useState<UpgradePreview | null>(null);
-  const [previewFailed, setPreviewFailed] = useState(false);
+  // The preview and whether asking for it failed, as one answer: a failure
+  // takes the previous preview with it (`previewAfterRead`).
+  const [read, setRead] = useState<{ preview: UpgradePreview | null; failed: boolean }>({
+    preview: null,
+    failed: false,
+  });
+  const { preview, failed: previewFailed } = read;
+  // Whether the environment's settings are open over the page; see
+  // `upgradesAutomatically` for why that holds the automatic upgrade back.
+  const settingsOpen = useSearchParams()?.has(ENVIRONMENT_SETTINGS_PARAM) ?? false;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [automatic, setAutomatic] = useState<'idle' | 'failed' | 'unconfirmed'>('idle');
   const [attempt, setAttempt] = useState(0);
@@ -119,13 +130,13 @@ export function EncryptionUpgradePanel({
     fetchUpgradePreview({ orgId, projectId, envSlug }, { signal: controller.signal })
       .then((answer) => {
         if (controller.signal.aborted) return;
-        setPreview(answer);
-        setPreviewFailed(false);
+        setRead(previewAfterRead({ ok: true, preview: answer }));
       })
       .catch(() => {
         // A 403 (the session's coarse answer was wider than the server's) or a
-        // 409 (upgraded in another tab) both mean "nothing to offer here".
-        if (!controller.signal.aborted) setPreviewFailed(true);
+        // 409 (upgraded in another tab) both mean "nothing to offer here", so
+        // the preview from before goes too.
+        if (!controller.signal.aborted) setRead(previewAfterRead({ ok: false }));
       });
     return () => controller.abort();
   }, [canManage, orgId, projectId, envSlug, attempt]);
@@ -134,14 +145,16 @@ export function EncryptionUpgradePanel({
   // Only from the banner placement, so one page cannot start it twice, and only
   // when the server's own preview says there is nothing to decide. "Running" is
   // derived rather than stored: eligible, and not already failed in this tab.
+  // Held back while the settings are open over the page, and started when they
+  // close: see `upgradesAutomatically`.
   const key = attemptKey({ orgId, projectId, envSlug });
-  const automaticRunning =
-    placement === 'banner' &&
-    preview !== null &&
-    vault !== null &&
-    autoUpgradeEligible(preview, true) &&
-    automatic === 'idle' &&
-    !automaticFailures.has(key);
+  const automaticRunning = upgradesAutomatically({
+    placement,
+    preview,
+    vaultUnlocked: vault !== null,
+    triedBefore: automatic !== 'idle' || automaticFailures.has(key),
+    settingsOpen,
+  });
 
   useEffect(() => {
     if (!automaticRunning || preview === null || vault === null) return;
