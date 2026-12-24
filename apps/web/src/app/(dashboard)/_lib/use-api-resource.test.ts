@@ -30,9 +30,13 @@ describe('resourceAfterFailure', () => {
     });
   });
 
-  it('keeps the data on screen when a background refresh fails', () => {
-    // The same state, so nothing re-renders and nothing unmounts.
-    expect(resourceAfterFailure(ON_SCREEN, PATH, new Error('offline'), true)).toBe(ON_SCREEN);
+  it('keeps the data on screen when a background refresh fails, and marks it stale', () => {
+    const next = resourceAfterFailure(ON_SCREEN, PATH, new Error('offline'), true);
+    // The same data, so nothing that reads it unmounts, and no error to swap
+    // the page for a retry state: but marked, for the page to say so.
+    expect(next.data).toBe(ON_SCREEN.data);
+    expect(next.error).toBeNull();
+    expect(next.stale).toBe(true);
   });
 
   it('still reports a background failure when there is nothing on screen to keep', () => {

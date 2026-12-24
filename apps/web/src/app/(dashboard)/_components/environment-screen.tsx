@@ -48,7 +48,11 @@ import { apiPath, appPath, withQuery } from '../_lib/paths';
 import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
-import { EnvironmentSettingsDialog } from './environment-settings-screen';
+import {
+  EnvironmentSettingsDialog,
+  SettingsCatchUpNotice,
+  useProductionMark,
+} from './environment-settings-screen';
 import type { EnvironmentSettingsChange } from './environment-settings-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization } from './session';
@@ -218,7 +222,10 @@ export function EnvironmentScreen({
     );
   }
 
-  const isProduction = environment?.isProduction ?? false;
+  // The project's, or the settings dialog's when that read is newer: the table
+  // confirms production writes by it (`useProductionMark`).
+  const production = useProductionMark(project.data, environment?.isProduction ?? false);
+  const isProduction = production.isProduction;
 
   /**
    * The organisation's secret policy (P19 §8), read once for the whole screen.
@@ -299,7 +306,10 @@ export function EnvironmentScreen({
   const { refresh: refreshSecrets } = secrets;
   const settingsChanged = useCallback(
     (change: EnvironmentSettingsChange) => {
-      void refreshProject();
+      // Once more if it fails, and then said (`SettingsCatchUpNotice`).
+      void refreshProject().then((landed) => {
+        if (!landed) void refreshProject();
+      });
       if (change === 'key') {
         refreshSecrets();
         setExternalWrites((current) => current + 1);
@@ -402,6 +412,7 @@ export function EnvironmentScreen({
                 environmentName={environment?.name ?? envSlug}
                 keys={keys}
                 onChanged={settingsChanged}
+                onEnvironmentRead={production.settingsRead}
               >
                 <Button
                   variant="ghost"
@@ -435,6 +446,8 @@ export function EnvironmentScreen({
             onStopComparing={() => changeCompared([])}
           />
         ) : null}
+
+        <SettingsCatchUpNotice show={project.stale} onRetry={() => void refreshProject()} />
 
         {/* The key banners sit above the table rather than replacing it: the
           names are plaintext in both modes, so a person waiting for a key share

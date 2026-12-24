@@ -172,8 +172,9 @@ vi.mock('@/components/projects/environment-settings-form', async (importOriginal
 });
 
 const { Toaster } = await import('@/components/ui');
-const { markLeaveGuardDecoy } = await import('@/components/ui/leave-guard');
-const { EnvironmentSettingsDialog } = await import('./environment-settings-screen');
+const { markLeaveGuardDecoyExposed } = await import('@/components/ui/leave-guard');
+const { EnvironmentSettingsDialog, SettingsCatchUpNotice, productionMark } =
+  await import('./environment-settings-screen');
 const settingsPage =
   await import('../app/[orgId]/[projectId]/[envSlug]/settings/[[...section]]/page');
 
@@ -244,6 +245,7 @@ function render(search: string): string {
     environmentName: 'Production',
     keys: PAGE_KEYS,
     onChanged: (change) => void changes.push(change),
+    onEnvironmentRead: () => {},
   };
   const button = createElement(
     'button',
@@ -341,12 +343,12 @@ describe('the Settings button', () => {
     ]);
   });
 
-  it('opens it in the current entry while the leave guard stands on its decoy, saved work or not', () => {
-    // Nothing armed: the work was saved, and the decoy stayed. What the
-    // history test shows this protects is in `environment-settings-history.test.ts`.
+  it('opens it in the current entry over a leave guard decoy the guard cannot recognise', () => {
+    // A browser without the Navigation API, the decoy kept after the work was
+    // saved. What this protects is in `environment-settings-history.test.ts`.
     render('');
     const guard = {};
-    markLeaveGuardDecoy(guard, true);
+    markLeaveGuardDecoyExposed(guard, true);
     try {
       const calls = addressBar(ENVIRONMENT);
       (drawn.root?.onOpenChange as (open: boolean) => void)(true);
@@ -354,7 +356,7 @@ describe('the Settings button', () => {
         { kind: 'replace', url: `${ENVIRONMENT}?settings=general`, state: {} },
       ]);
     } finally {
-      markLeaveGuardDecoy(guard, false);
+      markLeaveGuardDecoyExposed(guard, false);
     }
   });
 });
@@ -629,6 +631,51 @@ describe('closing the dialog', () => {
  * digest links to `…/settings/policy`) and in the documentation, so each
  * redirects to the environment's page with that section open.
  */
+/**
+ * The production mark the environment page confirms writes by, after a change
+ * in the settings: the page's own re-read can fail, and the dialog's read after
+ * the change is newer than anything the page holds until its next read lands.
+ */
+describe('the production mark under the dialog', () => {
+  const PAGE_READ = { project: 'as the page read it' };
+
+  it('is the page’s own until the settings read the environment', () => {
+    expect(productionMark(null, PAGE_READ, false)).toBe(false);
+  });
+
+  it('is the settings’ read when it came after the page’s, as after a failed re-read', () => {
+    // "Mark as production", and the page's re-read failed: its read is the old one.
+    expect(productionMark({ isProduction: true, after: PAGE_READ }, PAGE_READ, false)).toBe(true);
+  });
+
+  it('is the page’s again once the page has read since', () => {
+    const newer = { project: 'read again' };
+    expect(productionMark({ isProduction: true, after: PAGE_READ }, newer, false)).toBe(false);
+    expect(productionMark({ isProduction: false, after: PAGE_READ }, newer, true)).toBe(true);
+  });
+});
+
+describe('the notice when the page could not catch up', () => {
+  it('says so, without standing in the way, and offers to try again', () => {
+    const html = renderToStaticMarkup(
+      createElement(SettingsCatchUpNotice, { show: true, onRetry: () => {} }),
+    );
+    expect(html).toContain('This page has not caught up with the settings');
+    expect(html).toContain('The change was saved');
+    expect(html).toContain('>Try again<');
+    // A notice, not a dialog: nothing is blocked behind it.
+    expect(html).not.toContain('role="dialog"');
+  });
+
+  it('is nothing while the page is current', () => {
+    expect(
+      renderToStaticMarkup(
+        createElement(SettingsCatchUpNotice, { show: false, onRetry: () => {} }),
+      ),
+    ).toBe('');
+  });
+});
+
 describe('the old settings pages’ addresses', () => {
   /** Where a visit to the old address is sent, or what it draws instead. */
   async function visit(section?: string[], projectId = PROJECT_ID) {

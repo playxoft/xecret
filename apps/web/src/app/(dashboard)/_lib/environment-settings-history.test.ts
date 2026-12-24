@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  backOnDecoy,
+  currentEntryIndex,
   decoyPop,
+  decoyState,
   entriesBehind,
-  isStandingOnLeaveGuardDecoy,
-  markLeaveGuardDecoy,
+  isDecoyState,
+  isLeaveGuardDecoyExposed,
+  isOwnPop,
+  markLeaveGuardDecoyExposed,
+  stepsToLeave,
 } from '@/components/ui/leave-guard';
 import {
   closeEnvironmentSettings,
@@ -18,8 +24,9 @@ import { environmentSettingsSectionFromQuery } from './paths';
  * What the environment settings dialog leaves in the browser's history, against
  * a history that behaves like one: a stack of entries, each with its address and
  * its state; pushing drops everything forward of the current entry; a traversal
- * happens later, not during the call, and fires `popstate` when it does; and a
- * traversal past either end of the stack does nothing and fires nothing.
+ * happens later, not during the call, and fires `popstate` when it does; a
+ * traversal past either end of the stack does nothing and fires nothing; and
+ * the state of an entry survives a reload.
  *
  * The dialog is open exactly when the address says so (`?settings=`), so where
  * each step leaves the address is where it leaves the dialog.
@@ -33,7 +40,7 @@ function browser(entries: readonly string[], { navigationApi = true } = {}) {
   let index = stack.length - 1;
   const current = () => stack[index]!;
   const traversals: number[] = [];
-  const listeners: (() => void)[] = [];
+  const listeners = new Set<() => void>();
 
   const history = {
     get state() {
@@ -64,27 +71,31 @@ function browser(entries: readonly string[], { navigationApi = true } = {}) {
       return { pathname: url.pathname, search: url.search, hash: url.hash };
     },
     history,
-    // The Navigation API's view of where the tab is, when the browser has it.
+    // The Navigation API's view of the tab, when the browser has it.
     navigation: navigationApi
       ? {
           get currentEntry() {
             return { index };
           },
+          entries: () => stack.map((entry) => ({ url: `https://xecret.test${entry.url}` })),
         }
       : undefined,
   };
 
   return {
     bar,
-    /** Listens for `popstate`, as the leave guard does. */
-    onPop: (listener: () => void) => listeners.push(listener),
+    /** Listens for `popstate`, as the leave guard does. Returns the way to stop. */
+    onPop: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     /** Lets the browser carry out the traversals asked for, firing `popstate` for each. */
     settle() {
       while (traversals.length > 0) {
         const target = index + traversals.shift()!;
         if (target < 0 || target >= stack.length) continue;
         index = target;
-        for (const listener of listeners) listener();
+        for (const listener of [...listeners]) listener();
       }
     },
     /** The address the browser is at. */
@@ -113,7 +124,7 @@ type Tab = ReturnType<typeof browser>;
 /** The dialog's Settings button and close, as the dialog wires them. */
 const dialog = {
   open: (tab: Tab) =>
-    openEnvironmentSettings(tab.bar, { guardOnDecoy: isStandingOnLeaveGuardDecoy() }),
+    openEnvironmentSettings(tab.bar, { decoyExposed: isLeaveGuardDecoyExposed() }),
   close: (tab: Tab) => {
     closeEnvironmentSettings(tab.bar);
     tab.settle();
@@ -122,39 +133,88 @@ const dialog = {
 
 /**
  * The secret table's `UnsavedChangesGuard`, as far as history goes, on the
- * rules it runs on (`entriesBehind`, `decoyPop`, `markLeaveGuardDecoy`): the
- * decoy pushed the first time there is work to lose, and kept after it is
- * saved; each pop answered by `decoyPop`; "leave and lose them" going back past
- * the decoy, never further than there is.
+ * rules it runs on (`entriesBehind`, `decoyPop`, `isOwnPop`, `backOnDecoy`,
+ * `stepsToLeave`, `markLeaveGuardDecoyExposed`): a decoy left by a reload
+ * adopted on mount; the decoy pushed the first time there is work to lose, at
+ * an index it keeps, and kept after the work is saved; each pop answered by
+ * `decoyPop`; "leave and lose them" going back to the nearest other page; and
+ * a traversal of its own that lands on this page again arming it again. Its
+ * timers run when the test says a second has gone by.
  */
 function guard(tab: Tab) {
-  const decoy = { current: false };
+  const decoy: { current: { at: number | null } | null } = { current: null };
   let considered = false;
-  let unwinding = false;
+  let unwinding: { target: number | null; from: string; timer: number | null } | null = null;
   let armed = false;
   let asked = false;
-  const stand = (standing: boolean) => {
-    decoy.current = standing;
-    markLeaveGuardDecoy(decoy, standing);
-  };
-  const pushDecoy = () => tab.bar.history.pushState(tab.bar.history.state, '', tab.at());
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
 
-  tab.onPop(() => {
-    switch (decoyPop({ unwinding, decoy: decoy.current, armed })) {
+  const stand = (standing: boolean) => {
+    decoy.current = standing ? { at: currentEntryIndex(tab.bar) } : null;
+    markLeaveGuardDecoyExposed(decoy, decoy.current !== null && decoy.current.at === null);
+  };
+  const pushDecoy = () => {
+    tab.bar.history.pushState(decoyState(tab.bar.history.state), '', tab.at());
+    stand(true);
+  };
+  const armDecoy = () => {
+    considered = true;
+    if (entriesBehind(tab.bar) < 1) return;
+    pushDecoy();
+  };
+  const unwind = (steps: number) => {
+    if (steps < 1) return;
+    const index = currentEntryIndex(tab.bar);
+    const pending = {
+      target: index !== null && index - steps >= 0 ? index - steps : null,
+      from: tab.bar.location.pathname,
+      timer: null as number | null,
+    };
+    if (pending.target === null) {
+      const id = nextTimer++;
+      timers.set(id, () => {
+        if (unwinding === pending) unwinding = null;
+      });
+      pending.timer = id;
+    }
+    unwinding = pending;
+    tab.bar.history.go(-steps);
+  };
+
+  if (isDecoyState(tab.bar.history.state)) {
+    considered = true;
+    stand(true);
+  }
+
+  const stop = tab.onPop(() => {
+    const landedAt = currentEntryIndex(tab.bar);
+    const pending = unwinding;
+    switch (
+      decoyPop({
+        own: isOwnPop(pending, landedAt),
+        decoy: decoy.current !== null,
+        backOnDecoy: backOnDecoy(decoy.current?.at ?? null, landedAt),
+        armed,
+      })
+    ) {
       case 'ours':
-        unwinding = false;
+        if (pending?.timer != null) timers.delete(pending.timer);
+        unwinding = null;
         stand(false);
+        if (pending !== null && tab.bar.location.pathname === pending.from) {
+          considered = false;
+          if (armed) armDecoy();
+        }
         return;
       case 'not-ours':
         return;
       case 'follow-through':
         stand(false);
-        unwinding = true;
-        tab.bar.history.go(-1);
+        unwind(1);
         return;
       case 'ask':
         pushDecoy();
-        stand(true);
         asked = true;
         return;
     }
@@ -164,29 +224,31 @@ function guard(tab: Tab) {
     /** Something is staged in the table. */
     edit() {
       armed = true;
-      if (considered) return;
-      considered = true;
-      if (entriesBehind(tab.bar) < 1) return;
-      pushDecoy();
-      stand(true);
+      if (!considered) armDecoy();
     },
     /** It was saved. */
     save() {
       armed = false;
     },
-    /** "Leave and lose them". */
-    leave() {
+    /** "Leave and lose them", and the browser carrying it out unless told to wait. */
+    leave({ settle = true } = {}) {
       asked = false;
-      const steps = Math.min(2, entriesBehind(tab.bar));
-      if (steps < 1) return;
-      unwinding = true;
-      tab.bar.history.go(-steps);
-      tab.settle();
+      unwind(stepsToLeave(tab.bar));
+      if (settle) tab.settle();
     },
     asked: () => asked,
-    waiting: () => unwinding,
-    standing: () => decoy.current,
-    unmount: () => markLeaveGuardDecoy(decoy, false),
+    waiting: () => unwinding !== null,
+    standing: () => decoy.current !== null,
+    timers: () => timers.size,
+    /** A second goes by. */
+    tick() {
+      for (const run of [...timers.values()]) run();
+      timers.clear();
+    },
+    unmount() {
+      stop();
+      markLeaveGuardDecoyExposed(decoy, false);
+    },
   };
 }
 
@@ -303,23 +365,33 @@ describe('closing the settings', () => {
 /**
  * The leave guard's decoy: a duplicate of the page's entry, pushed the first
  * time there is work to lose and stood on from then on, saved or not. A pop
- * that lands below it is the guard's Back press to answer.
+ * that lands below it is the guard's Back press to answer. With the Navigation
+ * API the guard knows where it is, so the dialog's entry can go over it.
  */
-describe('with the leave guard standing on its decoy', () => {
-  it('takes the current entry instead of adding one over the decoy', () => {
+describe('over the leave guard’s decoy, with the Navigation API', () => {
+  it('adds the dialog’s entry over the decoy, and Back closes the dialog, work saved', () => {
     const tab = browser([PROJECTS, ENVIRONMENT]);
     const table = guarded(tab);
     table.edit();
-    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
+    table.save();
 
     dialog.open(tab);
-    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=general`);
-    expect(tab.entries()).toHaveLength(3);
-    expect(openedByEnvironmentSettings(tab.bar.history.state)).toBe(false);
+    expect(tab.entries()).toEqual([
+      PROJECTS,
+      ENVIRONMENT,
+      ENVIRONMENT,
+      `${ENVIRONMENT}?settings=general`,
+    ]);
+
+    // Back lands on the decoy: a return, so the page stays and the dialog closes.
+    tab.back();
+    expect(tab.at()).toBe(ENVIRONMENT);
+    expect(tab.open()).toBeNull();
+    expect(table.standing()).toBe(true);
+    expect(table.asked()).toBe(false);
   });
 
-  it('and with the work saved, keeps the decoy for the next edit: open, close, edit, Back asks', () => {
-    // The case that lost work: saved, so nothing is armed, but the decoy stays.
+  it('keeps the decoy for the next edit: Back asks, and leave goes to the page before', () => {
     const tab = browser([PROJECTS, ENVIRONMENT]);
     const table = guarded(tab);
     table.edit();
@@ -328,68 +400,179 @@ describe('with the leave guard standing on its decoy', () => {
     dialog.open(tab);
     showEnvironmentSettingsSection(tab.bar, 'policy');
     dialog.close(tab);
-    // The decoy is where the guard left it, and nothing is forward of it.
-    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
-    expect(tab.position()).toBe(2);
     expect(table.standing()).toBe(true);
 
-    // A new edit, then Back: asked, on the page, with the work still there.
     table.edit();
     tab.back();
     expect(table.asked()).toBe(true);
     expect(tab.at()).toBe(ENVIRONMENT);
 
-    // And "leave and lose them" does leave, to where the page was opened from.
     table.leave();
     expect(tab.at()).toBe(PROJECTS);
   });
 
-  it('would have spent the decoy by adding an entry over it, and the next edit left unasked', () => {
-    // The same steps with the entry pushed regardless, to pin why it is not.
+  it('with work at stake, Back from the dialog closes it without asking', () => {
     const tab = browser([PROJECTS, ENVIRONMENT]);
+    const table = guarded(tab);
+    table.edit();
+
+    dialog.open(tab);
+    tab.back();
+    expect(table.asked()).toBe(false);
+    expect(tab.open()).toBeNull();
+    // And Back from the page is asked, as it should be.
+    tab.back();
+    expect(table.asked()).toBe(true);
+  });
+});
+
+describe('over a decoy the guard cannot recognise, without the Navigation API', () => {
+  const unseen = () => browser([PROJECTS, ENVIRONMENT], { navigationApi: false });
+
+  it('takes the current entry instead of adding one over the decoy', () => {
+    const tab = unseen();
+    const table = guarded(tab);
+    table.edit();
+    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
+
+    dialog.open(tab);
+    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=general`);
+    expect(tab.entries()).toHaveLength(3);
+    expect(openedByEnvironmentSettings(tab.bar.history.state)).toBe(false);
+    // The guard's mark on its decoy is kept through the replace.
+    expect(isDecoyState(tab.bar.history.state)).toBe(true);
+  });
+
+  it('and with the work saved, keeps the decoy for the next edit: open, close, edit, Back asks', () => {
+    const tab = unseen();
     const table = guarded(tab);
     table.edit();
     table.save();
 
-    openEnvironmentSettings(tab.bar, { guardOnDecoy: false });
+    dialog.open(tab);
+    showEnvironmentSettingsSection(tab.bar, 'policy');
     dialog.close(tab);
-    // The pop back onto the decoy read as Back pressed to leave: it followed
-    // through to the page's entry and never pushed a decoy again.
-    expect(table.standing()).toBe(false);
-    expect(tab.position()).toBe(1);
+    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
+    expect(table.standing()).toBe(true);
 
     table.edit();
     tab.back();
-    expect(table.asked()).toBe(false);
+    expect(table.asked()).toBe(true);
+    table.leave();
     expect(tab.at()).toBe(PROJECTS);
   });
 
-  it('with work at stake, closes without a pop, and Back from the page is asked', () => {
-    const tab = browser([PROJECTS, ENVIRONMENT]);
+  it('would have been asked "leave and lose them?" for closing the dialog, had it added its entry', () => {
+    // The same steps with the entry pushed regardless, to pin why it is not:
+    // the pop back onto a decoy the guard cannot recognise reads as Back off it.
+    const tab = unseen();
     const table = guarded(tab);
     table.edit();
 
-    dialog.open(tab);
+    openEnvironmentSettings(tab.bar, { decoyExposed: false });
     dialog.close(tab);
-    expect(table.asked()).toBe(false);
-    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
-
-    tab.back();
     expect(table.asked()).toBe(true);
-    expect(tab.at()).toBe(ENVIRONMENT);
   });
 
-  it('leaves Back from the open dialog to the guard, because Back from there leaves the page', () => {
+  it('and even so never leaves the next edit unguarded, the work saved or not', () => {
+    // Pushed regardless with the work saved: the guard follows through onto
+    // this page, which arms it again rather than standing it down for good.
+    const tab = unseen();
+    const table = guarded(tab);
+    table.edit();
+    table.save();
+
+    openEnvironmentSettings(tab.bar, { decoyExposed: false });
+    dialog.close(tab);
+    expect(tab.at()).toBe(ENVIRONMENT);
+
+    table.edit();
+    tab.back();
+    expect(table.asked()).toBe(true);
+  });
+});
+
+/**
+ * A duplicate of the page left behind in history: by a reload while standing
+ * on the decoy, or by a decoy whose mark was lost. "Leave and lose them" that
+ * landed on one left the page standing with nothing guarding it.
+ */
+describe('a duplicate of the page left in history', () => {
+  it('is adopted as the decoy by the guard that comes back up on it after a reload', () => {
     const tab = browser([PROJECTS, ENVIRONMENT]);
+    const before = guarded(tab);
+    before.edit();
+    before.save();
+    before.unmount();
+
+    // Reloaded on the decoy: a new guard, the same entry, its mark intact.
+    const table = guarded(tab);
+    expect(table.standing()).toBe(true);
+
+    table.edit();
+    // Adopted, not doubled.
+    expect(tab.entries()).toEqual([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
+    tab.back();
+    expect(table.asked()).toBe(true);
+    table.leave();
+    expect(tab.at()).toBe(PROJECTS);
+  });
+
+  it('is gone past when leaving, to the nearest entry that is another page', () => {
+    const tab = browser([PROJECTS, ENVIRONMENT, ENVIRONMENT]);
     const table = guarded(tab);
     table.edit();
 
-    dialog.open(tab);
     tab.back();
-    // Asked, and the dialog closed under the question: the address has no section.
     expect(table.asked()).toBe(true);
-    expect(tab.open()).toBeNull();
+    table.leave();
+    expect(tab.at()).toBe(PROJECTS);
+  });
+
+  it('without the Navigation API, arms the guard again when leaving lands on it with work at stake', () => {
+    const tab = browser([PROJECTS, ENVIRONMENT, ENVIRONMENT], { navigationApi: false });
+    const table = guarded(tab);
+    table.edit();
+
+    tab.back();
+    table.leave();
+    // Two back landed on the duplicate, still this page: armed again, not
+    // stood down, so the next Back is asked rather than leaving the work.
     expect(tab.at()).toBe(ENVIRONMENT);
+    expect(table.standing()).toBe(true);
+    tab.back();
+    expect(table.asked()).toBe(true);
+  });
+});
+
+describe('a traversal of the guard’s own', () => {
+  it('with the Navigation API, is known by where it lands, however late, with no timer', () => {
+    const tab = browser([PROJECTS, ENVIRONMENT]);
+    const table = guarded(tab);
+    table.edit();
+    tab.back();
+
+    table.leave({ settle: false });
+    expect(table.timers()).toBe(0);
+    // The pop arrives long after: still the guard's, so nothing is pushed or asked.
+    table.tick();
+    tab.settle();
+    expect(tab.at()).toBe(PROJECTS);
+    expect(table.asked()).toBe(false);
+    expect(table.waiting()).toBe(false);
+  });
+
+  it('without it, stops its timer when its pop arrives, so the timer cannot end a later one', () => {
+    const tab = browser([PROJECTS, ENVIRONMENT], { navigationApi: false });
+    const table = guarded(tab);
+    table.edit();
+    tab.back();
+
+    table.leave({ settle: false });
+    expect(table.timers()).toBe(1);
+    tab.settle();
+    expect(table.timers()).toBe(0);
+    expect(table.waiting()).toBe(false);
   });
 });
 
@@ -429,8 +612,10 @@ describe('the entry a closed dialog leaves forward of the page', () => {
     expect(table.asked()).toBe(true);
     table.leave();
     // One step, not the two there never were, and nothing left waiting for a
-    // pop that would never come to swallow the next Back press.
+    // pop that would never come to swallow the next Back press. It landed on
+    // this page, with the work still at stake, so the guard stands again.
     expect(table.waiting()).toBe(false);
-    expect(tab.position()).toBe(0);
+    expect(tab.at()).toBe(ENVIRONMENT);
+    expect(table.standing()).toBe(true);
   });
 });

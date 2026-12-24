@@ -1,7 +1,16 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { createContext, use, useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { ComponentType, ReactElement } from 'react';
 
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
@@ -16,6 +25,7 @@ import { InheritanceCard } from '@/components/environments/inheritance-card';
 import type { EnvironmentDetail, EnvironmentResponse } from '@/components/projects/types';
 import {
   Alert,
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -27,7 +37,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui';
-import { isStandingOnLeaveGuardDecoy } from '@/components/ui/leave-guard';
+import { isLeaveGuardDecoyExposed } from '@/components/ui/leave-guard';
 import { cn } from '@/lib/cn';
 import {
   closeEnvironmentSettings,
@@ -138,6 +148,7 @@ export function EnvironmentSettingsDialog({
   environmentName,
   keys,
   onChanged,
+  onEnvironmentRead,
   children,
 }: {
   orgId: string;
@@ -152,6 +163,11 @@ export function EnvironmentSettingsDialog({
   keys: EnvironmentKeyHandle;
   /** Called after each change a section makes, for the page to read what it shows again. */
   onChanged: (change: EnvironmentSettingsChange) => void;
+  /**
+   * Called with every read of the environment the dialog makes, each newer than
+   * whatever the page read before it: see `useProductionMark`.
+   */
+  onEnvironmentRead: (environment: EnvironmentDetail) => void;
   /** The Settings button. */
   children: ReactElement;
 }) {
@@ -177,7 +193,7 @@ export function EnvironmentSettingsDialog({
     // it now would have that render put the old state back.
     if (open) {
       setSection('general');
-      openEnvironmentSettings(window, { guardOnDecoy: isStandingOnLeaveGuardDecoy() });
+      openEnvironmentSettings(window, { decoyExposed: isLeaveGuardDecoyExposed() });
       return;
     }
     setSection(null);
@@ -214,6 +230,7 @@ export function EnvironmentSettingsDialog({
           section={section ?? shown}
           onSectionChange={show}
           onChanged={onChanged}
+          onEnvironmentRead={onEnvironmentRead}
         />
       </DialogContent>
     </Dialog>
@@ -259,6 +276,7 @@ function EnvironmentSettingsBody({
   section,
   onSectionChange,
   onChanged,
+  onEnvironmentRead,
 }: {
   orgId: string;
   projectId: string;
@@ -268,6 +286,7 @@ function EnvironmentSettingsBody({
   section: EnvironmentSettingsSection;
   onSectionChange: (section: string) => void;
   onChanged: (change: EnvironmentSettingsChange) => void;
+  onEnvironmentRead: (environment: EnvironmentDetail) => void;
 }) {
   const organization = useOrganization(orgId);
   // The secret count comes from the environment detail endpoint only, and the
@@ -286,6 +305,12 @@ function EnvironmentSettingsBody({
   const column = useTabsInAColumn();
 
   const loaded = environment.data?.environment ?? null;
+  // Each read goes to the page as well, the one after a change above all: the
+  // production mark its table confirms by must not wait on the page's own
+  // re-read, which can fail (`useProductionMark`).
+  useEffect(() => {
+    if (loaded !== null) onEnvironmentRead(loaded);
+  }, [loaded, onEnvironmentRead]);
   const value = useMemo<EnvironmentSettingsValue | null>(
     () =>
       loaded === null
@@ -421,10 +446,18 @@ export function EnvironmentGeneralSettings() {
  * page's own reader, so a share, a rotation or an upgrade made here is what
  * the page shows too; a rotation or an upgrade is also reported, for the page
  * to drop the values its table holds open under the old key.
+ *
+ * The key is read again whenever the section opens, as the card used to on a
+ * page of its own: the page read it when it loaded, and another administrator
+ * may have rotated or shared it since.
  */
 export function EnvironmentEncryptionSettings() {
   const { orgId, projectId, envSlug, environment, canManage, keys, keyChanged } =
     useEnvironmentSettings();
+  const { reload: readKeyAgain } = keys;
+  useEffect(() => {
+    readKeyAgain();
+  }, [readKeyAgain]);
 
   return (
     <EnvironmentKeyCard
@@ -509,3 +542,74 @@ const SECTION_PANELS: Record<EnvironmentSettingsSection, ComponentType> = {
   policy: EnvironmentPolicySettings,
   danger: EnvironmentDangerSettings,
 };
+
+/** What the settings dialog last read of the production mark, and which page read it followed. */
+export interface ProductionSeenInSettings {
+  isProduction: boolean;
+  /** The page's own read (its project's data) at the moment the dialog's arrived. */
+  after: unknown;
+}
+
+/**
+ * The production mark the environment page goes by: the settings dialog's,
+ * when the dialog read the environment after the page's own read, and the
+ * page's otherwise.
+ *
+ * ── Why the page cannot simply wait for its own ──
+ * The table confirms a write by this mark: production asks for more before a
+ * value is saved. After "Mark as production" the page re-reads its project,
+ * and when that re-read failed, the page went on with the mark as it was:
+ * writes into production without production's confirmation, under a heading
+ * with no badge. The dialog's read after the change is newer than anything the
+ * page holds until the page's next read lands, so until then it is the one.
+ */
+export function productionMark(
+  seen: ProductionSeenInSettings | null,
+  pageRead: unknown,
+  fromPage: boolean,
+): boolean {
+  return seen !== null && seen.after === pageRead ? seen.isProduction : fromPage;
+}
+
+/**
+ * `productionMark` for the environment page: the mark to go by, and the
+ * callback the settings dialog hands each read of the environment to.
+ */
+export function useProductionMark(
+  pageRead: unknown,
+  fromPage: boolean,
+): { isProduction: boolean; settingsRead: (environment: EnvironmentDetail) => void } {
+  const [seen, setSeen] = useState<ProductionSeenInSettings | null>(null);
+  // The latest-ref pattern: the callback is handed to the dialog once, and
+  // reads the page's read as it stands when the dialog's arrives.
+  const latestPageRead = useRef(pageRead);
+  useEffect(() => {
+    latestPageRead.current = pageRead;
+  });
+  const settingsRead = useCallback((environment: EnvironmentDetail) => {
+    setSeen({ isProduction: environment.isProduction, after: latestPageRead.current });
+  }, []);
+  return { isProduction: productionMark(seen, pageRead, fromPage), settingsRead };
+}
+
+/**
+ * Said above the environment page's values when the page could not read the
+ * environment again after a change made in its settings, twice. It does not
+ * stand in anybody's way: the change was saved, the production mark comes from
+ * the settings' own read (`useProductionMark`), and the rest is the heading and
+ * the badges, which a retry or a reload puts right.
+ */
+export function SettingsCatchUpNotice({ show, onRetry }: { show: boolean; onRetry: () => void }) {
+  if (!show) return null;
+  return (
+    <Alert tone="warning" title="This page has not caught up with the settings">
+      <p>
+        The change was saved, but this page could not read the environment again afterwards, so its
+        heading and badges may still show it as it was.
+      </p>
+      <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
+        Try again
+      </Button>
+    </Alert>
+  );
+}

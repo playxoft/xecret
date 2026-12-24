@@ -29,21 +29,22 @@ import type { EnvironmentSettingsSection } from './paths';
  * closed by replacing the address with the page's own: there is nothing behind
  * it that belongs to the dialog.
  *
- * ── Except while the leave guard stands on its decoy ──
+ * ── Except over a leave guard decoy it cannot recognise ──
  * The secret table's `UnsavedChangesGuard` pushes a duplicate history entry of
  * its own, its decoy, the first time there is staged work to lose, and stands
- * on it from then on, after the work is saved too. While it does, it reads a
- * pop that lands below the decoy as Back pressed to leave the page. A dialog
- * that pushed its entry over the decoy and closed with `back()` would land on
- * the decoy, and the guard would take that for the decoy spent: with work at
- * stake it asks "leave and lose them?" for closing a dialog; without, it goes
- * back once more off the page, and never pushes a decoy again, so the next
- * edit's Back leaves with no question at all. So while the guard stands on its
- * decoy (`isStandingOnLeaveGuardDecoy`) the dialog takes the current entry
- * instead of adding one, and closes by replacing it back. The decoy is then
- * exactly where the guard left it, and Back from the open dialog is the
- * guard's to answer, which it should be, because Back from there leaves the
- * page.
+ * on it from then on, after the work is saved too. It reads a pop that lands
+ * below the decoy as Back pressed to leave the page. With the Navigation API it
+ * knows where the decoy is, so the dialog's pop back onto it is a return, and
+ * the dialog adds its entry as anywhere else. Without the API, a pop back onto
+ * the decoy looks like one off it: the guard would take it for the decoy
+ * spent, asking "leave and lose them?" for closing a dialog, or, with the work
+ * saved, going back once more off the page and arming no decoy again. So while
+ * the guard says its decoy is exposed (`isLeaveGuardDecoyExposed`) the dialog
+ * takes the current entry instead of adding one, and closes by replacing it
+ * back. The decoy is then exactly where the guard left it, and Back from the
+ * open dialog is the guard's to answer, because Back from there leaves the
+ * page. The entry's other state, the guard's mark on its decoy included, is
+ * kept by every replace (see below).
  *
  * ── Whose history state ──
  * The dialog writes one key of its own. A replace keeps every other key the
@@ -102,19 +103,20 @@ export function openedByEnvironmentSettings(state: unknown): boolean {
 /**
  * Opens the settings on `section`, General unless another is named.
  *
- * `guardOnDecoy` is whether the leave guard stands on its decoy, read at the
- * moment of the click (`isStandingOnLeaveGuardDecoy`); see the header for why
- * it changes how the dialog opens.
+ * `decoyExposed` is whether the leave guard stands on a decoy it cannot
+ * recognise again, read at the moment of the click
+ * (`isLeaveGuardDecoyExposed`); see the header for why it changes how the
+ * dialog opens.
  */
 export function openEnvironmentSettings(
   bar: AddressBar,
   {
     section = 'general',
-    guardOnDecoy,
-  }: { section?: EnvironmentSettingsSection; guardOnDecoy: boolean },
+    decoyExposed,
+  }: { section?: EnvironmentSettingsSection; decoyExposed: boolean },
 ): void {
   const url = withEnvironmentSettings(bar.location, section);
-  if (guardOnDecoy) bar.history.replaceState(stateFor(bar.history.state, false), '', url);
+  if (decoyExposed) bar.history.replaceState(stateFor(bar.history.state, false), '', url);
   else bar.history.pushState(stateFor(null, true), '', url);
 }
 

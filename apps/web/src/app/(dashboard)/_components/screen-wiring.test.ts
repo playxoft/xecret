@@ -148,15 +148,78 @@ describe('the leave guard answers history by its tested rules', () => {
     expect(guard).not.toContain('window.history.length');
   });
 
-  it('says when it stands on its decoy, and answers each pop by decoyPop', () => {
-    expect(guard).toContain('standOnDecoy(decoy, true);');
-    expect(guard).toContain('markLeaveGuardDecoy(decoy, standing);');
-    expect(guard).toMatch(/switch \(\s*decoyPop\(/);
+  it('keeps where its decoy is, says when it cannot, and answers each pop by decoyPop', () => {
+    expect(guard).toContain('decoy.current = standing ? { at: currentEntryIndex(window) } : null;');
+    expect(guard).toContain(
+      'markLeaveGuardDecoyExposed(decoy, decoy.current !== null && decoy.current.at === null);',
+    );
+    expect(guard).toMatch(/switch \(\s*decoyPop\(\{\s*own: isOwnPop\(pending, landedAt\),/);
+    expect(guard).toContain('backOnDecoy: backOnDecoy(decoy.current?.at ?? null, landedAt),');
   });
 
-  it('never goes back further than there is, and never waits for ever', () => {
-    expect(guard).toContain('unwind(unwinding, Math.min(2, entriesBehind(window)));');
-    expect(guard).toMatch(/window\.setTimeout\(\(\) => \{\s*unwinding\.current = false;/);
+  it('marks its decoy in history state, and adopts one it comes back up on', () => {
+    expect(guard).toContain(
+      "window.history.pushState(decoyState(window.history.state), '', window.location.href);",
+    );
+    expect(guard).toMatch(
+      /if \(!isDecoyState\(window\.history\.state\)\) return;\s*considered\.current = true;\s*standOnDecoy\(decoy, true\);/,
+    );
+  });
+
+  it('leaves to the nearest other page, and arms again when its own pop lands on this one', () => {
+    expect(guard).toContain('unwind(unwinding, stepsToLeave(window));');
+    expect(guard).toMatch(
+      /window\.location\.pathname === pending\.from\) \{\s*considered\.current = false;\s*if \(armed\.current\) armDecoy\(decoy, considered\);/,
+    );
+  });
+
+  it('waits on a timer only where it cannot tell its own pop, and stops it when the pop comes', () => {
+    expect(guard).toMatch(/if \(pending\.target === null\) \{\s*pending\.timer = setTimeout\(/);
+    expect(guard).toContain('if (unwinding.current === pending) unwinding.current = null;');
+    expect(guard).toContain('if (pending?.timer != null) clearTimeout(pending.timer);');
+  });
+});
+
+describe('the production mark under the settings dialog', () => {
+  // After "Mark as production", a failed re-read left the page confirming
+  // writes as though the environment were not production. `productionMark`
+  // is tested on its own; this pins the page going by it, and catching up.
+  const screen = source('./environment-screen.tsx');
+
+  it('comes from the settings’ own read when that is newer than the page’s', () => {
+    expect(screen).toContain(
+      'const production = useProductionMark(project.data, environment?.isProduction ?? false);',
+    );
+    expect(screen).toContain('const isProduction = production.isProduction;');
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'onEnvironmentRead')).toBe('production.settingsRead');
+    const settings = source('./environment-settings-screen.tsx');
+    expect(settings).toMatch(
+      /useEffect\(\(\) => \{\s*if \(loaded !== null\) onEnvironmentRead\(loaded\);\s*\}, \[loaded, onEnvironmentRead\]\);/,
+    );
+  });
+
+  it('re-reads the project once more when the re-read fails, and says so if it fails again', () => {
+    expect(screen).toMatch(
+      /void refreshProject\(\)\.then\(\(landed\) => \{\s*if \(!landed\) void refreshProject\(\);\s*\}\);/,
+    );
+    expect(screen).toContain(
+      '<SettingsCatchUpNotice show={project.stale} onRetry={() => void refreshProject()} />',
+    );
+  });
+});
+
+describe('the key is read again when the settings’ Encryption key section opens', () => {
+  // Through the page's reader, which read it when the page loaded: another
+  // administrator may have rotated or shared it since.
+  it('on every opening of the section', () => {
+    const settings = source('./environment-settings-screen.tsx');
+    const section = settings.slice(
+      settings.indexOf('export function EnvironmentEncryptionSettings'),
+    );
+    expect(section).toMatch(
+      /const \{ reload: readKeyAgain \} = keys;\s*useEffect\(\(\) => \{\s*readKeyAgain\(\);\s*\}, \[readKeyAgain\]\);/,
+    );
   });
 });
 
@@ -382,7 +445,7 @@ describe('staged work survives a lock it cannot be saved through', () => {
     const guard = source('../../../components/ui/unsaved-changes-guard.tsx');
     const handler = guard.slice(guard.indexOf('const onBeforeUnload'));
     expect(handler.slice(0, handler.indexOf('event.preventDefault()'))).toMatch(
-      /if \(!asksBeforeUnload\(unwinding\.current\)\) return;/,
+      /if \(!asksBeforeUnload\(unwinding\.current !== null\)\) return;/,
     );
   });
 });

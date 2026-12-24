@@ -63,10 +63,16 @@ export interface ApiResource<T> {
    * the page. A failure there must not take the page with it: the environment
    * page draws its table only while the project reads, and a re-read of the
    * project that failed after a settings change swapped the table, and every
-   * value staged in it, for a retry state. The next request anybody makes says
-   * what is wrong, where they made it.
+   * value staged in it, for a retry state. It is not silent about it, though:
+   * the data is marked `stale`, for the page to say so, and the promise answers
+   * whether the new data landed, for a caller that has a reason to try again.
    */
-  refresh: () => Promise<void>;
+  refresh: () => Promise<boolean>;
+  /**
+   * The data on screen is from before a background `refresh` that failed. Clear
+   * again once any read lands.
+   */
+  stale: boolean;
 }
 
 /** A resource as it sits in state. */
@@ -75,12 +81,14 @@ export interface ResourceState<T> {
   path: string | null;
   data: T | null;
   error: unknown;
+  /** Kept through a failed background refresh: see `ApiResource.stale`. */
+  stale?: boolean;
 }
 
 /**
  * The resource after a read of `path` failed with `cause`: the failure, in
  * place of the data, except for a background `refresh` of data already on
- * screen, which keeps it.
+ * screen, which keeps the data, the same object, and marks it stale.
  */
 export function resourceAfterFailure<T>(
   current: ResourceState<T>,
@@ -88,7 +96,9 @@ export function resourceAfterFailure<T>(
   cause: unknown,
   background: boolean,
 ): ResourceState<T> {
-  if (background && current.path === path && current.data !== null) return current;
+  if (background && current.path === path && current.data !== null) {
+    return { ...current, stale: true };
+  }
   return { path, data: null, error: cause };
 }
 
@@ -112,16 +122,17 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
    * attempt's response — resolving the caller against the very data it asked to
    * have replaced.
    */
-  const waiting = useRef<{ attempt: number; resolve: () => void }[]>([]);
+  const waiting = useRef<{ attempt: number; resolve: (landed: boolean) => void }[]>([]);
   const nextAttempt = useRef(0);
   /** The attempts `refresh` asked for, whose failure keeps what is on screen. */
   const background = useRef(new Set<number>());
 
-  const settle = useCallback((completed: number) => {
+  // `landed` is whether a response was handed to state; `refresh` passes it on.
+  const settle = useCallback((completed: number, landed = false) => {
     const pending = waiting.current;
     waiting.current = pending.filter((waiter) => waiter.attempt > completed);
     for (const waiter of pending) {
-      if (waiter.attempt <= completed) waiter.resolve();
+      if (waiter.attempt <= completed) waiter.resolve(landed);
     }
   }, []);
 
@@ -149,7 +160,7 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
         if (controller.signal.aborted) return;
         setState({ path, data, error: null });
         setReloading(false);
-        settle(attempt);
+        settle(attempt, true);
       })
       .catch((cause: unknown) => {
         // An abort is this effect cleaning up after itself, not a failure the
@@ -202,7 +213,7 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
     setAttempt(target);
 
     return new Promise<void>((resolve) => {
-      waiting.current.push({ attempt: target, resolve });
+      waiting.current.push({ attempt: target, resolve: () => resolve() });
     });
   }, []);
 
@@ -214,7 +225,7 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
     background.current.add(target);
     setAttempt(target);
 
-    return new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       waiting.current.push({ attempt: target, resolve });
     });
   }, []);
@@ -227,5 +238,6 @@ export function useApiResource<T>(path: string | null): ApiResource<T> {
     loading: path !== null && (!describesCurrentPath || reloading),
     reload,
     refresh,
+    stale: describesCurrentPath && state.stale === true,
   };
 }

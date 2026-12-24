@@ -5,13 +5,19 @@ import {
   armLeaveGuard,
   askBeforeLeaving,
   asksBeforeUnload,
+  backOnDecoy,
+  DECOY_STATE_KEY,
   decoyPop,
+  decoyState,
   entriesBehind,
   interceptedHref,
+  isDecoyState,
   isLeaveGuardArmed,
+  isLeaveGuardDecoyExposed,
+  isOwnPop,
   isPlainLeftClick,
-  isStandingOnLeaveGuardDecoy,
-  markLeaveGuardDecoy,
+  markLeaveGuardDecoyExposed,
+  stepsToLeave,
   subscribeLeaveGuard,
 } from './leave-guard';
 import type { AnchorFacts, ClickFlags } from './leave-guard';
@@ -211,36 +217,51 @@ describe('the armed slot', () => {
 });
 
 /**
- * Whether the guard stands on its decoy, published because it outlives the
- * armed slot: the decoy stays after the work is saved, and anything that adds
- * an entry over it has to know.
+ * Whether the guard stands on a decoy it cannot recognise again (no Navigation
+ * API), published because it outlives the armed slot: the decoy stays after
+ * the work is saved, and anything that adds an entry over it has to know.
  */
-describe('the decoy slot', () => {
-  it('says whether a guard stands on its decoy, saved work or not', () => {
+describe('the exposed decoy slot', () => {
+  it('says whether a guard stands on a decoy it cannot recognise, saved work or not', () => {
     const owner = {};
-    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+    expect(isLeaveGuardDecoyExposed()).toBe(false);
 
-    markLeaveGuardDecoy(owner, true);
-    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+    markLeaveGuardDecoyExposed(owner, true);
+    expect(isLeaveGuardDecoyExposed()).toBe(true);
     // Disarming is the armed slot's business; the decoy is still there.
     armLeaveGuard(() => {})();
-    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+    expect(isLeaveGuardDecoyExposed()).toBe(true);
 
-    markLeaveGuardDecoy(owner, false);
-    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+    markLeaveGuardDecoyExposed(owner, false);
+    expect(isLeaveGuardDecoyExposed()).toBe(false);
   });
 
   it('is not cleared by a guard that no longer holds it', () => {
     const outgoing = {};
     const incoming = {};
-    markLeaveGuardDecoy(outgoing, true);
-    markLeaveGuardDecoy(incoming, true);
+    markLeaveGuardDecoyExposed(outgoing, true);
+    markLeaveGuardDecoyExposed(incoming, true);
 
-    markLeaveGuardDecoy(outgoing, false);
-    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+    markLeaveGuardDecoyExposed(outgoing, false);
+    expect(isLeaveGuardDecoyExposed()).toBe(true);
 
-    markLeaveGuardDecoy(incoming, false);
-    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+    markLeaveGuardDecoyExposed(incoming, false);
+    expect(isLeaveGuardDecoyExposed()).toBe(false);
+  });
+});
+
+describe('the decoy’s mark in history state', () => {
+  it('is added to the entry’s own state, Next’s included, and read back', () => {
+    const state = decoyState({ __NA: true, tree: 't' });
+    expect(state).toEqual({ __NA: true, tree: 't', [DECOY_STATE_KEY]: true });
+    expect(isDecoyState(state)).toBe(true);
+    expect(isDecoyState(decoyState(null))).toBe(true);
+  });
+
+  it('is read only where it was written', () => {
+    for (const state of [null, undefined, {}, { __NA: true }, { [DECOY_STATE_KEY]: 'yes' }]) {
+      expect(isDecoyState(state), JSON.stringify(state)).toBe(false);
+    }
   });
 });
 
@@ -268,18 +289,94 @@ describe('entriesBehind', () => {
   });
 });
 
+describe('stepsToLeave', () => {
+  /** A tab at `index` among `paths`, as the Navigation API lists them. */
+  const tab = (paths: readonly string[], index: number) => ({
+    navigation: {
+      currentEntry: { index },
+      entries: () => paths.map((path) => ({ url: `https://xecret.test${path}` })),
+    },
+    history: { length: paths.length },
+    location: { pathname: paths[index]! },
+  });
+
+  it('goes back to the nearest entry that is another page, past every duplicate of this one', () => {
+    // The page, the decoy: two back would do. A duplicate a reload left
+    // behind under them: three.
+    expect(stepsToLeave(tab(['/app/acme', '/env', '/env'], 2))).toBe(2);
+    expect(stepsToLeave(tab(['/app/acme', '/env', '/env', '/env'], 3))).toBe(3);
+  });
+
+  it('counts the settings dialog’s entries as this page, which they are', () => {
+    const paths = ['/app/acme', '/env', '/env', '/env'];
+    const browser = tab(paths, 3);
+    browser.navigation.entries = () => [
+      { url: 'https://xecret.test/app/acme' },
+      { url: 'https://xecret.test/env' },
+      { url: 'https://xecret.test/env?settings=policy' },
+      { url: 'https://xecret.test/env' },
+    ];
+    expect(stepsToLeave(browser)).toBe(3);
+  });
+
+  it('goes back past them all when none is another page: what came before is another site', () => {
+    expect(stepsToLeave(tab(['/env', '/env'], 1))).toBe(2);
+  });
+
+  it('goes back two, never more than there can be, without the Navigation API', () => {
+    expect(stepsToLeave({ history: { length: 5 } })).toBe(2);
+    expect(stepsToLeave({ history: { length: 2 } })).toBe(1);
+  });
+});
+
+describe('isOwnPop', () => {
+  it('is only the pop that lands where the guard was going, however late it arrives', () => {
+    expect(isOwnPop({ target: 3 }, 3)).toBe(true);
+    expect(isOwnPop({ target: 3 }, 4)).toBe(false);
+  });
+
+  it('is the first pop where the browser cannot say where it lands', () => {
+    expect(isOwnPop({ target: null }, null)).toBe(true);
+    expect(isOwnPop({ target: null }, 5)).toBe(true);
+  });
+
+  it('is none while the guard is going nowhere', () => {
+    expect(isOwnPop(null, 3)).toBe(false);
+  });
+});
+
+describe('backOnDecoy', () => {
+  it('is a landing on the decoy or above it, from an entry something else added over it', () => {
+    expect(backOnDecoy(2, 2)).toBe(true);
+    expect(backOnDecoy(2, 3)).toBe(true);
+    expect(backOnDecoy(2, 1)).toBe(false);
+  });
+
+  it('cannot be told without both indexes', () => {
+    expect(backOnDecoy(null, 2)).toBe(false);
+    expect(backOnDecoy(2, null)).toBe(false);
+  });
+});
+
 describe('decoyPop', () => {
+  const pop = { own: false, decoy: true, backOnDecoy: false, armed: false };
+
   it('ignores a pop the guard asked for itself, before anything else', () => {
-    expect(decoyPop({ unwinding: true, decoy: true, armed: true })).toBe('ours');
-    expect(decoyPop({ unwinding: true, decoy: false, armed: false })).toBe('ours');
+    expect(decoyPop({ ...pop, own: true, armed: true })).toBe('ours');
+    expect(decoyPop({ ...pop, own: true, decoy: false })).toBe('ours');
   });
 
   it('leaves a pop alone when there is no decoy to spend', () => {
-    expect(decoyPop({ unwinding: false, decoy: false, armed: true })).toBe('not-ours');
+    expect(decoyPop({ ...pop, decoy: false, armed: true })).toBe('not-ours');
+  });
+
+  it('leaves a return to the decoy alone: Back from the settings dialog over it closes the dialog', () => {
+    expect(decoyPop({ ...pop, backOnDecoy: true })).toBe('not-ours');
+    expect(decoyPop({ ...pop, backOnDecoy: true, armed: true })).toBe('not-ours');
   });
 
   it('asks when the decoy is spent with work at stake, and follows through when not', () => {
-    expect(decoyPop({ unwinding: false, decoy: true, armed: true })).toBe('ask');
-    expect(decoyPop({ unwinding: false, decoy: true, armed: false })).toBe('follow-through');
+    expect(decoyPop({ ...pop, armed: true })).toBe('ask');
+    expect(decoyPop(pop)).toBe('follow-through');
   });
 });
