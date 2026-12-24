@@ -20,12 +20,14 @@ import {
   Tooltip,
   UserIcon,
 } from '@/components/ui';
-import { KEY_UNAVAILABLE, refusal, writeCellValue } from './across-environments';
+import { crossingMessage, KEY_UNAVAILABLE, refusal, writeCellValue } from './across-environments';
 import type { EnvironmentTarget } from './environment-target';
-import { lockReason } from './environment-grid-model';
+import { isServerModeColumn, lockReason } from './environment-grid-model';
+import { acknowledgeServerWrite, needsServerDisclosure } from './server-write-disclosure';
 import type { SecretSummary } from './types';
 import type { EnvironmentColumn } from './use-environment-columns';
 import { ValueField } from './value-field';
+import { WriteConfirmDialog } from './write-confirm-dialog';
 
 /**
  * One key, as one environment holds it: a cell of the side-by-side editor.
@@ -38,11 +40,20 @@ import { ValueField } from './value-field';
  * three cells is three independent editors, and saving one says nothing about
  * the other two.
  *
- * ── Production is confirmed ──
+ * ── Production is confirmed, and so is the server reading it ──
  * Ctrl+Enter here is a write that lands immediately. In production the dialog
  * restores the beat a save bar would have given, names the environment, and
- * says whether the write creates the key or appends a version. Elsewhere the
- * write goes straight through, as it does everywhere else in the product.
+ * says whether the write creates the key or appends a version; a note written
+ * here waits for the same beat. In an environment on server-side encryption
+ * the first save of the page says the server will be able to read the value,
+ * and waits for a checkbox saying so (`server-write-disclosure.ts`).
+ * Elsewhere the write goes straight through, as it does everywhere else.
+ *
+ * ── A link to production is confirmed the way the table confirms it ──
+ * A template that would make production read from an environment that is not
+ * is refused by the server with a warning. The cell shows that warning with
+ * "Save again to make the link anyway.", and only the next save sends the
+ * confirmation. Any edit to the value retires it.
  *
  * ── An empty cell is an invitation, when it can be one ──
  * Where the environment has no such key, the box offers to create it through
@@ -72,6 +83,7 @@ export function EnvironmentGridCell({
   onSaved,
   onDelete,
   onDirtyChange,
+  disclosureKey,
 }: {
   column: EnvironmentColumn;
   secretName: string;
@@ -98,8 +110,10 @@ export function EnvironmentGridCell({
   onSaved: () => void;
   /** Asks to delete this key from this environment; the editor confirms. */
   onDelete: () => void;
-  /** Whether this cell holds typed work a save would write. */
+  /** Whether this cell holds typed work a save would write: a value, or a note. */
   onDirtyChange: (dirty: boolean) => void;
+  /** Names this environment for the server-side encryption disclosure. See `server-write-disclosure.ts`. */
+  disclosureKey: string;
 }) {
   const policy = useSecretPolicy();
   const [editing, setEditing] = useState(false);
@@ -113,6 +127,24 @@ export function EnvironmentGridCell({
   const [error, setError] = useState<string | null>(null);
   /** Bumped when this cell writes, so its own reveal is dropped at once. See `ValueField`. */
   const [forgetToken, setForgetToken] = useState(0);
+  /**
+   * Whether the next save confirms a link to production the server warned
+   * about. Set by that warning, and dropped by any edit to the value.
+   */
+  const [confirmCrossing, setConfirmCrossing] = useState(false);
+  /** Whether a note is being typed and not yet saved, as the details panel reports it. */
+  const [noteDirty, setNoteDirty] = useState(false);
+  /**
+   * A note waiting for production's confirmation: what it says, and how to
+   * tell the panel that wrote it whether it landed. The panel keeps its editor
+   * open until then, so cancelling loses nothing typed.
+   */
+  const [pendingNote, setPendingNote] = useState<{
+    note: string | null;
+    settle: (saved: boolean, cause?: unknown) => void;
+  } | null>(null);
+
+  const serverMode = isServerModeColumn(column);
 
   /**
    * The note this cell wrote and has not yet seen come back, so the panel does
@@ -133,7 +165,7 @@ export function EnvironmentGridCell({
     reportDirty.current = onDirtyChange;
   });
 
-  const dirty = editing && draft !== baseline;
+  const dirty = (editing && draft !== baseline) || noteDirty;
   useEffect(() => {
     reportDirty.current(dirty);
     return () => reportDirty.current(false);
@@ -156,6 +188,10 @@ export function EnvironmentGridCell({
 
     // Whatever this cell or a "Reveal all" already decrypted: both were audited
     // when they happened, and asking again would log a second read for one act.
+    // Both describe the version on screen: this cell's own reveal is dropped
+    // when the version moves (`ValueField`), and a snapshot keeps only the
+    // values whose version the listing still shows (`pruneSnapshot`), and only
+    // while the reveal window lasts.
     const known = cached ?? revealed;
     setError(null);
     setEditing(true);
@@ -184,6 +220,13 @@ export function EnvironmentGridCell({
     setDraft('');
     setBaseline('');
     setError(null);
+    setConfirmCrossing(false);
+  }
+
+  /** The value as typed. A new value is a new question about any link it makes. */
+  function changeDraft(value: string) {
+    setDraft(value);
+    setConfirmCrossing(false);
   }
 
   function commit() {
@@ -193,7 +236,7 @@ export function EnvironmentGridCell({
       cancel();
       return;
     }
-    if (column.isProduction) {
+    if (column.isProduction || needsServerDisclosure(serverMode, disclosureKey)) {
       setConfirming(true);
       return;
     }
@@ -216,14 +259,25 @@ export function EnvironmentGridCell({
         value: draft,
         policy,
         isProduction: column.isProduction,
+        confirmCrossesProtection: confirmCrossing,
       });
       seedGeneration.current += 1;
+      setConfirmCrossing(false);
       setEditing(false);
       setDraft('');
       setBaseline('');
       setForgetToken((token) => token + 1);
       onSaved();
     } catch (cause) {
+      // The server's warning about linking production, said as the table says
+      // it, with the next save as the confirmation. Rethrown in the same words
+      // so an open confirmation shows them beside its button.
+      const crossing = confirmCrossing ? null : crossingMessage(cause);
+      if (crossing !== null) {
+        setConfirmCrossing(true);
+        setError(crossing);
+        throw refusal(crossing);
+      }
       setError(errorMessage(cause));
       // Rethrown so the confirmation stays open with the reason beside the
       // button that failed.
@@ -233,8 +287,28 @@ export function EnvironmentGridCell({
     }
   }
 
-  /** The note on this environment's secret, written at once: a note appends no version. */
-  async function saveNote(next: string | null) {
+  /**
+   * The note on this environment's secret. A note appends no version, so
+   * outside production it is written at once. In production it waits for the
+   * confirmation the table's production save bar gives a staged note, and the
+   * panel keeps the typed note open until it has landed or been cancelled.
+   */
+  function saveNote(next: string | null): Promise<void> {
+    if (!column.isProduction) return writeNote(next);
+    return new Promise<void>((resolve, reject) => {
+      setPendingNote({
+        note: next,
+        settle: (saved, cause) => {
+          if (saved) resolve();
+          // Cancelled: rejected with nothing to say, so the panel keeps the
+          // note it is holding and shows no error.
+          else reject(cause ?? new Error('cancelled'));
+        },
+      });
+    });
+  }
+
+  async function writeNote(next: string | null): Promise<void> {
     setNoteSaving(true);
     setNoteError(null);
     try {
@@ -317,7 +391,7 @@ export function EnvironmentGridCell({
         prefilling={prefilling}
         error={error}
         onEditOpen={beginEdit}
-        onDraftChange={setDraft}
+        onDraftChange={changeDraft}
         onEditCancel={cancel}
         onCommit={commit}
         note={writtenNote !== undefined ? writtenNote : (secret?.note ?? null)}
@@ -326,6 +400,7 @@ export function EnvironmentGridCell({
         {...(canUpdate ? { onNoteChange: saveNote } : {})}
         noteSaving={noteSaving}
         noteError={noteError}
+        onNoteDirtyChange={setNoteDirty}
         saveLabel={
           secret === null
             ? `Create in ${column.name}`
@@ -350,7 +425,7 @@ export function EnvironmentGridCell({
 
       <Markers secret={secret} hasOverride={hasOverride} />
 
-      <ConfirmDialog
+      <WriteConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
         title={
@@ -363,15 +438,47 @@ export function EnvironmentGridCell({
             ? 'This writes immediately, creating the key in that environment.'
             : 'This writes immediately and appends a version. The previous value stays in its history.'
         }
+        production={column.isProduction}
+        serverReadable={serverMode ? [column.name] : []}
         confirmLabel={secret === null ? `Create in ${column.name}` : `Save to ${column.name}`}
-        confirmVariant="primary"
         onConfirm={async () => {
           await write();
+          // Only once it has landed: a refused write has told the server
+          // nothing, and the next attempt asks again.
+          if (serverMode) acknowledgeServerWrite(disclosureKey);
           setConfirming(false);
         }}
-      >
-        <Badge tone="production">Production</Badge>
-      </ConfirmDialog>
+      />
+
+      {pendingNote !== null ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
+            pendingNote.settle(false);
+            setPendingNote(null);
+          }}
+          title={`Save the note on ${secretName} in ${column.name}?`}
+          description="The note is written immediately, and everybody who can read this environment sees it. It appends no version."
+          confirmLabel={`Save to ${column.name}`}
+          confirmVariant="primary"
+          onConfirm={async () => {
+            try {
+              await writeNote(pendingNote.note);
+            } catch (cause) {
+              // The panel holds the note and shows the reason; the dialog
+              // closes, as nothing more can be done from it.
+              pendingNote.settle(false, cause);
+              setPendingNote(null);
+              return;
+            }
+            pendingNote.settle(true);
+            setPendingNote(null);
+          }}
+        >
+          <Badge tone="production">Production</Badge>
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }

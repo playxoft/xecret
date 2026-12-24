@@ -198,6 +198,12 @@ export interface ValueFieldProps {
    * invalid.
    */
   noteError?: string | null | undefined;
+  /**
+   * Told whether a note is being typed and not yet saved, for a caller whose
+   * unsaved-changes guard has to speak for it: the side-by-side editor, where
+   * a note in production waits for a confirmation.
+   */
+  onNoteDirtyChange?: ((dirty: boolean) => void) | undefined;
 
   onHistory: () => void;
   /** Absent where this field offers no delete of its own. */
@@ -238,6 +244,7 @@ export function ValueField({
   onNoteChange,
   noteSaving = false,
   noteError = null,
+  onNoteDirtyChange,
   onHistory,
   onDelete,
   extraActions,
@@ -611,6 +618,7 @@ export function ValueField({
         onNoteChange={onNoteChange}
         noteSaving={noteSaving}
         noteError={noteError}
+        {...(onNoteDirtyChange === undefined ? {} : { onDirtyChange: onNoteDirtyChange })}
         disabled={disabled}
       />
     ) : null;
@@ -1187,6 +1195,7 @@ function FieldDetails({
   onNoteChange,
   noteSaving,
   noteError,
+  onDirtyChange,
   disabled,
 }: {
   secret: SecretSummary;
@@ -1197,10 +1206,24 @@ function FieldDetails({
   onNoteChange: (note: string | null) => void | Promise<void>;
   noteSaving: boolean;
   noteError: string | null;
+  /** Whether a note is being typed and differs from the stored one. */
+  onDirtyChange?: ((dirty: boolean) => void) | undefined;
   disabled: boolean;
 }) {
   const [editingNote, setEditingNote] = useState(false);
   const [draft, setDraft] = useState('');
+
+  // Latest-ref, so the report below re-fires on what changed rather than on a
+  // fresh closure from the caller's every render.
+  const reportDirty = useRef(onDirtyChange);
+  useEffect(() => {
+    reportDirty.current = onDirtyChange;
+  });
+  const noteDirty = editingNote && draft.trim() !== (note ?? '').trim();
+  useEffect(() => {
+    reportDirty.current?.(noteDirty);
+    return () => reportDirty.current?.(false);
+  }, [noteDirty]);
   /**
    * Whether `noteError` describes an attempt this panel has actually made.
    *

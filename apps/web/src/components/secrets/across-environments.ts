@@ -33,8 +33,9 @@ import { checkSecretName, checkSecretValue, toSecretValueType } from '@xecret/co
 import type { SecretPolicy } from '@xecret/core/policy';
 import { isApiError } from '@/lib/api';
 import type { SecretIo } from '@/components/envkeys';
+import { protectionCrossingWarning } from '@/components/environments/protection-crossing';
 import { policyProblem, policyRefusal } from '@/components/policies/policy-checks';
-import { describeWriteFailure, lowerFirst } from './staged-changes';
+import { CONFIRM_CROSSING_HINT, describeWriteFailure, lowerFirst } from './staged-changes';
 import { TEMPLATE_RENAME_REFUSAL } from './template-references';
 import type { SecretSummary } from './types';
 
@@ -55,7 +56,30 @@ export type AcrossOutcome =
       message: string;
       /** The server was refusing for volume by the time this one came up. */
       notAttempted?: true | undefined;
+      /**
+       * The server warned that this write would link production to an
+       * environment that is not (`protection-crossing.ts`), and wrote nothing.
+       * The message is that warning, and the next attempt may confirm it.
+       */
+      crossing?: true | undefined;
     };
+
+/**
+ * The sentence a refusal for crossing production's protection reads as, with
+ * the way on, or `null` for any other failure. The single-environment table
+ * shows the same: the server's warning, then "Save again to make the link
+ * anyway.", and the next save confirms.
+ */
+export function crossingMessage(
+  cause: unknown,
+  hint: string = CONFIRM_CROSSING_HINT,
+): string | null {
+  const warning = protectionCrossingWarning(cause);
+  return warning === null ? null : `${warning} ${hint}`;
+}
+
+/** What a create or a copy that crossed says: its button is not "Save". */
+export const TRY_AGAIN_CROSSING_HINT = 'Try again to make the link anyway.';
 
 /** What a not-attempted environment says about itself. */
 export const NOT_ATTEMPTED_MESSAGE =
@@ -105,11 +129,13 @@ export async function runAcross<T extends AcrossTarget>(
       outcomes.push({ slug: target.slug, name: target.name, ok: true });
     } catch (cause) {
       if (isApiError(cause) && cause.code === 'rate_limited') stopped = true;
+      const crossing = crossingMessage(cause, TRY_AGAIN_CROSSING_HINT);
       outcomes.push({
         slug: target.slug,
         name: target.name,
         ok: false,
-        message: describe(cause, target),
+        message: crossing ?? describe(cause, target),
+        ...(crossing === null ? {} : { crossing: true as const }),
       });
     }
   }
@@ -183,15 +209,25 @@ export function summarizeAcross(
   verb: AcrossVerb,
   secretName: string,
   outcomes: readonly AcrossOutcome[],
+  unchecked: readonly string[] = [],
 ): AcrossSummary {
   const succeeded = outcomes.filter((outcome) => outcome.ok);
   const failed = outcomes.filter((outcome) => !outcome.ok);
+  // Environments read only as far as their first page, where the key may be
+  // held past what was read. Said every time, so a success never reads as
+  // covering every environment on screen when it did not.
+  const notChecked =
+    unchecked.length === 0
+      ? ''
+      : ` ${names(unchecked)} ${unchecked.length === 1 ? 'was' : 'were'} not checked: only ${
+          unchecked.length === 1 ? 'its' : 'their'
+        } first page of keys was read, and it may also hold ${secretName}.`;
 
   if (failed.length === 0) {
-    return {
-      variant: 'success',
-      title: `${verb.done} ${secretName} ${verb.preposition} ${names(succeeded.map((o) => o.name))}`,
-    };
+    const title = `${verb.done} ${secretName} ${verb.preposition} ${names(succeeded.map((o) => o.name))}`;
+    return notChecked === ''
+      ? { variant: 'success', title }
+      : { variant: 'success', title, description: notChecked.trim() };
   }
 
   const reasons = failed
@@ -202,14 +238,14 @@ export function summarizeAcross(
     return {
       variant: 'error',
       title: `Could not ${verb.infinitive} ${secretName}`,
-      description: reasons,
+      description: `${reasons}${notChecked}`,
     };
   }
 
   return {
     variant: 'error',
     title: `${verb.done} ${secretName} ${verb.preposition} ${succeeded.length} of ${outcomes.length} environments`,
-    description: `Not ${verb.participle} ${verb.preposition} ${names(failed.map((o) => o.name))}. ${reasons}`,
+    description: `Not ${verb.participle} ${verb.preposition} ${names(failed.map((o) => o.name))}. ${reasons}${notChecked}`,
   };
 }
 
@@ -227,6 +263,11 @@ export function summarizeAcross(
 /** A column as these checks read it. */
 export interface CheckedColumn extends AcrossTarget {
   byName: ReadonlyMap<string, SecretSummary>;
+  /**
+   * Why this environment cannot take part at all from here (its key is not
+   * open in this browser, say), or absent when it can.
+   */
+  blocked?: string | null | undefined;
 }
 
 /** Problems found before writing: one for the name, and one per environment. */
@@ -324,6 +365,10 @@ export function renameProblems(input: {
   for (const column of input.columns) {
     const secret = column.byName.get(input.from);
     if (secret === undefined) continue;
+    if (column.blocked !== undefined && column.blocked !== null) {
+      bySlug[column.slug] = column.blocked;
+      continue;
+    }
     if (toSecretValueType(secret.valueType) === 'template') {
       bySlug[column.slug] = TEMPLATE_RENAME_REFUSAL;
       continue;
@@ -351,15 +396,14 @@ export function renameProblems(input: {
    the single-environment table writes with: in an end-to-end encrypted
    environment it encrypts in this browser under that environment's key and
    binds the ciphertext to that secret's id and version; in a server-encrypted
-   one it sends the request the dashboard always sent. Nothing here composes
-   cryptography or a request body of its own.
+   one it sends the request the dashboard always sent, with the value in it,
+   which the server can read. Nothing here composes cryptography or a request
+   body of its own.
    ─────────────────────────────────────────────────────────────────────────── */
 
 /** A column as the writes need it: its listing, and how its values are written. */
 export interface WritableColumn extends CheckedColumn {
   io: SecretIo | null;
-  /** Plaintexts a "Reveal all" pulled for this column, if any. */
-  values?: Readonly<Record<string, string>> | null | undefined;
 }
 
 /** Why a write was not attempted in an environment whose key is not open here. */
@@ -373,10 +417,55 @@ export function refusal(message: string): Error {
   return policyRefusal([{ field: 'value', message }]);
 }
 
-/** Creates `name` in every column with a value, one request each, reporting each. */
+/**
+ * Whether values written through this IO reach the server as plaintext: a
+ * server-encrypted environment, whose values xecret's servers can read.
+ */
+export function isServerReadable(io: Pick<SecretIo, 'mode'> | null): boolean {
+  return io !== null && io.mode === 'server';
+}
+
+/** What a create across environments has to say before it writes. */
+export interface CreateDisclosure {
+  /** Production environments among the targets: the write is confirmed. */
+  production: readonly string[];
+  /**
+   * Server-encrypted environments among the targets: the server can read the
+   * value written there, and the person confirms that they know so.
+   */
+  serverReadable: readonly string[];
+  /** Whether the create waits for a confirmation at all. */
+  confirm: boolean;
+}
+
+export function createDisclosure(
+  targets: readonly (AcrossTarget & { io: Pick<SecretIo, 'mode'> | null })[],
+): CreateDisclosure {
+  const production = targets.filter((target) => target.isProduction).map((target) => target.name);
+  const serverReadable = targets
+    .filter((target) => isServerReadable(target.io))
+    .map((target) => target.name);
+  return {
+    production,
+    serverReadable,
+    confirm: production.length > 0 || serverReadable.length > 0,
+  };
+}
+
+/**
+ * Creates `name` in every column with a value, one request each, reporting
+ * each. `confirmCrossingIn` names the environments whose last attempt was
+ * refused for crossing production's protection and which the person has now
+ * chosen to link anyway: only those writes carry the confirmation.
+ */
 export function createInEach(
   columns: readonly WritableColumn[],
-  input: { name: string; valueType: string; values: Readonly<Record<string, string>> },
+  input: {
+    name: string;
+    valueType: string;
+    values: Readonly<Record<string, string>>;
+    confirmCrossingIn?: ReadonlySet<string> | undefined;
+  },
 ): Promise<AcrossOutcome[]> {
   const name = input.name.trim();
   const targets = columns.filter((column) => (input.values[column.slug] ?? '').length > 0);
@@ -386,6 +475,9 @@ export function createInEach(
       name,
       value: input.values[column.slug] ?? '',
       valueType: input.valueType,
+      ...(input.confirmCrossingIn?.has(column.slug) === true
+        ? { confirmCrossesProtection: true }
+        : {}),
     });
   });
 }
@@ -413,7 +505,9 @@ export function renameInEach(
  *
  * The organisation's policy is asked first, on this environment's side of the
  * production line, because the value rules live only in the clients and the
- * server never sees the value it would test.
+ * server never sees the value it would test. `confirmCrossesProtection` is
+ * sent only once the server's warning about linking production has been shown
+ * and the person saved again.
  */
 export async function writeCellValue(input: {
   io: SecretIo | null;
@@ -422,6 +516,7 @@ export async function writeCellValue(input: {
   value: string;
   policy: SecretPolicy | null;
   isProduction: boolean;
+  confirmCrossesProtection?: boolean | undefined;
 }): Promise<void> {
   const { io, secret, name, value } = input;
   if (io === null) throw refusal(KEY_UNAVAILABLE);
@@ -435,45 +530,71 @@ export async function writeCellValue(input: {
   });
   if (problem !== null) throw refusal(problem);
 
+  const confirm = input.confirmCrossesProtection === true ? { confirmCrossesProtection: true } : {};
   if (secret === null) {
     // `string`, the type every new secret starts as: it accepts anything, and
     // can be declared narrower afterwards in the environment itself.
-    await io.create({ name, value, valueType: 'string' });
+    await io.create({ name, value, valueType: 'string', ...confirm });
     return;
   }
   // The stored type travels with the write, so a template written from here
   // still declares its references.
   await io.update(
     { id: secret.id, name, version: secret.version, valueType: secret.valueType },
-    { value },
+    { value, ...confirm },
   );
+}
+
+/** Why a copy into a server-encrypted environment from an end-to-end encrypted one is refused. */
+export const COPY_TO_SERVER_REFUSAL =
+  'A value from an end-to-end encrypted environment cannot be copied into one that uses server-side encryption: the server would be able to read it there.';
+
+/**
+ * Whether a value may be copied from one environment into another at all.
+ *
+ * Not from an end-to-end encrypted environment into a server-encrypted one,
+ * as promotion refuses the same: the copy would hand the server a plaintext it
+ * was never meant to see. Between two server-encrypted environments, and into
+ * an end-to-end encrypted one, the value is no more readable than it was.
+ */
+export function copyAllowed(
+  from: Pick<SecretIo, 'mode'> | null,
+  to: Pick<SecretIo, 'mode'> | null,
+): boolean {
+  if (from === null || to === null) return false;
+  return !(from.mode === 'e2ee' && to.mode === 'server');
 }
 
 /**
  * Copies one environment's value of a key into another's.
  *
- * The value is read from the source as any reveal is: from a "Reveal all"
- * snapshot when one is held (audited when it was pulled), otherwise through
- * the audited reveal. It is then checked against the target's declared type
- * for that key and the target's side of the policy, and written through the
- * target's own IO, exactly as a value typed into the target's cell would be.
+ * The value is read from the source fresh, through the audited reveal, every
+ * time: never from a "Reveal all" snapshot, which may describe a value since
+ * rotated or a key since renamed. It is then checked against the target's
+ * declared type for that key and the target's side of the policy, and written
+ * through the target's own IO, exactly as a value typed into the target's
+ * cell would be.
  *
  * @returns whether the target gained the key or a new version of it.
  */
 export async function copyValueBetween(input: {
-  from: Pick<WritableColumn, 'io' | 'values'>;
+  from: Pick<WritableColumn, 'io'>;
   to: WritableColumn;
   secret: SecretSummary;
   policy: SecretPolicy | null;
+  confirmCrossesProtection?: boolean | undefined;
 }): Promise<'created' | 'updated'> {
   const { from, to, secret } = input;
   if (from.io === null || to.io === null) {
     throw refusal('The key of one of these environments is not available in this browser.');
   }
+  if (!copyAllowed(from.io, to.io)) throw refusal(COPY_TO_SERVER_REFUSAL);
 
-  const plaintext =
-    from.values?.[secret.name] ??
-    (await from.io.reveal({ id: secret.id, name: secret.name, version: secret.version }));
+  const plaintext = await from.io.reveal({
+    id: secret.id,
+    name: secret.name,
+    version: secret.version,
+  });
 
   const existing = to.byName.get(secret.name) ?? null;
   const valueType = existing?.valueType ?? secret.valueType;
@@ -490,8 +611,9 @@ export async function copyValueBetween(input: {
   });
   if (problem !== null) throw refusal(problem);
 
+  const confirm = input.confirmCrossesProtection === true ? { confirmCrossesProtection: true } : {};
   if (existing === null) {
-    await to.io.create({ name: secret.name, value: plaintext, valueType });
+    await to.io.create({ name: secret.name, value: plaintext, valueType, ...confirm });
     return 'created';
   }
   await to.io.update(
@@ -501,7 +623,12 @@ export async function copyValueBetween(input: {
       version: existing.version,
       valueType: existing.valueType,
     },
-    { value: plaintext },
+    { value: plaintext, ...confirm },
   );
   return 'updated';
+}
+
+/** Whether a rename across environments may run: holders to rename, and no problem in any of them. */
+export function renameRunnable(problems: AcrossProblems, holders: number): boolean {
+  return holders > 0 && !hasProblems(problems);
 }

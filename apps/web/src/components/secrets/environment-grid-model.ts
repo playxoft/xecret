@@ -10,6 +10,7 @@ import type { Action } from '@xecret/core/authz';
 import { inheritanceChain } from '@/components/environments/inheritance';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import type { Environment } from '@/components/projects/types';
+import { copyAllowed } from './across-environments';
 import type { SecretSummary } from './types';
 import type { ColumnLock, ColumnStatus } from './use-environment-columns';
 
@@ -163,6 +164,42 @@ export function lockLabel(lock: ColumnLock): string {
   }
 }
 
+/* ── Server-side encryption ──────────────────────────────────────────────── */
+
+/**
+ * Whether a column's environment is on server-side encryption, whose values
+ * xecret's servers can read. The key state's own answer once it has been read
+ * (it is the one checked against what this browser has seen before), and the
+ * project listing's until then.
+ */
+export function isServerModeColumn(column: {
+  io: { mode: string } | null;
+  encryptionMode: string;
+}): boolean {
+  return column.io !== null ? column.io.mode === 'server' : column.encryptionMode !== 'e2ee';
+}
+
+/** The chip a server-encrypted column's heading wears. */
+export const SERVER_MODE_LABEL = 'Server-side encryption';
+
+/**
+ * What the chip says on hover, in the words the environment's own page uses
+ * in its banner.
+ */
+export function serverModeReason(environmentName: string): string {
+  return `${environmentName} uses server-side encryption. It was created before end-to-end encryption, so its values are encrypted under a key xecret's servers can unwrap: we could read them.`;
+}
+
+/** What a write into server-encrypted environments says before it is sent. */
+export function serverReadableNotice(names: readonly string[]): string {
+  const list =
+    names.length <= 1
+      ? (names[0] ?? '')
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  const uses = names.length === 1 ? 'uses' : 'use';
+  return `${list} ${uses} server-side encryption, so the value is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.`;
+}
+
 /**
  * What the viewer's role lets them do to secrets, as the session computed it.
  *
@@ -186,6 +223,58 @@ export function secretPermissions(capabilities: readonly Action[] | null): Secre
     update: capabilities.includes('secret.update'),
     delete: capabilities.includes('secret.delete'),
   };
+}
+
+/**
+ * The environments a row-wide act (rename, delete) reaches, and the ones it
+ * cannot vouch for.
+ *
+ *  - `holders`: readable columns whose listing holds the key.
+ *  - `uncertain`: readable columns read only as far as their first page, where
+ *    the key is not among the keys read. They may hold it further down, and
+ *    the act does not reach them; the dialog and the report say so, so a
+ *    success never reads as covering every environment on screen.
+ */
+export function rowActTargets<T extends ModelColumn>(
+  columns: readonly T[],
+  name: string,
+): { holders: T[]; uncertain: T[] } {
+  const ready = columns.filter((column) => column.status === 'ready');
+  return {
+    holders: ready.filter((column) => column.byName.has(name)),
+    uncertain: ready.filter((column) => !column.byName.has(name) && column.truncated),
+  };
+}
+
+/** A column as the copy rules read it. */
+export interface CopyColumn extends CreateColumn {
+  slug: string;
+  isProduction: boolean;
+  byName: ReadonlyMap<string, unknown>;
+  io: { mode: 'server' | 'e2ee' } | null;
+}
+
+/**
+ * Where a stored value may be copied from `source`: every other readable
+ * column this browser can write to, where the role allows the write (an
+ * update where the key is held, a create where it is not, with room under the
+ * plan), and never from an end-to-end encrypted environment into a
+ * server-encrypted one, whose server could then read the value
+ * (`copyAllowed`, as promotion refuses the same).
+ */
+export function copyTargets<T extends CopyColumn>(
+  source: Pick<CopyColumn, 'slug' | 'io'>,
+  name: string,
+  columns: readonly T[],
+  permissions: SecretPermissions,
+  planLockFor: (column: T) => PlanBlock | null,
+): T[] {
+  return columns.filter((other) => {
+    if (other.slug === source.slug || other.status !== 'ready' || other.io === null) return false;
+    if (!copyAllowed(source.io, other.io)) return false;
+    if (other.byName.has(name)) return permissions.update;
+    return cellCreatable(other, permissions, planLockFor(other));
+  });
 }
 
 /** A column as the create rules read it. */

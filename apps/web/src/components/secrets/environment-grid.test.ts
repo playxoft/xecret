@@ -21,16 +21,26 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {}, replace:
 
 const {
   cellCreatable,
+  copyTargets,
   createBlock,
   distinctKeyCount,
   gridRows,
   inheritanceFor,
+  isServerModeColumn,
   lockLabel,
   lockReason,
   missingLabel,
+  rowActTargets,
   secretPermissions,
+  SERVER_MODE_LABEL,
+  serverModeReason,
+  serverReadableNotice,
 } = await import('./environment-grid-model');
 const { EnvironmentGridCell } = await import('./environment-grid-cell');
+const { ColumnHeading } = await import('./environment-grid');
+const { acknowledgeServerWrite, forgetServerWriteAcknowledgements, needsServerDisclosure } =
+  await import('./server-write-disclosure');
+
 const { Toaster, TooltipProvider } = await import('@/components/ui');
 const { entitlementsFor } = await import('@/components/plans/plan-test-view');
 const { limitBlock } = await import('@/components/plans/plan-gate');
@@ -261,6 +271,7 @@ describe('a cell', () => {
             onSaved: () => {},
             onDelete: () => {},
             onDirtyChange: () => {},
+            disclosureKey: 'acme/api/staging',
             ...props,
           }),
         ),
@@ -330,5 +341,125 @@ describe('a cell', () => {
       'aria-label="Copy the value of API_KEY from Staging to another environment"',
     );
     expect(render()).not.toContain('to another environment');
+  });
+});
+
+describe('a server-encrypted column', () => {
+  const serverIo = { mode: 'server' } as unknown as SecretIo;
+  const legacy = column('legacy', 'Legacy', { io: serverIo, encryptionMode: 'server' });
+
+  it('is known by its key state, and by the listing until that is read', () => {
+    expect(isServerModeColumn(legacy)).toBe(true);
+    expect(isServerModeColumn(column('development', 'Development'))).toBe(false);
+    expect(
+      isServerModeColumn(column('legacy', 'Legacy', { io: null, encryptionMode: 'server' })),
+    ).toBe(true);
+  });
+
+  function heading(target: EnvironmentColumn): string {
+    return renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          'table',
+          null,
+          createElement(
+            'thead',
+            null,
+            createElement(
+              'tr',
+              null,
+              createElement(ColumnHeading, {
+                column: target,
+                href: `/app/acme/api/${target.slug}`,
+                planLock: null,
+                parentName: null,
+                onRetry: () => {},
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  it('wears a chip in its heading saying the server can read its values', () => {
+    const html = heading(legacy);
+    expect(html).toContain(SERVER_MODE_LABEL);
+    expect(html).toContain('data-server-mode=""');
+    expect(html).toContain(serverModeReason('Legacy').replace(/'/g, '&#x27;'));
+    expect(serverModeReason('Legacy')).toMatch(/xecret's servers can unwrap: we could read them/);
+  });
+
+  it('and no end-to-end encrypted column does', () => {
+    const html = heading(column('development', 'Development'));
+    expect(html).not.toContain(SERVER_MODE_LABEL);
+    expect(html).not.toContain('data-server-mode');
+  });
+
+  it('is never offered as a copy target for a value from an end-to-end encrypted environment', () => {
+    const development = column('development', 'Development', {
+      byName: new Map([['API_KEY', secret('API_KEY')]]),
+    });
+    const staging = column('staging', 'Staging');
+    const targets = copyTargets(
+      development,
+      'API_KEY',
+      [development, staging, legacy],
+      ALL,
+      () => null,
+    );
+    expect(targets.map((target) => target.slug)).toEqual(['staging']);
+  });
+
+  it('may take a copy from another server-encrypted environment, which was already readable', () => {
+    const older = column('older', 'Older', { io: serverIo, encryptionMode: 'server' });
+    const targets = copyTargets(older, 'API_KEY', [older, legacy], ALL, () => null);
+    expect(targets.map((target) => target.slug)).toEqual(['legacy']);
+  });
+
+  it('says so before a write, naming every such environment', () => {
+    expect(serverReadableNotice(['Legacy'])).toBe(
+      "Legacy uses server-side encryption, so the value is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.",
+    );
+    expect(serverReadableNotice(['Legacy', 'Older'])).toMatch(/^Legacy and Older use server-side/);
+  });
+
+  it('asks once per environment per page, and only for a server-encrypted one', () => {
+    forgetServerWriteAcknowledgements();
+    expect(needsServerDisclosure(false, 'acme/api/development')).toBe(false);
+    expect(needsServerDisclosure(true, 'acme/api/legacy')).toBe(true);
+    acknowledgeServerWrite('acme/api/legacy');
+    expect(needsServerDisclosure(true, 'acme/api/legacy')).toBe(false);
+    // Another environment, or the same slug in another project, asks afresh.
+    expect(needsServerDisclosure(true, 'acme/api/older')).toBe(true);
+    expect(needsServerDisclosure(true, 'acme/web/legacy')).toBe(true);
+    forgetServerWriteAcknowledgements();
+  });
+});
+
+describe('a row-wide act past the first page', () => {
+  it('reaches the holders, and names the environments it cannot vouch for', () => {
+    const development = column('development', 'Development', {
+      byName: new Map([['OLD', secret('OLD')]]),
+    });
+    const big = column('big', 'Big', { truncated: true, byName: new Map([['A', secret('A')]]) });
+    const bigHolding = column('big-2', 'Big too', {
+      truncated: true,
+      byName: new Map([['OLD', secret('OLD')]]),
+    });
+    const small = column('small', 'Small', { byName: new Map([['B', secret('B')]]) });
+    const denied = column('production', 'Production', {
+      status: 'denied',
+      io: null,
+      truncated: true,
+    });
+    const { holders, uncertain } = rowActTargets(
+      [development, big, bigHolding, small, denied],
+      'OLD',
+    );
+    expect(holders.map((entry) => entry.slug)).toEqual(['development', 'big-2']);
+    expect(uncertain.map((entry) => entry.slug)).toEqual(['big']);
   });
 });

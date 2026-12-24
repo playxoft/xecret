@@ -90,7 +90,8 @@ export interface EnvironmentColumn extends EnvironmentTarget {
   overrides: ReadonlySet<string> | null;
 }
 
-interface Entry {
+/** What the hook holds for one column. Exported for `applyColumnRead`'s tests. */
+export interface Entry {
   status: ColumnStatus;
   io: SecretIo | null;
   lock: ColumnLock | null;
@@ -100,7 +101,7 @@ interface Entry {
   overrides: ReadonlySet<string> | null;
 }
 
-const EMPTY: Entry = {
+export const EMPTY: Entry = {
   status: 'loading',
   io: null,
   lock: null,
@@ -189,30 +190,10 @@ export function useEnvironmentColumns(
       ).then((read) => {
         if (controller.signal.aborted || read === null) return;
         if (inflight.current.get(slug) === controller) inflight.current.delete(slug);
-        setEntries((current) => {
-          const previous = current[slug] ?? EMPTY;
-          if (read.status === 'failed') {
-            // The listing that is still good stays on screen, with the reason.
-            return { ...current, [slug]: { ...previous, status: 'failed', ...read.keys } };
-          }
-          if (read.status === 'denied') {
-            return { ...current, [slug]: { ...EMPTY, status: 'denied' } };
-          }
-          return {
-            ...current,
-            [slug]: {
-              status: 'ready',
-              io: read.io,
-              lock: read.lock,
-              byName: read.byName,
-              truncated: read.truncated,
-              overrides: read.overrides,
-              // A refetch keeps the plaintexts already pulled. What makes a
-              // snapshot wrong is a write to it, and that path forgets first.
-              values: previous.values,
-            },
-          };
-        });
+        setEntries((current) => ({
+          ...current,
+          [slug]: applyColumnRead(current[slug] ?? EMPTY, read),
+        }));
       });
     },
     [orgId, projectId],
@@ -359,10 +340,71 @@ export function useEnvironmentColumns(
   };
 }
 
+/**
+ * A "Reveal all" snapshot, kept only where it still describes the listing.
+ *
+ * A value is dropped when its key is gone, when the key of that name is now a
+ * different secret (another was renamed onto it), or when its version moved
+ * (somebody rotated it, from here or from the CLI). What is left is a value
+ * read for exactly the version the listing now shows. Returns `null` when
+ * nothing is left, and the same object when nothing changed.
+ */
+export function pruneSnapshot(
+  values: Readonly<Record<string, string>> | null,
+  previous: ReadonlyMap<string, Pick<SecretSummary, 'id' | 'version'>>,
+  next: ReadonlyMap<string, Pick<SecretSummary, 'id' | 'version'>>,
+): Readonly<Record<string, string>> | null {
+  if (values === null) return null;
+  let changed = false;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(values)) {
+    const before = previous.get(name);
+    const now = next.get(name);
+    if (
+      before === undefined ||
+      now === undefined ||
+      before.id !== now.id ||
+      before.version !== now.version
+    ) {
+      changed = true;
+      continue;
+    }
+    kept[name] = value;
+  }
+  if (!changed) return values;
+  return Object.keys(kept).length === 0 ? null : kept;
+}
+
+/**
+ * Merges one column's read into what the hook holds for it.
+ *
+ *  - A refused read is "No access", with nothing of the column kept.
+ *  - A failed read keeps the listing that is still good, with the reason, and
+ *    takes the key state as just read: if that now says the column cannot be
+ *    used, the cells lock with the heading.
+ *  - A good read replaces the listing, and keeps only the part of a snapshot
+ *    that still matches it (`pruneSnapshot`).
+ */
+export function applyColumnRead(previous: Entry, read: ColumnRead): Entry {
+  if (read.status === 'denied') return { ...EMPTY, status: 'denied' };
+  if (read.status === 'failed') {
+    return { ...previous, status: 'failed', io: read.keys.io, lock: read.keys.lock };
+  }
+  return {
+    status: 'ready',
+    io: read.io,
+    lock: read.lock,
+    byName: read.byName,
+    truncated: read.truncated,
+    overrides: read.overrides,
+    values: pruneSnapshot(previous.values, previous.byName, read.byName),
+  };
+}
+
 /** One column's read, before it is merged with what was already there. */
-type ColumnRead =
+export type ColumnRead =
   | { status: 'denied' }
-  | { status: 'failed'; keys: Partial<Pick<Entry, 'io' | 'lock'>> }
+  | { status: 'failed'; keys: Pick<Entry, 'io' | 'lock'> }
   | {
       status: 'ready';
       io: SecretIo | null;
@@ -412,7 +454,10 @@ async function readColumn(
     if (isApiError(cause) && (cause.code === 'forbidden' || cause.code === 'not_found')) {
       return { status: 'denied' };
     }
-    return { status: 'failed', keys: io === null ? { lock } : { io, lock: null } };
+    // The key state as just read, whatever it says: a column whose key read
+    // now says it must not be used locks, as its heading does, rather than
+    // keeping an IO from an earlier read.
+    return { status: 'failed', keys: { io, lock } };
   }
 
   // Each note made readable by that environment's own key. Where there is no

@@ -479,3 +479,68 @@ describe('the members table', () => {
     expect(screen).not.toMatch(/Members of \$\{orgId\}/);
   });
 });
+
+describe('the side-by-side editor, where a static render cannot see', () => {
+  const grid = source('../../../components/secrets/environment-grid.tsx');
+  const cell = source('../../../components/secrets/environment-grid-cell.tsx');
+  const field = source('../../../components/secrets/value-field.tsx');
+
+  it('forgets the "Reveal all" snapshot when it masks, by hand, on the clock or on a hidden tab', () => {
+    expect(grid).toMatch(/const mask = \(\) => \{\s*setRevealedAll\(false\);\s*forgetValues\(\);/);
+    expect(grid).toMatch(/if \(revealedAll\) \{\s*setRevealedAll\(false\);\s*forgetValues\(\);/);
+  });
+
+  it('re-reads a renamed environment fresh, dropping the snapshot filed under the old name', () => {
+    const rename = grid.slice(grid.indexOf('await renameInEach('));
+    const handler = rename.slice(0, rename.indexOf('return outcomes;'));
+    expect(handler).toContain('data.reloadFresh(done)');
+    expect(handler).not.toMatch(/data\.reload\(done\)/);
+  });
+
+  it('refuses the whole rename while any holder has a problem', () => {
+    expect(grid).toMatch(
+      /const refused = problems !== null && !renameRunnable\(problems, holders\.length\);/,
+    );
+    expect(grid).toMatch(/const canRun =[\s\S]*?!refused;/);
+  });
+
+  it('names the environments a rename or delete did not check, in its report', () => {
+    // Both reports pass them to `summarizeAcross`, which says they were not checked.
+    expect(
+      grid.match(
+        /summarizeAcross\(\s*(?:DELETED|RENAMED),[^;]*?uncertain\.map\(\(column\) => column\.name\)/g,
+      ),
+    ).toHaveLength(2);
+    // And the dialog lists them before anything happens.
+    expect(grid).toContain('title="May also hold it, not included"');
+  });
+
+  it('holds a note in production for the confirmation, and counts a note being typed', () => {
+    expect(cell).toMatch(/if \(!column\.isProduction\) return writeNote\(next\);/);
+    expect(cell).toMatch(/title=\{`Save the note on \$\{secretName\} in \$\{column\.name\}\?`\}/);
+    expect(cell).toMatch(/const dirty = \(editing && draft !== baseline\) \|\| noteDirty;/);
+    expect(cell).toMatch(/onNoteDirtyChange=\{setNoteDirty\}/);
+    expect(field).toMatch(
+      /const noteDirty = editingNote && draft\.trim\(\) !== \(note \?\? ''\)\.trim\(\);/,
+    );
+  });
+
+  it('confirms a cell write into production or a server-encrypted environment first', () => {
+    expect(cell).toMatch(
+      /if \(column\.isProduction \|\| needsServerDisclosure\(serverMode, disclosureKey\)\) \{\s*setConfirming\(true\);/,
+    );
+    expect(cell).toMatch(/serverReadable=\{serverMode \? \[column\.name\] : \[\]\}/);
+  });
+
+  it('confirms a create that reaches production or a server-encrypted environment first', () => {
+    expect(grid).toMatch(/if \(createDisclosure\(draftTargets\(draft\)\)\.confirm\) \{/);
+    expect(grid).toMatch(/serverReadable=\{disclosure\.serverReadable\}/);
+  });
+
+  it('retries a link to production with the confirmation only after the warning, in cells, creates and copies', () => {
+    expect(cell).toMatch(/confirmCrossesProtection: confirmCrossing,/);
+    expect(cell).toMatch(/const crossing = confirmCrossing \? null : crossingMessage\(cause\);/);
+    expect(grid).toMatch(/confirmCrossingIn: draft\.confirmCrossing,/);
+    expect(grid).toMatch(/setCopying\(\{ \.\.\.copying, confirmCrossing: true \}\);/);
+  });
+});

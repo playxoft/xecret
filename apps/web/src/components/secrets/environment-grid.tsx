@@ -66,28 +66,38 @@ import {
   copyValueBetween,
   COPIED,
   CREATED,
+  createDisclosure,
   createInEach,
   createProblems,
+  crossingMessage,
   DELETED,
   hasProblems,
+  isServerReadable,
   refusal,
   RENAMED,
   renameInEach,
   renameProblems,
+  renameRunnable,
   runAcross,
   summarizeAcross,
+  TRY_AGAIN_CROSSING_HINT,
 } from './across-environments';
 import type { AcrossOutcome, AcrossProblems } from './across-environments';
 import { EnvironmentGridCell } from './environment-grid-cell';
 import {
   cellCreatable,
+  copyTargets,
   createBlock,
   distinctKeyCount,
   gridRows,
   inheritanceFor,
+  isServerModeColumn,
   lockLabel,
   lockReason,
   missingLabel,
+  rowActTargets,
+  SERVER_MODE_LABEL,
+  serverModeReason,
 } from './environment-grid-model';
 import type { SecretPermissions } from './environment-grid-model';
 import type { EnvironmentTarget } from './environment-target';
@@ -95,8 +105,10 @@ import type { SecretSummary } from './types';
 import { useEnvironmentColumns } from './use-environment-columns';
 import type { EnvironmentColumn } from './use-environment-columns';
 import { REVEAL_DURATION_MS } from './use-reveal-all';
+import { acknowledgeServerWrite } from './server-write-disclosure';
 import { ValueTypeMenu } from './value-type-menu';
 import { VersionHistoryDialog } from './version-history-dialog';
+import { WriteConfirmDialog } from './write-confirm-dialog';
 
 /** The key column's width, and each environment's, in rem. See the table's layout note. */
 const NAME_COLUMN_REM = 12;
@@ -126,6 +138,12 @@ interface GridDraft {
   problems: AcrossProblems | null;
   /** The last attempt, environment by environment. */
   outcomes: readonly AcrossOutcome[] | null;
+  /**
+   * Environments whose last attempt the server refused for linking production
+   * to an environment that is not: trying again confirms the link there. Any
+   * edit to the row drops it, because the warning described the row as it was.
+   */
+  confirmCrossing: ReadonlySet<string>;
   saving: boolean;
 }
 
@@ -212,6 +230,8 @@ export function EnvironmentGrid({
     from: EnvironmentColumn;
     secret: SecretSummary;
     to: EnvironmentTarget;
+    /** Set once the server has warned this copy links production; the next try confirms it. */
+    confirmCrossing?: true;
   } | null>(null);
   const [confirmingDraft, setConfirmingDraft] = useState<number | null>(null);
 
@@ -252,22 +272,31 @@ export function EnvironmentGrid({
 
   // ── Reveal all: one audited pull per environment, masked on one clock ──
 
+  // Masking forgets as well. A snapshot kept after the window closed was the
+  // one a copy or an edit could still be seeded from, long after a teammate
+  // rotated the value; the next "Reveal all" is a fresh audited pull instead.
+  const { forgetValues } = data;
   useEffect(() => {
     if (!revealedAll) return;
-    const maskAt = setTimeout(() => setRevealedAll(false), REVEAL_DURATION_MS);
+    const mask = () => {
+      setRevealedAll(false);
+      forgetValues();
+    };
+    const maskAt = setTimeout(mask, REVEAL_DURATION_MS);
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') setRevealedAll(false);
+      if (document.visibilityState === 'hidden') mask();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       clearTimeout(maskAt);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [revealedAll]);
+  }, [revealedAll, forgetValues]);
 
   function toggleRevealAll() {
     if (revealedAll) {
       setRevealedAll(false);
+      forgetValues();
       return;
     }
     setRevealedAll(true);
@@ -295,6 +324,7 @@ export function EnvironmentGrid({
         values: {},
         problems: null,
         outcomes: null,
+        confirmCrossing: new Set(),
         saving: false,
       },
       ...current,
@@ -348,7 +378,9 @@ export function EnvironmentGrid({
       patchDraft(id, { problems, outcomes: null });
       return;
     }
-    if (draftTargets(draft).some((column) => column.isProduction)) {
+    // Production, and any server-encrypted environment, are named before
+    // anything is written; see `createDisclosure`.
+    if (createDisclosure(draftTargets(draft)).confirm) {
       patchDraft(id, { problems: null });
       setConfirmingDraft(id);
       return;
@@ -367,6 +399,7 @@ export function EnvironmentGrid({
       name,
       valueType: draft.valueType,
       values: draft.values,
+      confirmCrossingIn: draft.confirmCrossing,
     });
 
     const written = outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.slug);
@@ -383,7 +416,12 @@ export function EnvironmentGrid({
     // its value, with the reason under it.
     const values: Record<string, string> = { ...draft.values };
     for (const slug of written) delete values[slug];
-    patchDraft(draft.id, { saving: false, values, outcomes });
+    // Where the server warned about linking production, the next Create
+    // confirms the link there, and only there.
+    const confirmCrossing = new Set(
+      outcomes.filter((outcome) => !outcome.ok && outcome.crossing === true).map((o) => o.slug),
+    );
+    patchDraft(draft.id, { saving: false, values, outcomes, confirmCrossing });
   }
 
   // ── Single-environment acts from a cell ──
@@ -394,27 +432,35 @@ export function EnvironmentGrid({
     toast({ variant: 'success', title: `Deleted ${name} from ${column.name}` });
   }
 
-  async function copyValue(from: EnvironmentColumn, secret: SecretSummary, to: EnvironmentTarget) {
+  async function copyValue(
+    from: EnvironmentColumn,
+    secret: SecretSummary,
+    to: EnvironmentTarget,
+    confirmCrossesProtection: boolean,
+  ) {
     const target = bySlug.get(to.slug);
     if (target === undefined) throw refusal(`${to.name} is no longer on screen.`);
-    // The same reveal and the same encrypt-and-write path a typed value takes,
-    // through the target's own IO. See `copyValueBetween`.
-    await copyValueBetween({ from, to: target, secret, policy });
+    // A fresh audited reveal of the source, then the target's own
+    // encrypt-and-write path, exactly as a value typed there would take.
+    // See `copyValueBetween`.
+    await copyValueBetween({ from, to: target, secret, policy, confirmCrossesProtection });
+    if (isServerReadable(target.io)) acknowledgeServerWrite(disclosureKey(target.slug));
     data.reloadFresh([target.slug]);
     toast(summarizeAcross(COPIED, secret.name, [{ slug: to.slug, name: to.name, ok: true }]));
   }
 
-  /** Where a stored value may be copied: every other column it could be written to. */
+  /** Where a stored value may be copied. See `copyTargets`. */
   function copyTargetsFor(column: EnvironmentColumn, name: string): EnvironmentTarget[] {
-    return columns
-      .filter((other) => {
-        if (other.slug === column.slug || other.status !== 'ready' || other.io === null) {
-          return false;
-        }
-        if (other.byName.has(name)) return permissions.update;
-        return cellCreatable(other, permissions, planLockFor(other));
-      })
-      .map((other) => ({ slug: other.slug, name: other.name, isProduction: other.isProduction }));
+    return copyTargets(column, name, columns, permissions, planLockFor).map((other) => ({
+      slug: other.slug,
+      name: other.name,
+      isProduction: other.isProduction,
+    }));
+  }
+
+  /** Names an environment of this project for the server-side encryption disclosure. */
+  function disclosureKey(slug: string): string {
+    return `${orgId}/${projectId}/${slug}`;
   }
 
   // ── Keyboard ──
@@ -529,7 +575,12 @@ export function EnvironmentGrid({
                   blockFor={draftBlock}
                   onPatch={(patch) =>
                     // Any edit retires what the last attempt said about the row.
-                    patchDraft(draft.id, { ...patch, problems: null, outcomes: null })
+                    patchDraft(draft.id, {
+                      ...patch,
+                      problems: null,
+                      outcomes: null,
+                      confirmCrossing: new Set(),
+                    })
                   }
                   onSubmit={() => submitDraft(draft.id)}
                   onRemove={() => removeDraft(draft.id)}
@@ -573,6 +624,7 @@ export function EnvironmentGrid({
                           onSaved={() => data.reloadFresh([column.slug])}
                           onDelete={() => setDeletingCell({ column, name })}
                           onDirtyChange={(dirty) => markDirty(column.slug, name, dirty)}
+                          disclosureKey={disclosureKey(column.slug)}
                         />
                       </TableCell>
                     );
@@ -608,7 +660,7 @@ export function EnvironmentGrid({
         writing={drafts.some((draft) => draft.saving)}
         description={
           dirtyCells.size > 0
-            ? `${pluralize(dirtyCells.size, 'value')} you typed ${
+            ? `${pluralize(dirtyCells.size, 'value or note', 'values or notes')} you typed ${
                 dirtyCells.size === 1 ? 'has' : 'have'
               } not been saved.`
             : 'A new secret you started has not been created.'
@@ -639,94 +691,169 @@ export function EnvironmentGrid({
         />
       ) : null}
 
-      {deletingRow !== null ? (
-        <AcrossDialog
-          key={`delete:${deletingRow}`}
-          mode="delete"
-          name={deletingRow}
-          targets={columns
-            .filter((column) => column.status === 'ready' && column.byName.has(deletingRow))
-            .map((column) => ({ column, blocked: null }))}
-          onOpenChange={(open) => (open ? undefined : setDeletingRow(null))}
-          run={async (targets) => {
-            const outcomes = await runAcross(targets, (column) =>
-              api.delete(apiPath.secret(orgId, projectId, column.slug, deletingRow)),
+      {deletingRow !== null
+        ? (() => {
+            const { holders, uncertain } = rowActTargets(columns, deletingRow);
+            return (
+              <AcrossDialog
+                key={`delete:${deletingRow}`}
+                mode="delete"
+                name={deletingRow}
+                holders={holders}
+                uncertain={uncertain}
+                problems={null}
+                onOpenChange={(open) => (open ? undefined : setDeletingRow(null))}
+                run={async () => {
+                  const outcomes = await runAcross(holders, (column) =>
+                    api.delete(apiPath.secret(orgId, projectId, column.slug, deletingRow)),
+                  );
+                  const done = outcomes.filter((outcome) => outcome.ok).map((o) => o.slug);
+                  if (done.length > 0) data.reloadFresh(done);
+                  toast(
+                    summarizeAcross(
+                      DELETED,
+                      deletingRow,
+                      outcomes,
+                      uncertain.map((column) => column.name),
+                    ),
+                  );
+                  return outcomes;
+                }}
+              />
             );
-            const done = outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.slug);
-            if (done.length > 0) data.reloadFresh(done);
-            toast(summarizeAcross(DELETED, deletingRow, outcomes));
-            return outcomes;
-          }}
-        />
-      ) : null}
+          })()
+        : null}
 
-      {renamingRow !== null ? (
-        <AcrossDialog
-          key={`rename:${renamingRow}`}
-          mode="rename"
-          name={renamingRow}
-          targets={columns
-            .filter((column) => column.status === 'ready' && column.byName.has(renamingRow))
-            .map((column) => ({
-              column,
-              blocked:
-                column.io === null
-                  ? column.lock === null
-                    ? `${column.name} is locked.`
-                    : lockReason(column.lock, column.name)
-                  : null,
-            }))}
-          checkRename={(to, targets) =>
-            renameProblems({ from: renamingRow, to, columns: targets, policy })
-          }
-          onOpenChange={(open) => (open ? undefined : setRenamingRow(null))}
-          run={async (targets, to) => {
-            const name = to.trim();
-            const outcomes = await renameInEach(targets, renamingRow, name);
-            const done = outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.slug);
-            if (done.length > 0) data.reload(done);
-            toast(summarizeAcross(RENAMED, renamingRow, outcomes));
-            return outcomes;
-          }}
-        />
-      ) : null}
+      {renamingRow !== null
+        ? (() => {
+            const { holders, uncertain } = rowActTargets(columns, renamingRow);
+            return (
+              <AcrossDialog
+                key={`rename:${renamingRow}`}
+                mode="rename"
+                name={renamingRow}
+                holders={holders}
+                uncertain={uncertain}
+                // Every holder answers, a locked one included: a problem in
+                // any of them refuses the whole rename, as a create is
+                // refused, rather than renaming the rest and reporting green.
+                problems={(to) =>
+                  renameProblems({
+                    from: renamingRow,
+                    to,
+                    columns: holders.map((column) => ({
+                      ...column,
+                      blocked:
+                        column.io === null
+                          ? column.lock === null
+                            ? `${column.name} is locked.`
+                            : lockReason(column.lock, column.name)
+                          : null,
+                    })),
+                    policy,
+                  })
+                }
+                onOpenChange={(open) => (open ? undefined : setRenamingRow(null))}
+                run={async (to) => {
+                  const name = to.trim();
+                  const outcomes = await renameInEach(holders, renamingRow, name);
+                  const done = outcomes.filter((outcome) => outcome.ok).map((o) => o.slug);
+                  // Fresh, not a plain reload: a snapshot is keyed by name,
+                  // and the name it was filed under now belongs to nothing,
+                  // or soon to another secret.
+                  if (done.length > 0) data.reloadFresh(done);
+                  toast(
+                    summarizeAcross(
+                      RENAMED,
+                      renamingRow,
+                      outcomes,
+                      uncertain.map((column) => column.name),
+                    ),
+                  );
+                  return outcomes;
+                }}
+              />
+            );
+          })()
+        : null}
 
-      {copying !== null ? (
-        <ConfirmDialog
-          open
-          onOpenChange={(open) => (open ? undefined : setCopying(null))}
-          title={`Copy ${copying.secret.name} to ${copying.to.name}?`}
-          description={
-            bySlug.get(copying.to.slug)?.byName.has(copying.secret.name) === true
-              ? `The value is read from ${copying.from.name}, which the audit log records, then encrypted for ${copying.to.name} and saved there as a new version. ${copying.to.name}'s current value stays in its history.`
-              : `The value is read from ${copying.from.name}, which the audit log records, then encrypted for ${copying.to.name}, creating the key there.`
-          }
-          confirmLabel={`Copy to ${copying.to.name}`}
-          confirmVariant="primary"
-          onConfirm={() => copyValue(copying.from, copying.secret, copying.to)}
-        >
-          {copying.to.isProduction ? <Badge tone="production">Production</Badge> : null}
-        </ConfirmDialog>
-      ) : null}
+      {copying !== null
+        ? (() => {
+            const target = bySlug.get(copying.to.slug);
+            const serverTarget = target !== undefined && isServerReadable(target.io);
+            const exists = target?.byName.has(copying.secret.name) === true;
+            const where = serverTarget
+              ? `saved in ${copying.to.name}, which uses server-side encryption`
+              : `encrypted in this browser for ${copying.to.name}`;
+            return (
+              <WriteConfirmDialog
+                open
+                onOpenChange={(open) => (open ? undefined : setCopying(null))}
+                title={`Copy ${copying.secret.name} to ${copying.to.name}?`}
+                description={
+                  exists
+                    ? `The value is read from ${copying.from.name} now, which the audit log records, then ${where} as a new version. ${copying.to.name}'s current value stays in its history.`
+                    : `The value is read from ${copying.from.name} now, which the audit log records, then ${where}, creating the key there.`
+                }
+                production={copying.to.isProduction}
+                serverReadable={serverTarget ? [copying.to.name] : []}
+                confirmLabel={`Copy to ${copying.to.name}`}
+                onConfirm={async () => {
+                  try {
+                    await copyValue(
+                      copying.from,
+                      copying.secret,
+                      copying.to,
+                      copying.confirmCrossing === true,
+                    );
+                  } catch (cause) {
+                    // The server's warning about linking production: shown in
+                    // the dialog, and the next press confirms the link.
+                    const crossing =
+                      copying.confirmCrossing === true
+                        ? null
+                        : crossingMessage(cause, TRY_AGAIN_CROSSING_HINT);
+                    if (crossing === null) throw cause;
+                    setCopying({ ...copying, confirmCrossing: true });
+                    throw refusal(crossing);
+                  }
+                }}
+              />
+            );
+          })()
+        : null}
 
-      {draftConfirm !== null ? (
-        <ConfirmDialog
-          open
-          onOpenChange={(open) => (open ? undefined : setConfirmingDraft(null))}
-          title={`Create ${draftConfirm.name.trim()} in ${listNames(
-            draftTargets(draftConfirm).map((column) => column.name),
-          )}?`}
-          description="Each environment is written separately and immediately, and each is recorded in the audit log. Production is one of them."
-          confirmLabel="Create"
-          confirmVariant="primary"
-          onConfirm={() => {
-            setConfirmingDraft(null);
-            void writeDraft(draftConfirm);
-          }}
-        >
-          <Badge tone="production">Production</Badge>
-        </ConfirmDialog>
-      ) : null}
+      {draftConfirm !== null
+        ? (() => {
+            const targets = draftTargets(draftConfirm);
+            const disclosure = createDisclosure(targets);
+            return (
+              <WriteConfirmDialog
+                open
+                onOpenChange={(open) => (open ? undefined : setConfirmingDraft(null))}
+                title={`Create ${draftConfirm.name.trim()} in ${listNames(
+                  targets.map((column) => column.name),
+                )}?`}
+                description={`Each environment is written separately and immediately, and each is recorded in the audit log.${
+                  disclosure.production.length > 0
+                    ? ` Production is one of them: ${listNames(disclosure.production)}.`
+                    : ''
+                }`}
+                production={disclosure.production.length > 0}
+                serverReadable={disclosure.serverReadable}
+                confirmLabel="Create"
+                onConfirm={() => {
+                  for (const column of targets) {
+                    if (isServerReadable(column.io))
+                      acknowledgeServerWrite(disclosureKey(column.slug));
+                  }
+                  setConfirmingDraft(null);
+                  void writeDraft(draftConfirm);
+                }}
+              />
+            );
+          })()
+        : null}
     </div>
   );
 }
@@ -820,7 +947,7 @@ function GridToolbar({
 }
 
 /** An environment's heading: its name, its count, and anything that limits it. */
-function ColumnHeading({
+export function ColumnHeading({
   column,
   href,
   planLock,
@@ -874,6 +1001,16 @@ function ColumnHeading({
               {column.truncated ? ' or more' : ''}
             </span>
           )}
+          {column.status !== 'denied' && isServerModeColumn(column) ? (
+            <Tooltip content={serverModeReason(column.name)}>
+              <span tabIndex={0} className="rounded-full" data-server-mode="">
+                <Badge tone="warning" className="text-xs">
+                  {SERVER_MODE_LABEL}
+                </Badge>
+                <span className="sr-only">. {serverModeReason(column.name)}</span>
+              </span>
+            </Tooltip>
+          ) : null}
           {column.lock !== null && column.status !== 'denied' ? (
             <Tooltip content={lockReason(column.lock, column.name)}>
               <span tabIndex={0} className="rounded-full">
@@ -1164,26 +1301,38 @@ function DeleteFromOneDialog({
 /**
  * Renaming a key, or deleting it, in every environment on screen that holds it.
  *
- * Lists each environment before anything happens, with the ones that cannot
- * take part marked and why. Production in the list asks for the key's name to
- * be typed, as deleting it from production alone does. Once it has run, the
- * dialog stays open on anything that did not succeed, listing each
- * environment's outcome, so a partial result is read rather than dismissed.
+ * Lists each environment before anything happens. A rename is refused as a
+ * whole while any environment that holds the key has a problem with it (a
+ * locked key, a template, the name taken there, the naming rule on that side
+ * of the production line), with each reason beside its environment, as a
+ * create is refused: renaming the rest and reporting success would leave the
+ * key under two names across the project. Environments read only as far as
+ * their first page are listed as ones that may also hold the key and are not
+ * included, so nothing here reads as covering every environment when it did
+ * not. Production in a delete asks for the key's name to be typed, as
+ * deleting it from production alone does. Once it has run, the dialog stays
+ * open on anything that did not succeed, listing each environment's outcome,
+ * so a partial result is read rather than dismissed.
  */
 function AcrossDialog({
   mode,
   name,
-  targets,
-  checkRename,
+  holders,
+  uncertain,
+  problems: check,
   onOpenChange,
   run,
 }: {
   mode: 'rename' | 'delete';
   name: string;
-  targets: readonly { column: EnvironmentColumn; blocked: string | null }[];
-  checkRename?: (to: string, columns: readonly EnvironmentColumn[]) => AcrossProblems;
+  /** Environments whose listing holds the key: the ones the act reaches. */
+  holders: readonly EnvironmentColumn[];
+  /** Environments that may hold it past the page read, which the act does not reach. */
+  uncertain: readonly EnvironmentColumn[];
+  /** For a rename, what each holder says about the new name. */
+  problems: ((to: string) => AcrossProblems) | null;
   onOpenChange: (open: boolean) => void;
-  run: (columns: readonly EnvironmentColumn[], to: string) => Promise<AcrossOutcome[]>;
+  run: (to: string) => Promise<AcrossOutcome[]>;
 }) {
   const [to, setTo] = useState(name);
   const [typed, setTyped] = useState('');
@@ -1191,25 +1340,22 @@ function AcrossDialog({
   const [outcomes, setOutcomes] = useState<readonly AcrossOutcome[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
-  const eligible = targets.filter((target) => target.blocked === null).map((t) => t.column);
-  const problems =
-    mode === 'rename' && checkRename !== undefined ? checkRename(to, eligible) : null;
-  const going = eligible.filter((column) => problems?.bySlug[column.slug] === undefined);
-  const production = going.some((column) => column.isProduction);
+  const problems = mode === 'rename' && check !== null ? check(to) : null;
+  const refused = problems !== null && !renameRunnable(problems, holders.length);
+  const holderProblems =
+    problems === null
+      ? 0
+      : holders.filter((column) => problems.bySlug[column.slug] !== undefined).length;
+  const production = holders.some((column) => column.isProduction);
   const phraseOk = !production || mode !== 'delete' || typed === name;
-  const canRun =
-    outcomes === null &&
-    !running &&
-    going.length > 0 &&
-    phraseOk &&
-    (problems === null || problems.name === null);
+  const canRun = outcomes === null && !running && holders.length > 0 && phraseOk && !refused;
 
   async function confirm() {
     if (!canRun) return;
     setRunning(true);
     setFailure(null);
     try {
-      const result = await run(going, to);
+      const result = await run(to);
       if (allSucceeded(result)) {
         onOpenChange(false);
         return;
@@ -1225,8 +1371,8 @@ function AcrossDialog({
   const verb = mode === 'rename' ? 'Rename' : 'Delete';
   const title =
     mode === 'rename'
-      ? `Rename ${name} in ${pluralize(targets.length, 'environment')}?`
-      : `Delete ${name} from ${pluralize(targets.length, 'environment')}?`;
+      ? `Rename ${name} in ${pluralize(holders.length, 'environment')}?`
+      : `Delete ${name} from ${pluralize(holders.length, 'environment')}?`;
   const description =
     mode === 'rename'
       ? 'Each environment is renamed separately. The versions follow the key, but anything reading it by its old name stops finding it.'
@@ -1259,31 +1405,30 @@ function AcrossDialog({
                 autoCapitalize="off"
                 spellCheck={false}
                 className="font-mono"
-                aria-invalid={problems?.name !== null && to !== name ? true : undefined}
+                aria-invalid={problems?.name != null && to !== name ? true : undefined}
                 autoFocus
               />
-              {problems?.name !== null && problems?.name !== undefined && to !== name ? (
+              {problems?.name != null && to !== name ? (
                 <p className="text-danger-text text-sm">{problems.name}</p>
               ) : null}
             </div>
           ) : null}
 
           <ul className="border-line bg-canvas-inset flex flex-col gap-1.5 rounded-lg border p-3 text-sm">
-            {targets.map(({ column, blocked }) => {
-              const problem = blocked ?? problems?.bySlug[column.slug] ?? null;
+            {holders.map((column) => {
+              const problem = problems?.bySlug[column.slug] ?? null;
               const outcome = outcomes?.find((entry) => entry.slug === column.slug);
               return (
                 <li key={column.slug} className="flex flex-col gap-0.5">
                   <span className="flex items-center gap-1.5">
                     {outcome === undefined ? (
-                      column.isProduction ? (
-                        <span
-                          aria-hidden="true"
-                          className="bg-production size-1.5 shrink-0 rounded-full"
-                        />
-                      ) : (
-                        <span aria-hidden="true" className="bg-fg-subtle size-1.5 rounded-full" />
-                      )
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1.5 shrink-0 rounded-full',
+                          column.isProduction ? 'bg-production' : 'bg-fg-subtle',
+                        )}
+                      />
                     ) : outcome.ok ? (
                       <CheckIcon aria-hidden="true" className="text-success-text size-3.5" />
                     ) : (
@@ -1306,18 +1451,37 @@ function AcrossDialog({
                             : 'Not deleted'}
                       </span>
                     ) : problem !== null ? (
-                      <span className="text-fg-subtle">Skipped</span>
+                      <span className="text-danger-text">Stops the rename</span>
                     ) : null}
                   </span>
                   {outcome !== undefined && !outcome.ok ? (
                     <span className="text-danger-text pl-5">{outcome.message}</span>
                   ) : outcome === undefined && problem !== null ? (
-                    <span className="text-fg-subtle pl-5">{problem}</span>
+                    <span className="text-fg-muted pl-5">{problem}</span>
                   ) : null}
                 </li>
               );
             })}
           </ul>
+
+          {uncertain.length > 0 ? (
+            <Alert tone="info" title="May also hold it, not included">
+              {`${listNames(uncertain.map((column) => column.name))} ${
+                uncertain.length === 1 ? 'has' : 'have'
+              } more keys than were read here, and ${name} is not among the first page. ${
+                uncertain.length === 1 ? 'It is' : 'They are'
+              } left as ${uncertain.length === 1 ? 'it is' : 'they are'}: open ${
+                uncertain.length === 1 ? 'it' : 'each'
+              } on its own to check.`}
+            </Alert>
+          ) : null}
+
+          {refused && holderProblems > 0 && outcomes === null ? (
+            <Alert tone="danger" title="Nothing is renamed while any of these has a problem">
+              Fix what is listed beside each environment, or rename the key from each
+              environment&apos;s own page.
+            </Alert>
+          ) : null}
 
           {production && mode === 'delete' && outcomes === null ? (
             <div className="flex flex-col gap-1.5">
@@ -1359,7 +1523,8 @@ function AcrossDialog({
                 loading={running}
                 disabled={!canRun}
               >
-                {verb} {mode === 'rename' ? 'in' : 'from'} {pluralize(going.length, 'environment')}
+                {verb} {mode === 'rename' ? 'in' : 'from'}{' '}
+                {pluralize(holders.length, 'environment')}
               </Button>
             </>
           ) : (
