@@ -23,6 +23,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Field,
@@ -131,8 +132,9 @@ export function projectMenuItems(
  * Members, archive import, rename, description and delete, for a project.
  *
  * There is no `/app/{org}/{project}/settings` route — a project has two editable
- * fields and a delete, which is a menu, not a page. All of it lives here so the
- * overview screen stays a description of the project rather than a form.
+ * fields and a delete, which is a menu, not a page. A project has no overview
+ * screen either: opening one lands on an environment's keys, and this menu sits
+ * in that page's heading, with the project's name and description at its top.
  *
  * The description has an item of its own as well as a field in Rename. Looking
  * for "where do I change what this project says about itself?" nobody reads
@@ -221,7 +223,20 @@ export function ProjectActions({
               <ChevronDownIcon className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-56">
+          <DropdownMenuContent className="w-64">
+            {/* What the project's own page used to say about it, now that
+                opening a project lands on its keys: its name, and what it is
+                for. A label, not an item: there is nothing to do with it here
+                beyond Edit description below. */}
+            <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
+              <span className="text-fg truncate font-medium">{project.name}</span>
+              {project.description !== null && project.description.length > 0 ? (
+                <span className="text-fg-subtle line-clamp-3 text-sm whitespace-normal">
+                  {project.description}
+                </span>
+              ) : null}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
             {canManageMembers ? (
               <DropdownMenuItem onSelect={() => setManagingMembers(true)}>
                 <UsersIcon className="size-4" />

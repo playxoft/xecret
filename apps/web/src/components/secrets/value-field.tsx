@@ -102,14 +102,15 @@ export interface ValueFieldProps {
   /**
    * Which environment this field belongs to, shown as a label on its left.
    *
-   * Only set while the row is comparing environments: with one field there is
-   * nothing to disambiguate, and a label repeating the page heading is noise.
+   * Set only where a field has to say which environment it is: with one
+   * environment on the page there is nothing to disambiguate, and a label
+   * repeating the page heading is noise.
    */
   environment?: { name: string; isProduction: boolean } | undefined;
   /**
    * Whether the environment this field writes to is production.
    *
-   * Separate from `environment`, which is only set while comparing: the secret
+   * Separate from `environment`, which is rarely set: the secret
    * policy (P19 §8) can be scoped to production, and the field has to know
    * which side of that line it is on whether or not a label is drawn. Falls
    * back to `environment.isProduction`, then to `false`.
@@ -117,8 +118,8 @@ export interface ValueFieldProps {
   isProduction?: boolean | undefined;
   /**
    * What to say where there is no such secret. The default states a fact the
-   * caller may not be able to support — see `ComparedValue`, which cannot say
-   * "not set" about an environment it has read only the first page of.
+   * caller may not be able to support: see `EnvironmentGridCell`, which cannot
+   * say "not set" about an environment it has read only the first page of.
    */
   missingLabel?: string | undefined;
   /**
@@ -171,8 +172,8 @@ export interface ValueFieldProps {
   onCommit: () => void;
   /**
    * Renders Save beside Cancel, once there is something to save. Present only
-   * for a field that writes on its own — a compared environment, which the save
-   * bar does not speak for.
+   * for a field that writes on its own, such as a cell of the side-by-side editor,
+   * which no save bar speaks for.
    */
   saveLabel?: string | undefined;
   saving?: boolean | undefined;
@@ -199,8 +200,13 @@ export interface ValueFieldProps {
   noteError?: string | null | undefined;
 
   onHistory: () => void;
-  /** Absent on a compared environment: deletion stays in the one you are in. */
+  /** Absent where this field offers no delete of its own. */
   onDelete?: (() => void) | undefined;
+  /**
+   * More controls for the floating bar, after Delete: the side-by-side editor's
+   * "Copy to another environment". Drawn only where there is a stored value.
+   */
+  extraActions?: ReactNode;
 }
 
 export function ValueField({
@@ -234,6 +240,7 @@ export function ValueField({
   noteError = null,
   onHistory,
   onDelete,
+  extraActions,
 }: ValueFieldProps) {
   const [value, setValue] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
@@ -248,7 +255,7 @@ export function ValueField({
    * panel's trigger, the toolbar, and the box itself.
    *
    * Blur is measured against this. It used to be measured against the box and
-   * the toolbar alone, so on a comparing row the details button beside the
+   * the toolbar alone, so on a labelled field the details button beside the
    * environment name read as somewhere else entirely and closed the editor the
    * moment it was clicked.
    */
@@ -620,14 +627,14 @@ export function ValueField({
         // Room for the bar to sit in, once it is pinned there by an unsaved
         // change. Floating over the field above is fine for a bar that comes and
         // goes under the pointer; one that stays would hide a value being
-        // compared against for as long as the edit lasts. Not needed where the
+        // read beside it for as long as the edit lasts. Not needed where the
         // bar is in the flow already — see the coarse-pointer note below.
         dirty && 'pointer-fine:pt-10',
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
         {environment ? (
-          // In a comparison the details sit beside the environment they are
+          // With a label, the details sit beside the environment they are
           // about: dev and production can say different things about the same
           // key, and which one you are reading has to be unambiguous.
           <EnvironmentLabel environment={environment} details={details} />
@@ -790,6 +797,8 @@ export function ValueField({
                         </Button>
                       </Tooltip>
                     ) : null}
+
+                    {extraActions}
                   </>
                 )}
 
@@ -1046,7 +1055,7 @@ export function ValueField({
 }
 
 /**
- * Which environment a field belongs to, while the row is comparing several.
+ * Which environment a field belongs to, where that has to be said.
  *
  * A fixed width, so the fields beside them start on one vertical line — the
  * whole point of stacking environments is reading down them, and a ragged left
@@ -1216,7 +1225,7 @@ function FieldDetails({
   /**
    * Hands the note off and waits to be told how it went.
    *
-   * The editor used to close on the same tick as the call. On the compared
+   * The editor used to close on the same tick as the call. On the side-by-side
    * environment `onNoteChange` is a `PUT`, so a rejected write — no grant on
    * that environment, offline, rate limited — left the panel reporting a failure
    * with the box already gone and the typed note with it. `beginNote` re-seeds
@@ -1227,7 +1236,7 @@ function FieldDetails({
     setErrorVisible(true);
     try {
       // A caller that stages rather than writes returns nothing and closes the
-      // box on the spot; the compared environment returns its `PUT` and closes
+      // box on the spot; a side-by-side cell returns its `PUT` and closes
       // only once it has landed.
       await onNoteChange(next.length === 0 ? null : next);
       setEditingNote(false);
@@ -1333,7 +1342,7 @@ function FieldDetails({
                 size="sm"
                 className="h-7"
                 onClick={() => void saveNote()}
-                // The compared environment writes this with a `PUT`, so without
+                // A side-by-side cell writes this with a `PUT`, so without
                 // a loading state there was nothing on screen saying so and a
                 // second click fired a second write.
                 loading={noteSaving}

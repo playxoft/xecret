@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
 import { toSecretValueType } from '@xecret/core/validation';
@@ -20,7 +20,6 @@ import {
   Button,
   Checkbox,
   ChevronUpDownIcon,
-  ColumnsIcon,
   ConfirmDialog,
   DownloadIcon,
   EmptyState,
@@ -51,15 +50,12 @@ import { useControlPlaneLock, usePlanLimit } from '@/components/plans/plan-entit
 import { LockedAction } from '@/components/plans/plan-lock';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import type { EnvironmentTarget } from './environment-target';
-import { AbsentRow } from './absent-row';
-import { useComparedSecrets } from './use-compared-secrets';
-import type { ComparedEnvironment } from './use-compared-secrets';
 import { usePlaintextCache } from './use-plaintext-cache';
 import { REVEAL_DURATION_MS, useRevealAll } from './use-reveal-all';
 import type { RevealAll } from './use-reveal-all';
 import { DraftRow } from './draft-row';
 import { SecretRow } from './secret-row';
-import { draftTargets, useStagedChanges } from './staged-changes';
+import { useStagedChanges } from './staged-changes';
 import type { SaveOutcome } from './staged-changes';
 import { VersionHistoryDialog } from './version-history-dialog';
 import type { SecretSummary } from './types';
@@ -86,22 +82,6 @@ export interface SecretTableProps {
    * which writes are confirmed, and to name the one on screen.
    */
   environments: readonly EnvironmentTarget[];
-  /**
-   * The environments chosen in the switcher's Compare menu, shown beside this
-   * one's values. Empty is the normal case and costs nothing.
-   */
-  comparedEnvironments: readonly EnvironmentTarget[];
-  /** Drops every compared environment — the "stop comparing" button. */
-  onStopComparing: () => void;
-  /**
-   * Told how many compared cells hold unsaved work, whenever that changes, and
-   * `0` when the table goes.
-   *
-   * The switcher above the table can close a compared environment too, and
-   * those cells are this table's: without the count it would take a typed,
-   * unsaved credential down with them and never know there was one to ask about.
-   */
-  onComparedUnsavedChange?: ((count: number) => void) | undefined;
   secrets: readonly SecretSummary[];
   /**
    * Bumped by every write to this environment that happens outside this
@@ -173,9 +153,6 @@ export function SecretTable({
   isProduction,
   io,
   environments,
-  comparedEnvironments,
-  onStopComparing,
-  onComparedUnsavedChange,
   externalWrites,
   secrets,
   onLoadMore,
@@ -223,63 +200,15 @@ export function SecretTable({
    * to be re-read. Turning the mode off empties it.
    */
   const [hoverRevealed, setHoverRevealed] = useState<ReadonlySet<string>>(new Set());
-  /**
-   * Which compared editors are holding unsaved work, as `slug\u0000name`.
-   *
-   * Those editors live inside the rows below and would go with them: a filter
-   * keystroke unmounts a row, and a credential typed into a compared field and
-   * not yet saved went with it silently. Kept here so the row can be held on
-   * screen and the guard can speak for it.
-   */
   /** Bumped by `forgetDecrypted`; see the prop of the same name on `ValueField`. */
   const [forgetToken, setForgetToken] = useState(0);
 
-  const [comparedDirty, setComparedDirty] = useState<ReadonlySet<string>>(new Set());
-
-  /** Raised when "Stop comparing" would take unsaved work down with it. */
-  const [confirmStopComparing, setConfirmStopComparing] = useState(false);
-
-  /**
-   * Production environments a staged save is about to write to from here, or
-   * empty while nothing is being asked. See `productionElsewhere`.
-   */
-  const [confirmProductionSave, setConfirmProductionSave] = useState<readonly string[]>([]);
-
-  const markComparedDirty = useCallback((slug: string, name: string, dirty: boolean) => {
-    setComparedDirty((current) => {
-      const key = `${slug}\u0000${name}`;
-      if (current.has(key) === dirty) return current;
-      const next = new Set(current);
-      if (dirty) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  }, []);
-
-  // Reported after the commit rather than from inside the updater above, which
-  // React may run twice and must stay pure. The cleanup reports `0`, so a table
-  // that unmounts — an error state, an environment switch — leaves no stale
-  // count behind for the switcher to ask about.
-  const comparedUnsaved = comparedDirty.size;
-  useEffect(() => {
-    onComparedUnsavedChange?.(comparedUnsaved);
-    return () => onComparedUnsavedChange?.(0);
-  }, [comparedUnsaved, onComparedUnsavedChange]);
-
-  // Which environment's history: a compared row's version chip opens the
-  // history of *that* environment, not of the one the page is about.
-  const [history, setHistory] = useState<{
-    envSlug: string;
-    secret: SecretSummary;
-    /** The compared environment's own IO, or this one's. */
-    io: SecretIo | null;
-  } | null>(null);
+  const [history, setHistory] = useState<SecretSummary | null>(null);
   const [deleting, setDeleting] = useState<SecretSummary | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
 
   const staged = useStagedChanges(io);
-  const compared = useComparedSecrets(orgId, projectId, comparedEnvironments);
   const secretPolicy = useSecretPolicy();
 
   /**
@@ -321,12 +250,6 @@ export function SecretTable({
    */
   function forgetDecrypted() {
     revealAll.forget();
-    // The other environments on screen hold snapshots of their own, on exactly
-    // the same terms: a write here can be a write *there* — a compared cell
-    // saving, a key created in three environments at once — and a snapshot that
-    // outlives what it describes is what puts a replaced credential back on the
-    // clipboard.
-    compared.forgetValues();
     // The other place this screen holds plaintext for the environment that has
     // just been written behind its back. An import that overwrites a key whose
     // editor is open leaves that editor displaying the pre-import value as
@@ -346,27 +269,6 @@ export function SecretTable({
   }
 
   const currentEnvironment = environments.find((entry) => entry.slug === envSlug);
-
-  /**
-   * The history target for a compared environment.
-   *
-   * A row of the same name in another environment is a **different secret**: its
-   * own id, its own version, its own key. Reusing this environment's summary
-   * would decrypt one environment's history with another's AAD, which fails —
-   * loudly, but for a reason nobody could read off the screen.
-   */
-  function comparedHistory(slug: string, name: string) {
-    const environment = compared.environments.find((entry) => entry.slug === slug);
-    const row = environment?.byName.get(name);
-    if (environment === undefined || row === undefined) return null;
-    return { envSlug: slug, secret: row, io: environment.io };
-  }
-
-  /** Whether a given environment is the production one, for the dialogs. */
-  function environmentIsProduction(slug: string): boolean {
-    if (slug === envSlug) return isProduction;
-    return environments.find((entry) => entry.slug === slug)?.isProduction ?? false;
-  }
 
   // Hiding the tab masks the rows hover mode has stuck open, exactly as it
   // masks everything else on screen. `useRevealAll` cannot do this one: in hover
@@ -419,56 +321,12 @@ export function SecretTable({
     [secrets],
   );
 
-  /**
-   * How many keys each compared environment holds that this one does not.
-   *
-   * Compared values are rendered inside *this* environment's rows, so a key that
-   * exists only in staging has nowhere to appear. Counting them is the
-   * difference between a comparison that is silently partial and one that says
-   * what it cannot show — and "staging has three keys production does not" is
-   * usually the answer somebody opened this screen to find.
-   */
-  const comparedOnly = useMemo(
-    () =>
-      // Only once *this* environment is fully loaded. `existingNames` covers the
-      // pages fetched so far, so with a "Load more" still on screen every key
-      // past the boundary counts as one this environment "does not have" — the
-      // banner asserting an absence that is really just a horizon, and the count
-      // changing when the user pages in the rest without anything being written.
-      // `ComparedEnvironment.truncated` is the same admission from the other
-      // side, and this is a secrets manager: "production does not have this" is
-      // exactly the wrong answer that ends in an outage.
-      onLoadMore !== null
-        ? []
-        : compared.environments
-            .map((environment) => ({
-              name: environment.name,
-              count: [...environment.byName.keys()].filter((name) => !existingNames.has(name))
-                .length,
-            }))
-            .filter((entry) => entry.count > 0),
-    [compared.environments, existingNames, onLoadMore],
-  );
-
-  // The rows those editors are in, so the filter cannot take them off screen.
-  const comparedDirtyNames = useMemo(
-    () => new Set([...comparedDirty].map((key) => key.slice(key.indexOf('\u0000') + 1))),
-    [comparedDirty],
-  );
-
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered =
       needle.length === 0
         ? [...secrets]
-        : secrets.filter(
-            (secret) =>
-              secret.name.toLowerCase().includes(needle) ||
-              // A compared editor on this row is holding a credential that has
-              // not been written. Filtering the row away unmounts it and the
-              // work goes with it, so the filter does not get to.
-              comparedDirtyNames.has(secret.name),
-          );
+        : secrets.filter((secret) => secret.name.toLowerCase().includes(needle));
 
     // By code unit rather than `localeCompare`: secret names are ASCII
     // identifiers, and a locale-aware collation would order `API_KEY` and
@@ -490,151 +348,7 @@ export function SecretTable({
     });
 
     return filtered;
-  }, [secrets, query, sortKey, sortDirection, comparedDirtyNames]);
-
-  /**
-   * This environment, described the way the compared ones are.
-   *
-   * Used by the rows for keys this environment does not hold: from such a row's
-   * point of view the page's environment is just another column that may or may
-   * not have the key, with its own IO and its own production status, and giving
-   * it the same shape means one cell component serves every column.
-   *
-   * `values` is deliberately `null`. The snapshot lives in `useRevealAll`, and
-   * what is *on screen* is decided by `shownValueIn` above — a second copy here
-   * would be a second answer to the same question.
-   */
-  const selfAsCompared = useMemo<ComparedEnvironment | null>(
-    () =>
-      currentEnvironment === undefined
-        ? null
-        : {
-            slug: currentEnvironment.slug,
-            name: currentEnvironment.name,
-            isProduction: currentEnvironment.isProduction,
-            io,
-            loading: false,
-            error: null,
-            byName: storedByName,
-            values: null,
-            // A page of this environment still unread is the same horizon the
-            // compared environments admit to: "not set here" cannot be claimed
-            // while there are more rows to fetch.
-            truncated: onLoadMore !== null,
-          },
-    [currentEnvironment, io, storedByName, onLoadMore],
-  );
-
-  /**
-   * The other environments on screen, as the draft rows need them.
-   *
-   * Narrowed to what a new row has to know — a label, a slug, and whether this
-   * browser holds the key to write there — so a draft cannot accidentally be
-   * given a listing or an IO it has no business reading.
-   */
-  const draftEnvironments = useMemo(
-    () =>
-      compared.environments.map((environment) => ({
-        slug: environment.slug,
-        name: environment.name,
-        isProduction: environment.isProduction,
-        writable: environment.io !== null,
-      })),
-    [compared.environments],
-  );
-
-  /** Every environment on screen, this one first. */
-  const shownEnvironments = useMemo(
-    () => (selfAsCompared === null ? [] : [selfAsCompared, ...compared.environments]),
-    [selfAsCompared, compared.environments],
-  );
-
-  /**
-   * Keys another environment on screen holds and this one does not.
-   *
-   * The point of having several environments on screen is to see where they
-   * disagree, and the sharpest disagreement — "staging has it, production does
-   * not" — was the one case the table could not show: every row came from this
-   * environment's listing, so a key absent from it had nowhere to appear and was
-   * reduced to a count in the banner.
-   *
-   * Only once this environment is read to the end. While there are more pages,
-   * "this environment does not have that key" is a statement about the part that
-   * has been read, and a row asserting it would be wrong in the direction that
-   * ends in an outage. The banner still reports the counts in that state.
-   */
-  const absentNames = useMemo(() => {
-    if (compared.environments.length === 0 || onLoadMore !== null) return [];
-
-    const needle = query.trim().toLowerCase();
-    const names = new Set<string>();
-    for (const environment of compared.environments) {
-      for (const name of environment.byName.keys()) {
-        if (existingNames.has(name)) continue;
-        // The same escape the stored rows have. Every cell of an absent row is
-        // its own editor, and filtering the row away unmounts all of them — so
-        // a credential typed into one and not yet saved went with it, and the
-        // cleanup reported `dirty: false` on the way out, which disarmed the
-        // leave guard as well. The filter does not get to do that.
-        if (
-          needle.length > 0 &&
-          !name.toLowerCase().includes(needle) &&
-          !comparedDirtyNames.has(name)
-        ) {
-          continue;
-        }
-        names.add(name);
-      }
-    }
-
-    return [...names];
-  }, [compared.environments, comparedDirtyNames, existingNames, onLoadMore, query]);
-
-  /**
-   * The rows to draw: this environment's, and the absent keys, in one order.
-   *
-   * Merged rather than appended, so the table reads as one list of keys. An
-   * absent row sorts by the most recent time *any* environment on screen touched
-   * it, which is the only date it has — it has none of its own here.
-   */
-  const rows = useMemo(() => {
-    const stored = visible.map((secret) => ({ name: secret.name, secret }));
-    if (absentNames.length === 0) return stored;
-
-    const sortedAt = (name: string): string => {
-      let latest = '';
-      for (const environment of compared.environments) {
-        const row = environment.byName.get(name);
-        if (row !== undefined && row.updatedAt > latest) latest = row.updatedAt;
-      }
-      return latest;
-    };
-
-    const merged = [
-      ...stored.map((row) => ({ ...row, at: row.secret.updatedAt })),
-      ...absentNames.map((name) => ({ name, secret: null, at: sortedAt(name) })),
-    ];
-
-    // The same comparator the listing is sorted by, so inserting these rows
-    // cannot produce a table that is sorted two different ways down its length.
-    merged.sort((a, b) => {
-      const order =
-        sortKey === 'name'
-          ? a.name < b.name
-            ? -1
-            : a.name > b.name
-              ? 1
-              : 0
-          : a.at < b.at
-            ? -1
-            : a.at > b.at
-              ? 1
-              : 0;
-      return sortDirection === 'asc' ? order : -order;
-    });
-
-    return merged.map(({ name, secret }) => ({ name, secret }));
-  }, [visible, absentNames, compared.environments, sortKey, sortDirection]);
+  }, [secrets, query, sortKey, sortDirection]);
 
   // Selection is tracked by name and intersected with what is on screen, so a
   // row that is filtered out or deleted cannot stay silently selected and be
@@ -693,18 +407,9 @@ export function SecretTable({
     setHoverRevealed(new Set());
   }
 
-  /**
-   * Reveals every value on screen — in every environment on screen.
-   *
-   * "Reveal all" used to mean this environment only, which on a page showing
-   * three of them read as a broken button: two thirds of the values it was
-   * pointed at stayed masked. One pull per environment, so one `secret.read`
-   * record per environment, which is the honest accounting — three environments
-   * were decrypted, and the log says so.
-   */
+  /** Reveals every value in this environment: one pull, one `secret.read` record. */
   function revealEverything() {
     revealAll.reveal();
-    compared.loadValues();
   }
 
   function toggleHoverReveal() {
@@ -715,33 +420,17 @@ export function SecretTable({
     }
     setHoverReveal(true);
     revealAll.load();
-    // Hover mode un-masks a *row*, and a row is every environment in it.
-    compared.loadValues();
-  }
-
-  /** The plaintext this row should show, if it should be showing one at all. */
-  function shownValue(name: string): string | undefined {
-    return gateValue(revealAll.values?.[name], name);
   }
 
   /**
-   * The same gate, for any environment's snapshot.
-   *
-   * One rule for everything on screen: the reveal window and the hover set
-   * govern what is *visible*, wherever the plaintext came from, so three
-   * environments mask together on one clock rather than each keeping its own.
+   * The plaintext this row should show, if it should be showing one at all:
+   * the reveal window and the hover set govern what is *visible*, on one clock.
    */
-  function gateValue(plaintext: string | undefined, name: string): string | undefined {
+  function shownValue(name: string): string | undefined {
+    const plaintext = revealAll.values?.[name];
     if (plaintext === undefined) return undefined;
     if (revealAll.revealed) return plaintext;
     return hoverArmed && hoverRevealed.has(name) ? plaintext : undefined;
-  }
-
-  /** What a given environment's cell in a given row should be showing. */
-  function shownValueIn(slug: string, name: string): string | undefined {
-    if (slug === envSlug) return shownValue(name);
-    const environment = compared.environments.find((entry) => entry.slug === slug);
-    return gateValue(environment?.values?.[name], name);
   }
 
   function toggleOne(name: string, checked: boolean) {
@@ -802,53 +491,18 @@ export function SecretTable({
     });
   }
 
-  /**
-   * The production environments a save would write to that are *not* this one.
-   *
-   * The save bar is the beat before a write to the environment the page is
-   * about: it is production-toned, it counts what it holds, and it can be
-   * discarded. It says nothing about a draft row with a value typed into another
-   * environment's box — so a new key could reach production from a page about
-   * dev with no moment in between. `ComparedValue` confirms such a write for the
-   * same reason; this is the batch's version of that dialog.
-   */
-  function productionElsewhere(): readonly string[] {
-    const names: string[] = [];
-    for (const draft of staged.drafts) {
-      for (const target of draftTargets(draft)) {
-        const environment = compared.environments.find((entry) => entry.slug === target.slug);
-        if (environment?.isProduction === true && !names.includes(environment.name)) {
-          names.push(environment.name);
-        }
-      }
-    }
-    return names;
-  }
-
   async function saveStaged() {
     if (staged.pendingCount === 0 || staged.saving) return;
-
-    const production = productionElsewhere();
-    if (production.length > 0) {
-      setConfirmProductionSave(production);
-      return;
-    }
-
     await writeStaged();
   }
 
   async function writeStaged() {
     setActionError(null);
 
-    // The other environments on screen, so a row carrying a value for one of them
-    // can be written there in the same save. Resolved at save time rather than
-    // held in the hook: an environment removed from the view between typing and
-    // saving must not be written to, and this list is the one that says which are
-    // still on screen.
-    // And the organisation's secret policy (P19 §8), as it stands at the moment
+    // The organisation's secret policy (P19 §8), as it stands at the moment
     // Save is pressed, with this environment's side of a production-scoped
-    // rule; each compared environment answers for its own side.
-    const outcome = await staged.save(storedByName, compared.environments, {
+    // rule.
+    const outcome = await staged.save(storedByName, [], {
       policy: secretPolicy,
       isProduction,
     });
@@ -870,9 +524,6 @@ export function SecretTable({
     // metadata as two requests, so a rename rejected after the value has landed
     // counts only as `failed` while having changed the environment all the same.
     if (outcome.wrote) forgetDecrypted();
-    // A batch may have created keys in the other environments on screen; their
-    // listings are what those cells are drawn from.
-    if (outcome.wrote && compared.environments.length > 0) compared.reload();
     announce(outcome);
   }
 
@@ -923,9 +574,7 @@ export function SecretTable({
 
   const allVisibleSelected = visible.length > 0 && selectedVisible.length === visible.length;
   const someVisibleSelected = selectedVisible.length > 0 && !allVisibleSelected;
-  // Absent keys count: a filter that matches only keys this environment lacks
-  // must show those rows rather than the "nothing matches" state.
-  const hasRows = rows.length > 0 || staged.drafts.length > 0;
+  const hasRows = visible.length > 0 || staged.drafts.length > 0;
 
   /**
    * The four things this table does, under the keyboard.
@@ -984,46 +633,6 @@ export function SecretTable({
         {...(onImport === undefined ? {} : { onImport })}
         {...(onExport === undefined ? {} : { onExport })}
       />
-
-      {comparedEnvironments.length > 0 ? (
-        <div className="border-line bg-canvas-inset flex flex-wrap items-center gap-3 rounded-lg border px-3.5 py-2.5">
-          <ColumnsIcon aria-hidden="true" className="text-fg-subtle size-4" />
-          <p role="status" aria-live="polite" className="text-fg text-sm font-medium">
-            {/* "Viewing", not "Comparing". Putting several environments on one
-                page is not a report you read and leave — it is where the work
-                gets done: every value can be revealed, written, created and
-                annotated from here, in whichever environment it belongs to. */}
-            Viewing{' '}
-            {shownEnvironments.length > 0
-              ? shownEnvironments.map((environment) => environment.name).join(', ')
-              : comparedEnvironments.map((environment) => environment.name).join(', ')}
-          </p>
-          <p className="text-fg-subtle hidden text-sm sm:block">
-            {comparedOnly.length > 0
-              ? comparedOnly
-                  .map(
-                    (entry) =>
-                      `${entry.name} has ${pluralize(entry.count, 'key')} this environment does not. Loading the rest of this page will list them.`,
-                  )
-                  .join(' ')
-              : 'Every key in any of them has a row, empty where an environment does not hold it. Values are masked until you ask, and each cell saves to its own environment.'}
-          </p>
-          <span className="flex-1" />
-          <Button
-            variant="ghost"
-            size="sm"
-            // Every compared editor lives inside a row this button unmounts, so
-            // a value typed into one and not yet saved goes with it. The save
-            // bar cannot speak for them — they are not in this environment’s
-            // batch — so the question is asked here.
-            onClick={() =>
-              comparedDirty.size > 0 ? setConfirmStopComparing(true) : onStopComparing()
-            }
-          >
-            Show only {currentEnvironment?.name ?? 'this environment'}
-          </Button>
-        </div>
-      ) : null}
 
       {/* The visible count, and the same fact announced politely. Without this a
           screen reader user who types into the filter hears nothing at all. */}
@@ -1182,12 +791,10 @@ export function SecretTable({
                     existingNames={existingNames}
                     isProduction={isProduction}
                     disabled={staged.saving}
-                    otherEnvironments={draftEnvironments}
                     {...(currentEnvironment === undefined
                       ? {}
                       : { environment: currentEnvironment })}
                     onPatch={(patch) => staged.patchDraft(draft.id, patch)}
-                    onPatchValueIn={(slug, value) => staged.setDraftValueIn(draft.id, slug, value)}
                     onExpand={(seeds) => staged.expandDraft(draft.id, seeds)}
                     onRemove={() => staged.removeDraft(draft.id)}
                     onAddNext={() => {
@@ -1197,45 +804,12 @@ export function SecretTable({
                   />
                 ))}
 
-                {rows.map((row) => {
-                  // A key one of the other environments on screen holds and this
-                  // one does not. Its own row type — see `AbsentRow` for why.
-                  if (row.secret === null) {
-                    return (
-                      <AbsentRow
-                        key={`absent:${row.name}`}
-                        secretName={row.name}
-                        environments={shownEnvironments}
-                        revealedIn={(slug) => shownValueIn(slug, row.name)}
-                        onCreated={(slug) => {
-                          // Created in this environment: the row becomes an
-                          // ordinary one as soon as the listing catches up.
-                          // Created elsewhere: that environment's listing is what
-                          // needs rereading — and its decrypted snapshot has to
-                          // go with it. `reloadFresh`, not `reload`: the snapshot
-                          // survives an ordinary refetch by design, and the cell
-                          // prefers it over anything it holds, so the value that
-                          // has just been replaced would stay on screen, on the
-                          // clipboard, and in the next edit's seed.
-                          if (slug === envSlug) onChanged();
-                          else compared.reloadFresh();
-                        }}
-                        onHistory={(slug) =>
-                          setHistory(slug === envSlug ? null : comparedHistory(slug, row.name))
-                        }
-                        onDirtyChange={(slug, dirty) => markComparedDirty(slug, row.name, dirty)}
-                      />
-                    );
-                  }
-
-                  const secret = row.secret;
+                {visible.map((secret) => {
                   const plaintext = shownValue(secret.name);
                   return (
                     <SecretRow
                       key={secret.name}
-                      envSlug={envSlug}
                       io={io}
-                      environment={currentEnvironment}
                       isProduction={isProduction}
                       secret={secret}
                       selected={selected.has(secret.name)}
@@ -1243,11 +817,7 @@ export function SecretTable({
                       existingNames={existingNames}
                       disabled={staged.saving}
                       plaintexts={plaintexts}
-                      compare={compared.environments}
                       {...(plaintext === undefined ? {} : { revealed: plaintext })}
-                      // What each compared cell in this row may show, on the same
-                      // gate as the value above them.
-                      comparedRevealed={(slug) => shownValueIn(slug, secret.name)}
                       {...(hoverArmed
                         ? {
                             // Only the arrival is interesting. Leaving used to
@@ -1265,9 +835,6 @@ export function SecretTable({
                         : {})}
                       onSelectedChange={(checked) => toggleOne(secret.name, checked)}
                       forgetToken={forgetToken}
-                      onComparedDirtyChange={(slug, dirty) =>
-                        markComparedDirty(slug, secret.name, dirty)
-                      }
                       onEditOpen={() => staged.openEdit(secret.name)}
                       onEditSeed={(value) => staged.seedEdit(secret.name, value)}
                       onEditChange={(value) => staged.setEdit(secret.name, value)}
@@ -1282,19 +849,9 @@ export function SecretTable({
                           ? staged.clearEditType(secret.name)
                           : staged.setEditType(secret.name, type)
                       }
-                      onHistory={(slug) =>
-                        setHistory(
-                          slug === envSlug
-                            ? { envSlug: slug, secret, io }
-                            : comparedHistory(slug, secret.name),
-                        )
-                      }
+                      onHistory={() => setHistory(secret)}
                       onDelete={() => setDeleting(secret)}
                       onCommit={saveStaged}
-                      // The write landed in *that* environment, so that
-                      // environment's plaintexts are the ones now describing a
-                      // value nobody holds any more. See `reloadFresh`.
-                      onComparedSaved={compared.reloadFresh}
                     />
                   );
                 })}
@@ -1309,12 +866,10 @@ export function SecretTable({
                     existingNames={existingNames}
                     isProduction={isProduction}
                     disabled={staged.saving}
-                    otherEnvironments={draftEnvironments}
                     {...(currentEnvironment === undefined
                       ? {}
                       : { environment: currentEnvironment })}
                     onPatch={(patch) => staged.patchDraft(draft.id, patch)}
-                    onPatchValueIn={(slug, value) => staged.setDraftValueIn(draft.id, slug, value)}
                     onExpand={(seeds) => staged.expandDraft(draft.id, seeds)}
                     onRemove={() => staged.removeDraft(draft.id)}
                     onAddNext={() => {
@@ -1391,51 +946,8 @@ export function SecretTable({
           Losing an afternoon's worth of staged rotations to a misplaced click is
           the one mistake this screen makes easy, and it is not recoverable —
           there is nothing on the server to go back to. */}
-      <ConfirmDialog
-        open={confirmStopComparing}
-        onOpenChange={(open) => (open ? undefined : setConfirmStopComparing(false))}
-        title="Show only this environment?"
-        // Not "in another environment": a key none of the environments on
-        // screen share gets a row of its own, and every column in it — this
-        // environment's included — is an editor that closing the comparison
-        // takes down. Saying "another environment" told somebody their own
-        // unsaved work was somebody else's.
-        description={`${pluralize(comparedDirty.size, 'value')} you have not saved ${
-          comparedDirty.size === 1 ? 'is' : 'are'
-        } still open in the cells this closes, including any in ${
-          currentEnvironment?.name ?? 'this environment'
-        }. Closing them discards ${comparedDirty.size === 1 ? 'that one' : 'them'}.`}
-        confirmLabel="Close and discard"
-        cancelLabel="Keep them open"
-        onConfirm={() => {
-          setConfirmStopComparing(false);
-          onStopComparing();
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmProductionSave.length > 0}
-        onOpenChange={(open) => (open ? undefined : setConfirmProductionSave([]))}
-        title={`Write to ${confirmProductionSave.join(' and ')}?`}
-        // The environment's name, not its slug: every other environment in this
-        // sentence is named, and a dialog that reads "in Production as well as
-        // in dev" mixes two vocabularies in one line — the one the switcher
-        // shows and the one the URL uses.
-        description={`This save creates keys in ${confirmProductionSave.join(
-          ' and ',
-        )} as well as in ${currentEnvironment?.name ?? envSlug}. Those writes land immediately and cannot be undone from here.`}
-        confirmLabel="Save everywhere"
-        confirmVariant="primary"
-        onConfirm={async () => {
-          setConfirmProductionSave([]);
-          await writeStaged();
-        }}
-      >
-        <Badge tone="production">Production</Badge>
-      </ConfirmDialog>
-
       <UnsavedChangesGuard
-        when={staged.pendingCount > 0 || comparedDirty.size > 0}
+        when={staged.pendingCount > 0}
         writing={staged.saving}
         description={`${pluralize(staged.pendingCount, 'change')} to ${envSlug} ${
           staged.pendingCount === 1 ? 'has' : 'have'
@@ -1446,21 +958,12 @@ export function SecretTable({
         <VersionHistoryDialog
           orgId={orgId}
           projectId={projectId}
-          envSlug={history.envSlug}
-          isProduction={environmentIsProduction(history.envSlug)}
-          secret={history.secret}
-          io={history.io}
+          envSlug={envSlug}
+          isProduction={isProduction}
+          secret={history}
+          io={io}
           onOpenChange={(next) => (next ? undefined : setHistory(null))}
-          // A restore in a compared environment changes that environment's
-          // listing, not this one's.
           onRestored={() => {
-            if (history.envSlug !== envSlug) {
-              // A restore replaces that environment's current value, so its
-              // snapshot describes a version that is no longer current — the
-              // same reason a compared save uses this rather than `reload`.
-              compared.reloadFresh();
-              return;
-            }
             forgetDecrypted();
             onChanged();
           }}

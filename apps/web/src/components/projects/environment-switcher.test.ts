@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { Environment } from './types';
@@ -7,20 +8,24 @@ import type { Environment } from './types';
 /**
  * The environment switcher, rendered to static markup.
  *
- * What is pinned: which environment the page is about, which are compared
- * beside it and which are neither are three different looks, three different
- * icons and three different things a screen reader is told; the strip is only
- * as wide as its contents, with no line under the capsules until there is a
- * comparison to name; the Compare button and the legend name it in words, with
- * a way out of it; and a screen with nowhere to show a comparison draws
- * neither. The open menus render into a portal, which static markup never
- * draws, so what they list is left to the pure helpers below them.
+ * What is pinned: "All" comes first and links to every environment side by
+ * side; which environments are on screen is said by a fill, a tick and words a
+ * screen reader reads, in the single view and in a side-by-side one alike;
+ * every capsule is still a link to that environment on its own, so Ctrl+click,
+ * Cmd+click and a middle click stay the browser's; the keyboard's Shift+Enter
+ * is advertised; "New environment" sits beside the capsules, behind the plan's
+ * lock; and nothing called Compare is left. What the click handlers do with a
+ * Shift+click is the pure rule in `environment-view.ts`, tested there; the open
+ * menu renders into a portal, which static markup never draws.
  */
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }));
 
-const { capsuleState, comparedInOrder, EnvironmentSwitcher } =
-  await import('./environment-switcher');
+const { capsuleState, EnvironmentSwitcher } = await import('./environment-switcher');
+const { viewHref } = await import('./environment-view');
+const { Toaster, TooltipProvider } = await import('@/components/ui');
+const { entitlementsFor, planView, withPlan } = await import('@/components/plans/plan-test-view');
+const { usePlanLimit } = await import('@/components/plans/plan-entitlements');
 
 function environment(
   name: string,
@@ -44,233 +49,229 @@ const STAGING = environment('Staging', 'staging', 1);
 const PRODUCTION = environment('Production', 'production', 2, true);
 const DEFAULTS = [DEVELOPMENT, STAGING, PRODUCTION];
 
+const base = '/app/acme/api';
+const href = (slug: string) => `${base}/${slug}`;
+
 function render({
   currentSlug = 'development',
-  comparing = [] as string[],
-  compare = true,
+  shown = null as string[] | null,
+  sideBySide = true,
   environments = DEFAULTS as readonly Environment[],
+  onCreate = undefined as (() => void) | undefined,
 } = {}): string {
   return renderToStaticMarkup(
     createElement(EnvironmentSwitcher, {
       environments,
       currentSlug,
-      href: (slug: string) => `/app/acme/api/${slug}`,
-      ...(compare
+      shown: shown === null ? null : new Set(shown),
+      href,
+      ...(sideBySide
         ? {
-            onCompare: () => {},
-            comparing: new Set(comparing),
-            onStopComparing: () => {},
+            viewHref: (slugs: readonly string[]) =>
+              viewHref(href, environments, currentSlug, slugs),
+            onShow: () => {},
           }
         : {}),
+      ...(onCreate === undefined ? {} : { onCreate }),
     }),
   );
 }
 
-/** The opening tag of the capsule linking to `slug`. */
-function capsule(html: string, slug: string): string {
-  const match = new RegExp(`<a[^>]*href="/app/acme/api/${slug}"[^>]*>`).exec(html);
-  expect(match, `a capsule for ${slug}`).not.toBeNull();
+/** The opening tag of the capsule linking to exactly `path`. */
+function capsule(html: string, path: string): string {
+  const escaped = path.replace(/[?]/g, '\\?');
+  const match = new RegExp(`<a[^>]*href="${escaped}"[^>]*>`).exec(html);
+  expect(match, `a capsule for ${path}`).not.toBeNull();
   return match![0];
 }
 
-/** Everything inside the capsule linking to `slug`. */
-function capsuleBody(html: string, slug: string): string {
-  const match = new RegExp(`<a[^>]*href="/app/acme/api/${slug}"[^>]*>([\\s\\S]*?)</a>`).exec(html);
-  expect(match, `a capsule for ${slug}`).not.toBeNull();
+/** Everything inside the capsule linking to exactly `path`. */
+function capsuleBody(html: string, path: string): string {
+  const escaped = path.replace(/[?]/g, '\\?');
+  const match = new RegExp(`<a[^>]*href="${escaped}"[^>]*>([\\s\\S]*?)</a>`).exec(html);
+  expect(match, `a capsule for ${path}`).not.toBeNull();
   return match![1]!;
 }
 
-describe('which state a capsule is in', () => {
-  it('is current for the page’s own environment, even if a stale set names it', () => {
-    expect(capsuleState('development', 'development', new Set(['development']))).toBe('current');
-    expect(capsuleState('development', 'development', undefined)).toBe('current');
+describe('which capsules are on screen', () => {
+  it('is the address’s own environment in the single view', () => {
+    expect(capsuleState('development', 'development', null)).toBe('shown');
+    expect(capsuleState('staging', 'development', null)).toBe('plain');
   });
 
-  it('is compared only for an environment being shown beside it', () => {
-    expect(capsuleState('staging', 'development', new Set(['staging']))).toBe('compared');
-    expect(capsuleState('production', 'development', new Set(['staging']))).toBe('plain');
-    expect(capsuleState('staging', 'development', undefined)).toBe('plain');
+  it('is the side-by-side set otherwise, whatever the address names', () => {
+    const shown = new Set(['staging', 'production']);
+    expect(capsuleState('staging', 'development', shown)).toBe('shown');
+    expect(capsuleState('development', 'development', shown)).toBe('plain');
+  });
+});
+
+describe('"All"', () => {
+  it('comes first, and links to every environment side by side as a query', () => {
+    const html = render();
+    const all = capsule(html, `${base}/development?envs=all`);
+    expect(all).toContain('data-capsule="all"');
+    // Before any environment's capsule.
+    expect(html.indexOf('data-capsule="all"')).toBeLessThan(
+      html.indexOf(`href="${base}/development"`),
+    );
+    expect(capsuleBody(html, `${base}/development?envs=all`)).toContain('All');
   });
 
-  it('lists the compared ones in the project’s order, not the order they were added', () => {
-    expect(
-      comparedInOrder(DEFAULTS, 'development', new Set(['production', 'staging'])).map(
-        (entry) => entry.slug,
-      ),
-    ).toEqual(['staging', 'production']);
-    // The page's own environment is never one of them.
-    expect(
-      comparedInOrder(DEFAULTS, 'staging', new Set(['staging', 'production'])).map(
-        (entry) => entry.slug,
-      ),
-    ).toEqual(['production']);
+  it('is the page when every environment is on screen', () => {
+    const html = render({ shown: ['development', 'staging', 'production'] });
+    const all = capsule(html, `${base}/development?envs=all`);
+    expect(all).toContain('aria-current="page"');
+    expect(all).toContain('data-state="shown"');
+    // No single environment is "the page" in a side-by-side view.
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
+  it('is not drawn where there is nowhere to show several, or only one environment', () => {
+    expect(render({ sideBySide: false })).not.toContain('data-capsule="all"');
+    expect(render({ environments: [DEVELOPMENT] })).not.toContain('data-capsule="all"');
   });
 });
 
 describe('the capsules', () => {
-  it('mark the environment on screen as the page, filled and ticked', () => {
-    const html = render({ comparing: ['staging'] });
-    const current = capsule(html, 'development');
-
+  it('mark the single view’s environment as the page, filled and ticked', () => {
+    const html = render();
+    const current = capsule(html, `${base}/development`);
     expect(current).toContain('aria-current="page"');
-    expect(current).toContain('data-state="current"');
+    expect(current).toContain('data-state="shown"');
     expect(current).toContain('bg-accent');
-    expect(current).toContain('text-accent-fg');
-    expect(capsuleBody(html, 'development')).toContain('<svg');
-    // Only one capsule is the page.
-    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(capsuleBody(html, `${base}/development`)).toContain('<svg');
+    expect(capsule(html, `${base}/staging`)).toContain('data-state="plain"');
   });
 
-  it('fill production in production’s own colour when it is the page', () => {
+  it('fill production in production’s own colour when it is on screen', () => {
     const html = render({ currentSlug: 'production' });
-    const current = capsule(html, 'production');
-
-    expect(current).toContain('aria-current="page"');
+    const current = capsule(html, `${base}/production`);
     expect(current).toContain('bg-production');
-    expect(current).toContain('text-production-fg');
     expect(current).not.toContain('bg-accent');
   });
 
-  it('mark a compared environment differently, and say so to a screen reader', () => {
-    const html = render({ comparing: ['staging'] });
-    const compared = capsule(html, 'staging');
-
-    expect(compared).toContain('data-state="compared"');
-    expect(compared).not.toContain('aria-current');
-    expect(compared).toContain('border-dashed');
-    expect(compared).not.toContain('bg-accent');
-    expect(compared).toContain('aria-description="Its values are shown beside Development’s.');
-    expect(capsuleBody(html, 'staging')).toContain('<span class="sr-only"> (comparing)</span>');
-    // Still a link: a plain click opens it on its own.
-    expect(compared).toContain('href="/app/acme/api/staging"');
+  it('say which environments a side-by-side view shows, to the eye and to a screen reader', () => {
+    const html = render({ shown: ['development', 'staging'] });
+    for (const slug of ['development', 'staging']) {
+      expect(capsule(html, `${base}/${slug}`)).toContain('data-state="shown"');
+      expect(capsuleBody(html, `${base}/${slug}`)).toContain(
+        '<span class="sr-only"> (shown)</span>',
+      );
+    }
+    expect(capsule(html, `${base}/production`)).toContain('data-state="plain"');
+    expect(capsuleBody(html, `${base}/production`)).not.toContain('(shown)');
+    // "All" is not the page while only some are on screen.
+    expect(capsule(html, `${base}/development?envs=all`)).not.toContain('aria-current');
   });
 
-  it('leave everything else plain', () => {
-    const html = render({ comparing: ['staging'] });
-    const plain = capsule(html, 'production');
-
-    expect(plain).toContain('data-state="plain"');
-    expect(plain).not.toContain('aria-current');
-    expect(plain).not.toContain('aria-description');
-    expect(plain).not.toContain('border-dashed');
-    expect(capsuleBody(html, 'production')).not.toContain('(comparing)');
-  });
-
-  it('keep production’s mark when it is not the page', () => {
-    const body = capsuleBody(render(), 'production');
-    expect(body).toContain('bg-production');
-  });
-
-  it('advertise the navigation chord on the capsules you are not on', () => {
-    const html = render();
-    expect(capsule(html, 'staging')).toContain('aria-keyshortcuts="Shift+2"');
-    expect(capsule(html, 'development')).toContain('aria-keyshortcuts="Shift+1"');
-    expect(capsuleBody(html, 'development')).not.toContain('<kbd');
-    expect(capsuleBody(html, 'staging')).toContain('<kbd');
-  });
-
-  it('sit in a labelled group', () => {
-    expect(render()).toContain('role="group" aria-label="Environment"');
-  });
-});
-
-describe('the Compare button', () => {
-  it('names what it does before anything is compared', () => {
-    const html = render();
-    expect(html).toContain('aria-label="Compare Development with another environment"');
-    expect(html).toMatch(/aria-haspopup="menu"/);
-  });
-
-  it('counts what is compared, in its name as well as its badge', () => {
-    const html = render({ comparing: ['staging', 'production'] });
-    expect(html).toContain('aria-label="Compare: 2 shown beside Development"');
-    expect(html).toMatch(/<span aria-hidden="true" class="[^"]*bg-accent[^"]*">2<\/span>/);
-  });
-});
-
-describe('the strip', () => {
-  /** The classes of the switcher's outermost element. */
-  function outer(html: string): string[] {
-    return (/^<div class="([^"]*)"/.exec(html)?.[1] ?? '').split(' ');
-  }
-
-  it('is as wide as what is in it, never the whole page, and never wider than its column', () => {
-    for (const html of [render(), render({ comparing: ['staging'] })]) {
-      expect(outer(html)).toEqual(expect.arrayContaining(['w-fit', 'max-w-full']));
-      expect(outer(html)).not.toContain('w-full');
+  it('stay links to each environment on its own, so the browser keeps Ctrl, Cmd and middle click', () => {
+    const html = render({ shown: ['development', 'staging'] });
+    for (const environment of DEFAULTS) {
+      const tag = capsule(html, `${base}/${environment.slug}`);
+      expect(tag.startsWith('<a')).toBe(true);
+      // Nothing that would send a click somewhere the link does not say.
+      expect(tag).not.toContain('target=');
     }
   });
 
-  it('keeps the Compare button beside the capsules, not pushed to the far edge', () => {
-    expect(render()).not.toContain('flex-1');
-  });
-});
-
-describe('the legend', () => {
-  it('is not drawn while nothing is compared — the ticked capsule says where you are', () => {
+  it('advertise Shift+Enter, and say what it and Shift+click do', () => {
     const html = render();
-    expect(html).not.toContain('Viewing');
-    expect(html).not.toContain('Choose Compare');
-    expect(html).not.toContain('Comparing with');
-    expect(html).not.toContain('Stop comparing');
-    // Which environment is on screen is still marked, for sight and for a
-    // screen reader alike.
-    expect(capsule(html, 'development')).toContain('aria-current="page"');
-    expect(capsule(html, 'development')).toContain('title="You are viewing Development"');
+    const tag = capsule(html, `${base}/staging`);
+    expect(tag).toContain('aria-keyshortcuts="Shift+Enter"');
+    const described = /aria-describedby="([^"]+)"/.exec(tag);
+    expect(described).not.toBeNull();
+    expect(html).toContain(`id="${described![1]}"`);
+    expect(html).toContain('Shift+click or Shift+Enter shows it side by side');
+    expect(tag).toContain('title="Open Staging. Shift+click to show it side by side."');
   });
 
-  it('says which environment is on screen and which are beside it, once one is', () => {
-    const html = render({ comparing: ['staging'] });
-    expect(html).toMatch(/>Viewing<\/span>/);
-    // Ticked, as its capsule is.
-    expect(html).toMatch(/<\/svg>Development<\/span>/);
-    expect(html).toContain('Comparing with');
-    expect(html).not.toContain('Choose Compare');
+  it('keep the navigation chord where there is no side-by-side view', () => {
+    const html = render({ sideBySide: false });
+    expect(capsule(html, `${base}/staging`)).toContain('aria-keyshortcuts="Shift+2"');
+    expect(capsuleBody(html, `${base}/staging`)).toContain('<kbd');
+    expect(capsuleBody(html, `${base}/development`)).not.toContain('<kbd');
   });
 
-  it('names each compared environment, each with its own way out', () => {
-    const html = render({ comparing: ['production', 'staging'] });
-
-    expect(html).toContain('Comparing with');
-    // In the project's order.
-    expect(html.indexOf('aria-label="Stop comparing with Staging"')).toBeLessThan(
-      html.indexOf('aria-label="Stop comparing with Production"'),
-    );
-    expect(html).toMatch(/<button[^>]*><span[^>]*>Stop comparing<\/span><\/button>/);
-    expect(html).not.toContain('Choose Compare');
-  });
-
-  it('labels the compared list by its heading', () => {
-    const html = render({ comparing: ['staging'] });
-    const heading = /<span id="([^"]+)" class="text-fg-subtle">Comparing with<\/span>/.exec(html);
-    expect(heading).not.toBeNull();
-    expect(html).toContain(`<ul aria-labelledby="${heading![1]}"`);
+  it('sit in a labelled group', () => {
+    expect(render()).toContain('role="group" aria-label="Environments"');
   });
 });
 
-describe('a screen with nowhere to show a comparison', () => {
-  it('draws the capsules and neither the Compare button nor the legend', () => {
-    const html = render({ compare: false });
-    expect(capsule(html, 'development')).toContain('aria-current="page"');
-    expect(html).not.toContain('Compare');
-    expect(html).not.toContain('Viewing');
+describe('nothing called Compare is left', () => {
+  it('in the single view or a side-by-side one', () => {
+    for (const html of [render(), render({ shown: ['development', 'staging'] })]) {
+      expect(html).not.toMatch(/compar/i);
+      expect(html).not.toContain('Stop comparing');
+      expect(html).not.toContain('Viewing');
+    }
+  });
+});
+
+describe('New environment', () => {
+  it('sits beside the capsules when the viewer may create one', () => {
+    const html = render({ onCreate: () => {} });
+    expect(html).toMatch(/<button[^>]*>[\s\S]*?<span class="sr-only">New environment<\/span>/);
+    expect(render()).not.toContain('New environment');
+  });
+
+  /** Renders the switcher with the plan's lock, as the environment screen draws it. */
+  function WithLock({ count }: { count: number }): ReactElement {
+    const createLock = usePlanLimit('environmentsPerProject', count);
+    return createElement(EnvironmentSwitcher, {
+      environments: DEFAULTS,
+      currentSlug: 'development',
+      href,
+      onCreate: () => {},
+      createLock,
+    });
+  }
+
+  function locked(html: string): boolean {
+    return /<button[^>]*aria-disabled="true"[^>]*data-plan-locked=""[^>]*>(?:(?!<\/button>)[\s\S])*New environment/.test(
+      html,
+    );
+  }
+
+  function renderWithPlan(count: number): string {
+    return renderToStaticMarkup(
+      withPlan(
+        planView({ entitlements: entitlementsFor('free'), owner: true }),
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(Toaster, null, createElement(WithLock, { count })),
+        ),
+      ),
+    );
+  }
+
+  it('is locked once the project holds as many environments as the plan allows', () => {
+    const html = renderWithPlan(3);
+    expect(locked(html)).toBe(true);
+    expect(html).toContain('Your Free plan allows 3 environments per project.');
+  });
+
+  it('is a plain button below the ceiling', () => {
+    expect(locked(renderWithPlan(2))).toBe(false);
   });
 });
 
 describe('the overflow menu', () => {
-  it('is not drawn over three environments that all fit', () => {
-    expect(render()).not.toContain('more environments');
-    expect(render()).not.toContain('More environment options');
-  });
-
-  it('is drawn for the environments past the fourth', () => {
+  it('is drawn for the side-by-side checkboxes, and for environments past the fourth', () => {
+    expect(render()).toContain('aria-label="Pick environments to show side by side"');
     const many = [
       ...DEFAULTS,
       environment('QA', 'qa', 3),
       environment('Preview', 'preview', 4),
       environment('Sandbox', 'sandbox', 5),
     ];
-    const html = render({ environments: many });
-    expect(html).toContain('aria-label="2 more environments"');
+    expect(render({ environments: many })).toContain(
+      'aria-label="2 more environments, and side-by-side views"',
+    );
+  });
+
+  it('is not drawn over environments that all fit, with nothing else to offer', () => {
+    expect(render({ sideBySide: false })).not.toContain('aria-haspopup="menu"');
   });
 });

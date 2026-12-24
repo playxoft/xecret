@@ -53,8 +53,6 @@ function render(held: number, entitlements: OrgEntitlements): string {
             isProduction: false,
             io: null,
             environments: [],
-            comparedEnvironments: [],
-            onStopComparing: () => {},
             externalWrites: 0,
             secrets: Array.from({ length: held }, (_, index) => secret(index)),
             onLoadMore: null,

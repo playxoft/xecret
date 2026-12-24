@@ -22,8 +22,6 @@ import {
 } from '@/components/ui';
 import { nameWarning, policyProblem } from '@/components/policies/policy-checks';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
-import { ComparedValue } from './compared-value';
-import type { EnvironmentTarget } from './environment-target';
 import {
   NOTE_STATE_COPY,
   NOTE_STATE_LABEL,
@@ -37,7 +35,6 @@ import type { PendingEdit } from './staged-changes';
 import type { PlaintextCache } from './use-plaintext-cache';
 import type { SecretIo } from '@/components/envkeys';
 import type { NoteState, SecretSummary } from './types';
-import type { ComparedEnvironment } from './use-compared-secrets';
 import { ValueField } from './value-field';
 import { ValueTypeMenu } from './value-type-menu';
 
@@ -62,7 +59,6 @@ function holdsWork(storedName: string, edit: PendingEdit): boolean {
 }
 
 export interface SecretRowProps {
-  envSlug: string;
   /**
    * How this environment's values are read and written.
    *
@@ -71,12 +67,9 @@ export interface SecretRowProps {
    * and the reveal refuses, which is the truth rather than a spinner.
    */
   io: SecretIo | null;
-  /** This environment, for the chip a compared row puts beside its value. */
-  environment: EnvironmentTarget | undefined;
   /**
    * Whether this environment is production — for a secret policy scoped to
-   * production (P19 §8). From the page rather than from `environment`, which
-   * is undefined until the project listing lands.
+   * production (P19 §8).
    */
   isProduction: boolean;
   secret: SecretSummary;
@@ -96,17 +89,6 @@ export interface SecretRowProps {
    * audit record rather than three of each.
    */
   plaintexts: PlaintextCache;
-  /** The other environments on screen beside this one. Empty is the normal case. */
-  compare: readonly ComparedEnvironment[];
-  /**
-   * Plaintext already decrypted for another environment's cell in this row, if
-   * it is one the reveal window says may be on screen.
-   *
-   * The table owns the gate — one reveal window and one hover set for everything
-   * visible — so the row only forwards the answer. Without it a "Reveal all"
-   * un-masked this environment's column and left the others masked beside it.
-   */
-  comparedRevealed?: ((slug: string) => string | undefined) | undefined;
   /**
    * Reports the pointer entering and leaving this row, for "Reveal on hover".
    *
@@ -126,17 +108,13 @@ export interface SecretRowProps {
   /** Stages a rename or a note change; `null` un-stages the field. */
   onMetaChange: (patch: { name?: string | null; note?: string | null }) => void;
   onTypeChange: (type: SecretValueType) => void;
-  /** Opens the history drawer for one environment — this one, or a compared one. */
-  onHistory: (envSlug: string) => void;
-  /** Raised when a compared environment’s editor gains or loses unsaved work. */
-  onComparedDirtyChange?: ((slug: string, dirty: boolean) => void) | undefined;
+  /** Opens this secret’s version history. */
+  onHistory: () => void;
   /** Passed to `ValueField`; see the prop there. */
   forgetToken: number;
   onDelete: () => void;
   /** Ctrl/Cmd+Enter anywhere in the editor commits the whole batch. */
   onCommit: () => void;
-  /** A compared environment was written to, so its listing needs rereading. */
-  onComparedSaved: () => void;
 }
 
 /**
@@ -179,9 +157,7 @@ export interface SecretRowProps {
  * staged.
  */
 export function SecretRow({
-  envSlug,
   io,
-  environment,
   isProduction,
   secret,
   selected,
@@ -190,8 +166,6 @@ export function SecretRow({
   disabled,
   revealed,
   plaintexts,
-  compare,
-  comparedRevealed,
   onHoverChange,
   onSelectedChange,
   onEditOpen,
@@ -201,11 +175,9 @@ export function SecretRow({
   onMetaChange,
   onTypeChange,
   onHistory,
-  onComparedDirtyChange,
   forgetToken,
   onDelete,
   onCommit,
-  onComparedSaved,
 }: SecretRowProps) {
   const [editingValue, setEditingValue] = useState(false);
   const [prefilling, setPrefilling] = useState(false);
@@ -331,8 +303,7 @@ export function SecretRow({
    * Opening it *is* how focus gets there: the editor takes focus on mount, and
    * the only other thing to aim at would be the masked box, which would need a
    * second Enter to do the same thing. Where the editor is already open the box
-   * is found by the attribute it carries — `querySelector` returns the first
-   * match, and this row's own field is rendered before any compared one.
+   * is found by the attribute it carries.
    */
   function goToValue() {
     if (!editorOpen) {
@@ -354,7 +325,6 @@ export function SecretRow({
 
   const staged = edit !== undefined && holdsWork(secret.name, edit);
   const valueType = toSecretValueType(edit?.valueType ?? secret.valueType);
-  const comparing = compare.length > 0;
   /** The staged note where there is one, the stored note otherwise. */
   const note = edit?.note ?? secret.note;
   /**
@@ -457,16 +427,6 @@ export function SecretRow({
             secretName={secret.name}
             valueType={valueType}
             isProduction={isProduction}
-            // The chip only earns its place once there is more than one value in
-            // the cell; on its own it would repeat the page heading.
-            {...(comparing && environment !== undefined
-              ? {
-                  environment: {
-                    name: environment.name,
-                    isProduction: environment.isProduction,
-                  },
-                }
-              : {})}
             disabled={disabled}
             // Handed the plaintext a "Reveal all" already fetched and audited.
             // Without this the field would either re-fetch every row — sixty
@@ -490,29 +450,9 @@ export function SecretRow({
             noteState={noteState}
             noteFromRetiredKey={noteFromRetiredKey}
             onNoteChange={changeNote}
-            onHistory={() => onHistory(envSlug)}
+            onHistory={onHistory}
             onDelete={onDelete}
           />
-
-          {compare.map((compared) => (
-            <ComparedValue
-              key={compared.slug}
-              environment={compared}
-              secretName={secret.name}
-              secret={compared.byName.get(secret.name) ?? null}
-              {...(() => {
-                const shown = comparedRevealed?.(compared.slug);
-                return shown === undefined ? {} : { revealed: shown };
-              })()}
-              onDirtyChange={(dirty) => onComparedDirtyChange?.(compared.slug, dirty)}
-              // Not `disabled` — that is this environment's save in flight, and
-              // it has nothing to do with a field that writes to another one.
-              // Several compared values can be open and saved at once.
-              disabled={compared.loading}
-              onHistory={() => onHistory(compared.slug)}
-              onSaved={onComparedSaved}
-            />
-          ))}
         </div>
       </TableCell>
     </TableRow>
