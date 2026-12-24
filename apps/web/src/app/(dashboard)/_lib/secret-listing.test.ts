@@ -72,4 +72,27 @@ describe('listingAfterFailure', () => {
     expect(next.items).toBeNull();
     expect(next.error).toBe(cause);
   });
+
+  it('keeps the rows for any failure of a background re-read, which nobody here asked for', () => {
+    // The re-read the environment's settings ask for after changing its key.
+    // A table holding staged work must not go with it, whatever the cause.
+    for (const cause of [refusal('forbidden'), refusal('internal_error', 500), new Error('x')]) {
+      expect(listingAfterFailure(ON_SCREEN, PATH, cause, { background: true })).toBe(ON_SCREEN);
+    }
+  });
+
+  it('still reports a background failure where there are no rows, or not this environment’s', () => {
+    const cause = refusal('internal_error', 500);
+    const empty: SecretListState = {
+      path: null,
+      items: null,
+      cursor: null,
+      error: null,
+      loadMoreError: null,
+    };
+    expect(listingAfterFailure(empty, PATH, cause, { background: true }).error).toBe(cause);
+    expect(
+      listingAfterFailure(ON_SCREEN, `${PATH}-elsewhere`, cause, { background: true }).items,
+    ).toBeNull();
+  });
 });

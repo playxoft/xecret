@@ -92,17 +92,71 @@ describe('the environment’s settings open over its page', () => {
     expect(screen).not.toContain('appPath.environmentSettings(');
   });
 
-  it('and the page reads again what a change in them changes on it', () => {
+  it('handing it the page’s own reader of the key, so the two never disagree', () => {
     const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
-    const onChanged = attribute(dialog, 'onChanged') ?? '';
-    // The heading, the production mark the table confirms by, the parent
-    // badge and the export policy all come from the project.
-    expect(onChanged).toContain('project.reload()');
-    // A new key retires every value the table holds open, as the page's own
-    // rotation does.
-    expect(onChanged).toMatch(
-      /if \(change === 'key'\) \{[\s\S]*keys\.reload\(\);[\s\S]*secrets\.reload\(\);[\s\S]*setExternalWrites\(/,
+    expect(attribute(dialog, 'keys')).toBe('keys');
+    expect(screen).toMatch(/const keys = useEnvironmentKeys\(/);
+  });
+
+  it('and the page reads again, in the background, what a change in them changes on it', () => {
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'onChanged')).toBe('settingsChanged');
+
+    // Stable, so the open dialog is not handed a new handler on every render
+    // of the page, which re-renders for reasons of its own.
+    const handler = screen.slice(screen.indexOf('const settingsChanged = useCallback('));
+    const body = handler.slice(
+      0,
+      handler.indexOf('[refreshProject, refreshSecrets, setExternalWrites]'),
     );
+    expect(body.length).toBeGreaterThan(0);
+    // The heading, the production mark the table confirms by, the parent badge
+    // and the export policy all come from the project: re-read in the
+    // background, whose failure keeps the table and its staged edits.
+    expect(screen).toMatch(/const \{ refresh: refreshProject \} = project;/);
+    expect(body).toContain('void refreshProject();');
+    // A new key retires every value the table holds open, as the page's own
+    // rotation does; the key itself is re-read by the dialog, through `keys`.
+    expect(body).toMatch(
+      /if \(change === 'key'\) \{\s*refreshSecrets\(\);\s*setExternalWrites\(\(current\) => current \+ 1\);/,
+    );
+    expect(body).not.toMatch(/\.reload\(\)/);
+  });
+});
+
+describe('an open rotation is not restarted by the page behind it re-rendering', () => {
+  // Every caller hands the dialog `target={{ orgId, projectId, envSlug }}`
+  // inline, a new object on every render of the page behind it. Keyed on that
+  // object, the recipients were re-read mid-rotation and the dialog put back to
+  // "ready", offering a second rotation over the first.
+  it('keys the recipients read on what the target names, not on the object', () => {
+    const dialog = source('../../../components/envkeys/rotation-dialog.tsx');
+    expect(dialog).toMatch(/const \{ orgId, projectId, envSlug \} = target;/);
+    expect(dialog).toContain('}, [orgId, projectId, envSlug, material.edkVersion]);');
+    expect(dialog).not.toMatch(/\}, \[target[,\]]/);
+  });
+});
+
+describe('the leave guard answers history by its tested rules', () => {
+  // `environment-settings-history.test.ts` drives these rules against a
+  // history that behaves like a browser's; this pins that the guard is the
+  // one running them.
+  const guard = source('../../../components/ui/unsaved-changes-guard.tsx');
+
+  it('arms its decoy only with an entry behind the page, counted as the browser counts it', () => {
+    expect(guard).toContain('if (entriesBehind(window) < 1) return;');
+    expect(guard).not.toContain('window.history.length');
+  });
+
+  it('says when it stands on its decoy, and answers each pop by decoyPop', () => {
+    expect(guard).toContain('standOnDecoy(decoy, true);');
+    expect(guard).toContain('markLeaveGuardDecoy(decoy, standing);');
+    expect(guard).toMatch(/switch \(\s*decoyPop\(/);
+  });
+
+  it('never goes back further than there is, and never waits for ever', () => {
+    expect(guard).toContain('unwind(unwinding, Math.min(2, entriesBehind(window)));');
+    expect(guard).toMatch(/window\.setTimeout\(\(\) => \{\s*unwinding\.current = false;/);
   });
 });
 
@@ -312,7 +366,15 @@ describe('staged work survives a lock it cannot be saved through', () => {
     const screen = source('./environment-screen.tsx');
     const hook = screen.slice(screen.indexOf('function useSecretList'));
     expect(hook).toMatch(
-      /\.catch\(\(cause: unknown\) => \{\s*if \(controller\.signal\.aborted\) return;[\s\S]*?setState\(\(current\) => listingAfterFailure\(current, path, cause\)\);/,
+      /\.catch\(\(cause: unknown\) => \{\s*if \(controller\.signal\.aborted\) return;[\s\S]*?setState\(\(current\) =>\s*listingAfterFailure\(current, path, cause, \{ background: request\.background \}\),?\s*\);/,
+    );
+    // And a background re-read, the one a settings change asks for, is the
+    // only kind that says so.
+    expect(hook).toMatch(
+      /refresh: useCallback\(\s*\(\) => setRequest\(\(current\) => \(\{ attempt: current\.attempt \+ 1, background: true \}\)\)/,
+    );
+    expect(hook).toMatch(
+      /reload: useCallback\(\s*\(\) => setRequest\(\(current\) => \(\{ attempt: current\.attempt \+ 1, background: false \}\)\)/,
     );
   });
 

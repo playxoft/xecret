@@ -29,16 +29,27 @@ import type { EnvironmentSettingsSection } from './paths';
  * closed by replacing the address with the page's own: there is nothing behind
  * it that belongs to the dialog.
  *
- * ── Except while unsaved work is on the page ──
- * The secret table's `UnsavedChangesGuard` stands on a duplicate history entry
- * of its own while it holds staged edits, and reads a pop onto it as somebody
- * pressing Back to leave the page. A dialog that pushed its entry over the
- * guard's and then closed with `back()` would land on that entry and be asked
- * "leave and lose them?" for closing a dialog. So while the guard is armed the
- * dialog takes the current entry instead of adding one, and closes by
- * replacing it back: the guard's entry is exactly where the guard left it, and
- * Back is the guard's question, as it should be, because Back then does leave
- * the page.
+ * ── Except while the leave guard stands on its decoy ──
+ * The secret table's `UnsavedChangesGuard` pushes a duplicate history entry of
+ * its own, its decoy, the first time there is staged work to lose, and stands
+ * on it from then on, after the work is saved too. While it does, it reads a
+ * pop that lands below the decoy as Back pressed to leave the page. A dialog
+ * that pushed its entry over the decoy and closed with `back()` would land on
+ * the decoy, and the guard would take that for the decoy spent: with work at
+ * stake it asks "leave and lose them?" for closing a dialog; without, it goes
+ * back once more off the page, and never pushes a decoy again, so the next
+ * edit's Back leaves with no question at all. So while the guard stands on its
+ * decoy (`isStandingOnLeaveGuardDecoy`) the dialog takes the current entry
+ * instead of adding one, and closes by replacing it back. The decoy is then
+ * exactly where the guard left it, and Back from the open dialog is the
+ * guard's to answer, which it should be, because Back from there leaves the
+ * page.
+ *
+ * ── Whose history state ──
+ * The dialog writes one key of its own. A replace keeps every other key the
+ * entry holds, except Next's, which Next copies into the entry itself and which
+ * would tell it the call was its own if they were passed back. A push starts a
+ * new entry, which inherits nobody's.
  *
  * Plain functions over the parts of `window` they use, so the history they
  * leave behind can be tested without a browser.
@@ -59,12 +70,24 @@ export interface AddressBar {
 export const OPENED_BY_ENVIRONMENT_SETTINGS = 'xecretEnvironmentSettings';
 
 /**
- * The state the dialog writes with an entry. A fresh object each time: Next
- * copies its own router state into whatever it is handed, and an object
- * shared between entries would carry one entry's copy into the next.
+ * The state the dialog writes with an entry: `kept`'s keys, Next's left out,
+ * and its own marker when it added the entry. A fresh object each time: Next
+ * copies its own router state into whatever it is handed, and an object shared
+ * between entries would carry one entry's copy into the next.
+ *
+ * Next names its keys with a leading underscore (`__NA`, `_N`,
+ * `__PRIVATE_NEXTJS_INTERNALS_TREE`) and skips its router update for a call
+ * that carries one, taking it for its own; so none is passed back.
  */
-function stateFor(openedHere: boolean): Record<string, true> | null {
-  return openedHere ? { [OPENED_BY_ENVIRONMENT_SETTINGS]: true } : null;
+function stateFor(kept: unknown, openedHere: boolean): Record<string, unknown> {
+  const state: Record<string, unknown> = {};
+  if (typeof kept === 'object' && kept !== null) {
+    for (const [key, value] of Object.entries(kept)) {
+      if (!key.startsWith('_') && key !== OPENED_BY_ENVIRONMENT_SETTINGS) state[key] = value;
+    }
+  }
+  if (openedHere) state[OPENED_BY_ENVIRONMENT_SETTINGS] = true;
+  return state;
 }
 
 /** Whether the entry the browser is on is one the dialog added when it opened. */
@@ -79,20 +102,20 @@ export function openedByEnvironmentSettings(state: unknown): boolean {
 /**
  * Opens the settings on `section`, General unless another is named.
  *
- * `guardArmed` is whether unsaved work is being guarded on the page, read at
- * the moment of the click (`isLeaveGuardArmed`); see the header for why it
- * changes how the dialog opens.
+ * `guardOnDecoy` is whether the leave guard stands on its decoy, read at the
+ * moment of the click (`isStandingOnLeaveGuardDecoy`); see the header for why
+ * it changes how the dialog opens.
  */
 export function openEnvironmentSettings(
   bar: AddressBar,
   {
     section = 'general',
-    guardArmed,
-  }: { section?: EnvironmentSettingsSection; guardArmed: boolean },
+    guardOnDecoy,
+  }: { section?: EnvironmentSettingsSection; guardOnDecoy: boolean },
 ): void {
   const url = withEnvironmentSettings(bar.location, section);
-  if (guardArmed) bar.history.replaceState(stateFor(false), '', url);
-  else bar.history.pushState(stateFor(true), '', url);
+  if (guardOnDecoy) bar.history.replaceState(stateFor(bar.history.state, false), '', url);
+  else bar.history.pushState(stateFor(null, true), '', url);
 }
 
 /** Moves the open dialog to another section, in the same history entry. */
@@ -100,8 +123,9 @@ export function showEnvironmentSettingsSection(
   bar: AddressBar,
   section: EnvironmentSettingsSection,
 ): void {
+  const state = bar.history.state;
   bar.history.replaceState(
-    stateFor(openedByEnvironmentSettings(bar.history.state)),
+    stateFor(state, openedByEnvironmentSettings(state)),
     '',
     withEnvironmentSettings(bar.location, section),
   );
@@ -109,9 +133,10 @@ export function showEnvironmentSettingsSection(
 
 /** Closes the settings, back to the environment page as it was before they opened. */
 export function closeEnvironmentSettings(bar: AddressBar): void {
-  if (openedByEnvironmentSettings(bar.history.state)) {
+  const state = bar.history.state;
+  if (openedByEnvironmentSettings(state)) {
     bar.history.back();
     return;
   }
-  bar.history.replaceState(stateFor(false), '', withEnvironmentSettings(bar.location, null));
+  bar.history.replaceState(stateFor(state, false), '', withEnvironmentSettings(bar.location, null));
 }

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { authoritySummary } from '@xecret/core/authz';
 import type { OrgRole } from '@xecret/core/authz';
 
+import type { EnvironmentKeyHandle } from '@/components/envkeys';
 import type { EnvironmentDetail } from '@/components/projects/types';
 import type { SessionOrganization } from './session';
 
@@ -171,7 +172,7 @@ vi.mock('@/components/projects/environment-settings-form', async (importOriginal
 });
 
 const { Toaster } = await import('@/components/ui');
-const { armLeaveGuard } = await import('@/components/ui/leave-guard');
+const { markLeaveGuardDecoy } = await import('@/components/ui/leave-guard');
 const { EnvironmentSettingsDialog } = await import('./environment-settings-screen');
 const settingsPage =
   await import('../app/[orgId]/[projectId]/[envSlug]/settings/[[...section]]/page');
@@ -207,6 +208,9 @@ function member(role: OrgRole): SessionOrganization {
 
 const changes: string[] = [];
 
+/** The environment page's reader of the key, handed to the dialog. */
+const PAGE_KEYS: EnvironmentKeyHandle = { state: { status: 'loading' }, reload: () => {} };
+
 beforeEach(() => {
   route.search = '';
   navigation.pushed = [];
@@ -238,6 +242,7 @@ function render(search: string): string {
     projectId: PROJECT_ID,
     envSlug: 'production',
     environmentName: 'Production',
+    keys: PAGE_KEYS,
     onChanged: (change) => void changes.push(change),
   };
   const button = createElement(
@@ -336,17 +341,20 @@ describe('the Settings button', () => {
     ]);
   });
 
-  it('opens it in the current entry while the table holds unsaved work', () => {
+  it('opens it in the current entry while the leave guard stands on its decoy, saved work or not', () => {
+    // Nothing armed: the work was saved, and the decoy stayed. What the
+    // history test shows this protects is in `environment-settings-history.test.ts`.
     render('');
-    const disarm = armLeaveGuard(() => {});
+    const guard = {};
+    markLeaveGuardDecoy(guard, true);
     try {
       const calls = addressBar(ENVIRONMENT);
       (drawn.root?.onOpenChange as (open: boolean) => void)(true);
       expect(calls).toEqual([
-        { kind: 'replace', url: `${ENVIRONMENT}?settings=general`, state: null },
+        { kind: 'replace', url: `${ENVIRONMENT}?settings=general`, state: {} },
       ]);
     } finally {
-      disarm();
+      markLeaveGuardDecoy(guard, false);
     }
   });
 });
@@ -539,6 +547,13 @@ describe('saving in a section', () => {
     (drawn.cards.get('encryption')?.onKeyChanged as () => void)();
     expect(changes).toEqual(['key']);
   });
+
+  it('shows the key through the page’s own reader, so the two never disagree', () => {
+    // A share made in the dialog is what the page's pending-shares banner
+    // counts, and an upgrade the page made is what the card shows: one reader.
+    render('?settings=encryption');
+    expect(drawn.cards.get('encryption')?.keys).toBe(PAGE_KEYS);
+  });
 });
 
 describe('deleting the environment', () => {
@@ -599,7 +614,7 @@ describe('closing the dialog', () => {
     render('?settings=policy');
     const calls = addressBar(`${ENVIRONMENT}?settings=policy`);
     (drawn.root?.onOpenChange as (open: boolean) => void)(false);
-    expect(calls).toEqual([{ kind: 'replace', url: ENVIRONMENT, state: null }]);
+    expect(calls).toEqual([{ kind: 'replace', url: ENVIRONMENT, state: {} }]);
   });
 
   it('is closed whenever the address has no section, Back included', () => {

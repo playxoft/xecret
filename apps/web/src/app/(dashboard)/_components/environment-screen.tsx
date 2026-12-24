@@ -49,6 +49,7 @@ import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
 import { EnvironmentSettingsDialog } from './environment-settings-screen';
+import type { EnvironmentSettingsChange } from './environment-settings-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization } from './session';
 
@@ -282,6 +283,31 @@ export function EnvironmentScreen({
     secrets.reload();
   }
 
+  /**
+   * A change made in the settings, which open over this page: what it changes
+   * here is read again. The project carries the heading, the production mark
+   * the table confirms by, the parent badge and the export policy. A new key
+   * (rotated, or the environment upgraded to one) is read again by the dialog
+   * through `keys`, which is this page's own; what is left is the listing, and
+   * the values the table holds open under the key that was retired.
+   *
+   * In the background (`refresh`): a re-read nobody here asked for must not
+   * swap the table, and the edits staged in it, for a retry state when it
+   * fails. Stable, so the open dialog is not handed a new one on every render.
+   */
+  const { refresh: refreshProject } = project;
+  const { refresh: refreshSecrets } = secrets;
+  const settingsChanged = useCallback(
+    (change: EnvironmentSettingsChange) => {
+      void refreshProject();
+      if (change === 'key') {
+        refreshSecrets();
+        setExternalWrites((current) => current + 1);
+      }
+    },
+    [refreshProject, refreshSecrets, setExternalWrites],
+  );
+
   return (
     <SecretPolicyProvider policy={secretPolicy}>
       <div className="flex flex-col gap-6">
@@ -374,18 +400,8 @@ export function EnvironmentScreen({
                 projectId={projectId}
                 envSlug={envSlug}
                 environmentName={environment?.name ?? envSlug}
-                // The settings open over this page, so what they change is
-                // read again here: the heading, the production mark the table
-                // confirms by, the parent badge, the export policy, and the
-                // key, whose rotation retires every value the table holds open.
-                onChanged={(change) => {
-                  void project.reload();
-                  if (change === 'key') {
-                    keys.reload();
-                    secrets.reload();
-                    setExternalWrites((current) => current + 1);
-                  }
-                }}
+                keys={keys}
+                onChanged={settingsChanged}
               >
                 <Button
                   variant="ghost"
@@ -634,6 +650,8 @@ interface SecretList {
   /** `null` once every page has been read. */
   loadMore: (() => void) | null;
   reload: () => void;
+  /** Re-reads in the background: a failure keeps the rows (`listingAfterFailure`). */
+  refresh: () => void;
 }
 
 /**
@@ -660,7 +678,8 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
     loadMoreError: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  // Each re-read, and whether it is one nobody on the page asked for.
+  const [request, setRequest] = useState({ attempt: 0, background: false });
 
   const path = apiPath.secrets(orgId, projectId, envSlug);
 
@@ -688,12 +707,15 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         // Not a plain replace: a re-read refused because the session locked
-        // keeps the rows on screen, and the staged edits in the table with them.
-        setState((current) => listingAfterFailure(current, path, cause));
+        // keeps the rows on screen, and the staged edits in the table with them,
+        // and so does any background one.
+        setState((current) =>
+          listingAfterFailure(current, path, cause, { background: request.background }),
+        );
       });
 
     return () => controller.abort();
-  }, [path, attempt]);
+  }, [path, request]);
 
   const describesCurrentEnvironment = state.path === path;
   const cursor = describesCurrentEnvironment ? state.cursor : null;
@@ -740,6 +762,13 @@ function useSecretList(orgId: string, projectId: string, envSlug: string): Secre
     loadMoreError: describesCurrentEnvironment ? state.loadMoreError : null,
     loadingMore,
     loadMore: cursor === null ? null : loadMore,
-    reload: useCallback(() => setAttempt((current) => current + 1), []),
+    reload: useCallback(
+      () => setRequest((current) => ({ attempt: current.attempt + 1, background: false })),
+      [],
+    ),
+    refresh: useCallback(
+      () => setRequest((current) => ({ attempt: current.attempt + 1, background: true })),
+      [],
+    ),
   };
 }

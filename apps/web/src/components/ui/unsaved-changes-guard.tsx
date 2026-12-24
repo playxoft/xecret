@@ -1,11 +1,47 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { useRouter } from 'next/navigation';
 
-import { armLeaveGuard, asksBeforeUnload, interceptedHref, isPlainLeftClick } from './leave-guard';
+import {
+  armLeaveGuard,
+  asksBeforeUnload,
+  decoyPop,
+  entriesBehind,
+  interceptedHref,
+  isPlainLeftClick,
+  markLeaveGuardDecoy,
+} from './leave-guard';
 
 import { ConfirmDialog } from './confirm-dialog';
+
+/**
+ * How long a pop the guard asked for is waited for. A traversal within the
+ * page's own history lands in a frame or two; one that never lands asked for
+ * more entries than there were, and the browser says nothing about that.
+ */
+const UNWIND_GIVES_UP_MS = 1000;
+
+/** Steps onto or off the decoy, and says so to anything that needs to know. */
+function standOnDecoy(decoy: RefObject<boolean>, standing: boolean): void {
+  decoy.current = standing;
+  markLeaveGuardDecoy(decoy, standing);
+}
+
+/**
+ * Goes back `steps` entries as the guard's own act, so the pop that follows is
+ * not read as the user's. Stops waiting for it if it never comes. Nothing at
+ * all for no steps: `history.go(0)` is a reload.
+ */
+function unwind(unwinding: RefObject<boolean>, steps: number): void {
+  if (steps < 1) return;
+  unwinding.current = true;
+  window.history.go(-steps);
+  window.setTimeout(() => {
+    unwinding.current = false;
+  }, UNWIND_GIVES_UP_MS);
+}
 
 /**
  * Stands between unsaved work and every way of walking away from it.
@@ -65,6 +101,17 @@ import { ConfirmDialog } from './confirm-dialog';
  * already a no-op there, or a departure from the site that `beforeunload`
  * catches, and a decoy would turn a dead button into a live one that asks a
  * question and then goes nowhere.
+ *
+ * "Nothing behind" is counted with the Navigation API where the browser has it
+ * (`entriesBehind`), because `history.length` also counts the entries forward
+ * of this one: a dialog opened and closed with Back leaves one, and a decoy
+ * armed on the strength of it had nowhere for "leave" to go. Where the count is
+ * only a guess, a pop the guard asked for that never arrives stops being waited
+ * for (`UNWIND_GIVES_UP_MS`), so it cannot swallow the next real Back press.
+ *
+ * While it stands on its decoy, the guard says so (`markLeaveGuardDecoy`), so
+ * nothing else adds an entry over the decoy and then pops back onto it, which
+ * would read here as Back pressed to leave and spend the decoy for good.
  */
 export interface UnsavedChangesGuardProps {
   /** Whether there is anything to lose. Everything here is inert when false. */
@@ -148,45 +195,48 @@ export function UnsavedChangesGuard({
     // remove the entry, so pushing a decoy and then retracting it left a
     // duplicate-URL entry sitting forward of the user with the Forward button
     // newly lit — pressing it landed on the decoy and appeared to do nothing.
-    // `length` counts the current entry, so nothing behind means exactly one.
-    if (window.history.length < 2) return;
+    // Counted behind this entry, not in all of history: see the header.
+    if (entriesBehind(window) < 1) return;
 
     window.history.pushState(window.history.state, '', window.location.href);
 
-    decoy.current = true;
+    standOnDecoy(decoy, true);
   }, [when]);
+
+  // A guard that goes away is standing on nothing.
+  useEffect(() => () => markLeaveGuardDecoy(decoy, false), []);
 
   useEffect(() => {
     const onPopState = () => {
-      // A pop this component asked for. It has already decided what it means.
-      // Checked first, before the decoy: the follow-through below clears the
-      // decoy *and then* pops, so a flag read after that guard would never be
-      // cleared and would swallow the user's next Back press.
-      if (unwinding.current) {
-        unwinding.current = false;
-        decoy.current = false;
-        return;
+      // The rule is `decoyPop`'s. A pop this component asked for comes first,
+      // before the decoy: the follow-through below clears the decoy *and then*
+      // pops, so a flag read after that check would never be cleared and would
+      // swallow the user's next Back press.
+      switch (
+        decoyPop({ unwinding: unwinding.current, decoy: decoy.current, armed: armed.current })
+      ) {
+        case 'ours':
+          unwinding.current = false;
+          standOnDecoy(decoy, false);
+          return;
+        case 'not-ours':
+          return;
+        case 'follow-through':
+          // The decoy has just been consumed by a Back press, with nothing left
+          // to protect: the work was saved or discarded. The press was meant
+          // for the entry *behind* the decoy, so finish the job rather than
+          // leaving the user on a page that did not appear to move.
+          standOnDecoy(decoy, false);
+          unwind(unwinding, 1);
+          return;
+        case 'ask':
+          // Consumed with work at stake. Put it back, so this press can be
+          // undone and the next one is caught too, and ask the question.
+          window.history.pushState(window.history.state, '', window.location.href);
+          standOnDecoy(decoy, true);
+          setPending({ kind: 'back' });
+          return;
       }
-
-      if (!decoy.current) return;
-
-      // The decoy has just been consumed by a Back press.
-      decoy.current = false;
-
-      if (!armed.current) {
-        // Nothing left to protect — the work was saved or discarded. The press
-        // was meant for the entry *behind* the decoy, so finish the job rather
-        // than leaving the user on a page that did not appear to move.
-        unwinding.current = true;
-        window.history.back();
-        return;
-      }
-
-      // Put it back, so this press can be undone and the next one is caught
-      // too, and ask the question.
-      decoy.current = true;
-      window.history.pushState(window.history.state, '', window.location.href);
-      setPending({ kind: 'back' });
     };
 
     window.addEventListener('popstate', onPopState);
@@ -234,7 +284,7 @@ export function UnsavedChangesGuard({
       // duplicate of the entry beneath it. Replacing it rather than pushing on
       // top of it is what leaves the stack looking as though the decoy had never
       // been there; pushing would cost the user a Back press that goes nowhere.
-      decoy.current = false;
+      standOnDecoy(decoy, false);
       router.replace(href);
     };
 
@@ -274,16 +324,18 @@ export function UnsavedChangesGuard({
 
     if (destination.kind === 'back') {
       // Two, not one: the decoy was pushed back on when the press was caught, so
-      // the entry the user was reaching for is behind both of them.
-      unwinding.current = true;
-      window.history.go(-2);
+      // the entry the user was reaching for is behind both of them. Never more
+      // than there are: a decoy is armed only with an entry behind the page,
+      // but where that was counted by `history.length` the count can be high,
+      // and a `go` past the start of history does nothing at all.
+      unwind(unwinding, Math.min(2, entriesBehind(window)));
       return;
     }
 
     // `replace`, for the same reason as in the click handler: this page is
     // standing on the decoy, and the new page belongs where the decoy is.
     if (decoy.current) {
-      decoy.current = false;
+      standOnDecoy(decoy, false);
       router.replace(destination.href);
       return;
     }

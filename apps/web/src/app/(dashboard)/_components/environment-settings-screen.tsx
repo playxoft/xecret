@@ -10,6 +10,7 @@ import {
   EnvironmentSettingsForm,
 } from '@/components/projects/environment-settings-form';
 import { EnvironmentKeyCard } from '@/components/envkeys';
+import type { EnvironmentKeyHandle } from '@/components/envkeys';
 import { EnvironmentPolicyCard } from '@/components/environments/environment-policy-card';
 import { InheritanceCard } from '@/components/environments/inheritance-card';
 import type { EnvironmentDetail, EnvironmentResponse } from '@/components/projects/types';
@@ -26,7 +27,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui';
-import { isLeaveGuardArmed } from '@/components/ui/leave-guard';
+import { isStandingOnLeaveGuardDecoy } from '@/components/ui/leave-guard';
 import { cn } from '@/lib/cn';
 import {
   closeEnvironmentSettings,
@@ -85,6 +86,12 @@ interface EnvironmentSettingsValue {
   canManage: boolean;
   /** Re-reads the environment, for a section that changed it. */
   reload: () => void;
+  /**
+   * The environment's key, as the page under the dialog holds it open: one
+   * reader for both, so a share, a rotation or an upgrade made in either is
+   * what the other shows.
+   */
+  keys: EnvironmentKeyHandle;
   /** For the encryption section, once the key has changed under the page. */
   keyChanged: () => void;
 }
@@ -129,6 +136,7 @@ export function EnvironmentSettingsDialog({
   projectId,
   envSlug,
   environmentName,
+  keys,
   onChanged,
   children,
 }: {
@@ -137,6 +145,11 @@ export function EnvironmentSettingsDialog({
   envSlug: string;
   /** What the page under the dialog calls the environment, for the title until it loads. */
   environmentName: string;
+  /**
+   * The page's own reader of the environment's key, which the encryption
+   * section uses rather than opening a second one that could disagree with it.
+   */
+  keys: EnvironmentKeyHandle;
   /** Called after each change a section makes, for the page to read what it shows again. */
   onChanged: (change: EnvironmentSettingsChange) => void;
   /** The Settings button. */
@@ -164,7 +177,7 @@ export function EnvironmentSettingsDialog({
     // it now would have that render put the old state back.
     if (open) {
       setSection('general');
-      openEnvironmentSettings(window, { guardArmed: isLeaveGuardArmed() });
+      openEnvironmentSettings(window, { guardOnDecoy: isStandingOnLeaveGuardDecoy() });
       return;
     }
     setSection(null);
@@ -197,6 +210,7 @@ export function EnvironmentSettingsDialog({
           projectId={projectId}
           envSlug={envSlug}
           environmentName={environmentName}
+          keys={keys}
           section={section ?? shown}
           onSectionChange={show}
           onChanged={onChanged}
@@ -241,6 +255,7 @@ function EnvironmentSettingsBody({
   projectId,
   envSlug,
   environmentName,
+  keys,
   section,
   onSectionChange,
   onChanged,
@@ -249,6 +264,7 @@ function EnvironmentSettingsBody({
   projectId: string;
   envSlug: string;
   environmentName: string;
+  keys: EnvironmentKeyHandle;
   section: EnvironmentSettingsSection;
   onSectionChange: (section: string) => void;
   onChanged: (change: EnvironmentSettingsChange) => void;
@@ -284,9 +300,10 @@ function EnvironmentSettingsBody({
               void reload();
               onChanged('environment');
             },
+            keys,
             keyChanged: () => onChanged('key'),
           },
-    [orgId, projectId, envSlug, loaded, canManage, reload, onChanged],
+    [orgId, projectId, envSlug, loaded, canManage, reload, keys, onChanged],
   );
 
   // A panel for every tab the viewer is shown, and for the open section when
@@ -399,13 +416,14 @@ export function EnvironmentGeneralSettings() {
 }
 
 /**
- * Encryption key: rotating it is a rarer and heavier act than renaming, and
- * the card reads the key state itself, a second request the other sections
- * should not wait on. A rotation or an upgrade here is reported to the page
- * under the dialog, which holds the same key open for its table.
+ * Encryption key: rotating it is a rarer and heavier act than renaming. The
+ * card shows the key as the page under the dialog holds it open, through the
+ * page's own reader, so a share, a rotation or an upgrade made here is what
+ * the page shows too; a rotation or an upgrade is also reported, for the page
+ * to drop the values its table holds open under the old key.
  */
 export function EnvironmentEncryptionSettings() {
-  const { orgId, projectId, envSlug, environment, canManage, keyChanged } =
+  const { orgId, projectId, envSlug, environment, canManage, keys, keyChanged } =
     useEnvironmentSettings();
 
   return (
@@ -416,6 +434,7 @@ export function EnvironmentEncryptionSettings() {
       environmentName={environment.name}
       isProduction={environment.isProduction}
       canManage={canManage}
+      keys={keys}
       onKeyChanged={keyChanged}
     />
   );

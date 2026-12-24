@@ -5,9 +5,13 @@ import {
   armLeaveGuard,
   askBeforeLeaving,
   asksBeforeUnload,
+  decoyPop,
+  entriesBehind,
   interceptedHref,
   isLeaveGuardArmed,
   isPlainLeftClick,
+  isStandingOnLeaveGuardDecoy,
+  markLeaveGuardDecoy,
   subscribeLeaveGuard,
 } from './leave-guard';
 import type { AnchorFacts, ClickFlags } from './leave-guard';
@@ -203,5 +207,79 @@ describe('the armed slot', () => {
     armLeaveGuard(() => {})();
 
     expect(heard).toEqual([true, true, false]);
+  });
+});
+
+/**
+ * Whether the guard stands on its decoy, published because it outlives the
+ * armed slot: the decoy stays after the work is saved, and anything that adds
+ * an entry over it has to know.
+ */
+describe('the decoy slot', () => {
+  it('says whether a guard stands on its decoy, saved work or not', () => {
+    const owner = {};
+    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+
+    markLeaveGuardDecoy(owner, true);
+    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+    // Disarming is the armed slot's business; the decoy is still there.
+    armLeaveGuard(() => {})();
+    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+
+    markLeaveGuardDecoy(owner, false);
+    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+  });
+
+  it('is not cleared by a guard that no longer holds it', () => {
+    const outgoing = {};
+    const incoming = {};
+    markLeaveGuardDecoy(outgoing, true);
+    markLeaveGuardDecoy(incoming, true);
+
+    markLeaveGuardDecoy(outgoing, false);
+    expect(isStandingOnLeaveGuardDecoy()).toBe(true);
+
+    markLeaveGuardDecoy(incoming, false);
+    expect(isStandingOnLeaveGuardDecoy()).toBe(false);
+  });
+});
+
+describe('entriesBehind', () => {
+  it('takes the Navigation API’s index, which counts only what is behind', () => {
+    // Opened on the page, a dialog opened and closed with Back: two entries,
+    // and the second one forward of where the tab is.
+    expect(
+      entriesBehind({ navigation: { currentEntry: { index: 0 } }, history: { length: 2 } }),
+    ).toBe(0);
+    expect(
+      entriesBehind({ navigation: { currentEntry: { index: 3 } }, history: { length: 5 } }),
+    ).toBe(3);
+  });
+
+  it('falls back to everything but the current entry without it, the most there can be', () => {
+    expect(entriesBehind({ history: { length: 1 } })).toBe(0);
+    expect(entriesBehind({ history: { length: 4 } })).toBe(3);
+    expect(entriesBehind({ navigation: undefined, history: { length: 2 } })).toBe(1);
+    // An entry the API cannot place (index -1) is no answer either.
+    expect(
+      entriesBehind({ navigation: { currentEntry: { index: -1 } }, history: { length: 2 } }),
+    ).toBe(1);
+    expect(entriesBehind({ navigation: { currentEntry: null }, history: { length: 2 } })).toBe(1);
+  });
+});
+
+describe('decoyPop', () => {
+  it('ignores a pop the guard asked for itself, before anything else', () => {
+    expect(decoyPop({ unwinding: true, decoy: true, armed: true })).toBe('ours');
+    expect(decoyPop({ unwinding: true, decoy: false, armed: false })).toBe('ours');
+  });
+
+  it('leaves a pop alone when there is no decoy to spend', () => {
+    expect(decoyPop({ unwinding: false, decoy: false, armed: true })).toBe('not-ours');
+  });
+
+  it('asks when the decoy is spent with work at stake, and follows through when not', () => {
+    expect(decoyPop({ unwinding: false, decoy: true, armed: true })).toBe('ask');
+    expect(decoyPop({ unwinding: false, decoy: true, armed: false })).toBe('follow-through');
   });
 });

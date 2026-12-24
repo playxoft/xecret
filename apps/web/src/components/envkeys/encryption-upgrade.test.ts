@@ -25,7 +25,9 @@ import {
   buildUpgradeBody,
   nothingChanged,
   notNormalisedSecrets,
+  previewAfterRead,
   runEncryptionUpgrade,
+  upgradesAutomatically,
   UpgradeRefusedError,
   verifyUpgradeBody,
 } from './encryption-upgrade';
@@ -431,6 +433,59 @@ describe('autoUpgradeEligible', () => {
       false,
     );
     expect(autoUpgradeEligible(with_({ versionCount: 1 }), true)).toBe(false);
+  });
+});
+
+describe('upgradesAutomatically', () => {
+  const empty = preview({
+    liveSecretCount: 0,
+    versionCount: 0,
+    noteCount: 0,
+    deletedSecrets: [],
+    keylessTokens: [],
+    otherEntitledCount: 0,
+  });
+  const banner = {
+    placement: 'banner' as const,
+    preview: empty,
+    vaultUnlocked: true,
+    triedBefore: false,
+    settingsOpen: false,
+  };
+
+  it('upgrades an eligible environment from the banner above the values', () => {
+    expect(upgradesAutomatically(banner)).toBe(true);
+  });
+
+  it('waits while the environment’s settings are open over the page, and goes once they close', () => {
+    // A link straight to `?settings=encryption` on an empty server-mode
+    // environment: the banner under the dialog upgraded it unseen while the
+    // card in the dialog still offered the upgrade.
+    expect(upgradesAutomatically({ ...banner, settingsOpen: true })).toBe(false);
+    expect(upgradesAutomatically({ ...banner, settingsOpen: false })).toBe(true);
+  });
+
+  it('never from the settings card, nor twice, nor without an eligible preview', () => {
+    expect(upgradesAutomatically({ ...banner, placement: 'card' })).toBe(false);
+    expect(upgradesAutomatically({ ...banner, triedBefore: true })).toBe(false);
+    expect(upgradesAutomatically({ ...banner, preview: null })).toBe(false);
+    expect(upgradesAutomatically({ ...banner, vaultUnlocked: false })).toBe(false);
+  });
+});
+
+describe('previewAfterRead', () => {
+  it('holds the answer when the preview was read', () => {
+    const answer = preview({ liveSecretCount: 0 });
+    expect(previewAfterRead({ ok: true, preview: answer })).toEqual({
+      preview: answer,
+      failed: false,
+    });
+  });
+
+  it('drops the previous preview when a later read fails, so no stale Upgrade is offered', () => {
+    // Upgraded meanwhile (in another tab, or by the banner): the re-read is
+    // refused, and the button and its dialog must not outlive the answer.
+    expect(previewAfterRead({ ok: false })).toEqual({ preview: null, failed: true });
   });
 });
 

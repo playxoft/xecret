@@ -121,10 +121,19 @@ function RotationFlow({
   const vault = useVaultKeys();
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
 
+  // Keyed on what the target says, never on the object that says it. Every
+  // caller writes `target={{ orgId, projectId, envSlug }}` inline, so the object
+  // is new on every render of the page behind the dialog, and the page renders
+  // for reasons of its own (a plan re-read on window focus, a settings change
+  // reported to it). Keyed on the object, each of those re-read the recipients
+  // mid-rotation and put the dialog back to "ready": a second rotation offered
+  // over the first, and an outcome reported against the wrong one.
+  const { orgId, projectId, envSlug } = target;
+
   useEffect(() => {
     const controller = new AbortController();
 
-    fetchRecipients(target, { signal: controller.signal })
+    fetchRecipients({ orgId, projectId, envSlug }, { signal: controller.signal })
       .then((response) => {
         if (controller.signal.aborted) return;
         setPhase({
@@ -142,7 +151,7 @@ function RotationFlow({
       });
 
     return () => controller.abort();
-  }, [target, material.edkVersion]);
+  }, [orgId, projectId, envSlug, material.edkVersion]);
 
   const plan = phase.kind === 'loading' ? null : (phase.plan ?? null);
 
