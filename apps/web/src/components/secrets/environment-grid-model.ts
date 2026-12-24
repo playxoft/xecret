@@ -190,14 +190,23 @@ export function serverModeReason(environmentName: string): string {
   return `${environmentName} uses server-side encryption. It was created before end-to-end encryption, so its values are encrypted under a key xecret's servers can unwrap: we could read them.`;
 }
 
-/** What a write into server-encrypted environments says before it is sent. */
-export function serverReadableNotice(names: readonly string[]): string {
+/** What a disclosure is about: a secret's value, or the note beside it. */
+export type WriteSubject = 'value' | 'note';
+
+/**
+ * What a write into server-encrypted environments says before it is sent. A
+ * note is sent in clear there just as a value is, and is said as plainly.
+ */
+export function serverReadableNotice(
+  names: readonly string[],
+  subject: WriteSubject = 'value',
+): string {
   const list =
     names.length <= 1
       ? (names[0] ?? '')
       : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   const uses = names.length === 1 ? 'uses' : 'use';
-  return `${list} ${uses} server-side encryption, so the value is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.`;
+  return `${list} ${uses} server-side encryption, so the ${subject} is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.`;
 }
 
 /**

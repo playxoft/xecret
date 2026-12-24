@@ -426,6 +426,12 @@ describe('a server-encrypted column', () => {
     expect(serverReadableNotice(['Legacy', 'Older'])).toMatch(/^Legacy and Older use server-side/);
   });
 
+  it('says the same of a note, which such an environment receives in clear too', () => {
+    expect(serverReadableNotice(['Legacy'], 'note')).toBe(
+      "Legacy uses server-side encryption, so the note is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.",
+    );
+  });
+
   it('asks once per environment per page, and only for a server-encrypted one', () => {
     forgetServerWriteAcknowledgements();
     expect(needsServerDisclosure(false, 'acme/api/development')).toBe(false);

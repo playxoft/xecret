@@ -19,6 +19,7 @@ import {
   Label,
 } from '@/components/ui';
 import { serverReadableNotice } from './environment-grid-model';
+import type { WriteSubject } from './environment-grid-model';
 
 /**
  * The beat before a write from the side-by-side editor that lands somewhere it
@@ -44,6 +45,7 @@ export function WriteConfirmDialog({
   serverReadable,
   confirmLabel,
   onConfirm,
+  subject = 'value',
   children,
 }: {
   open: boolean;
@@ -56,6 +58,8 @@ export function WriteConfirmDialog({
   serverReadable: readonly string[];
   confirmLabel: string;
   onConfirm: () => Promise<void> | void;
+  /** What is being written, for the disclosure's wording: a value, or a note. */
+  subject?: WriteSubject;
   children?: ReactNode;
 }) {
   const checkboxId = useId();
@@ -115,7 +119,7 @@ export function WriteConfirmDialog({
             {children}
             {needsUnderstanding ? (
               <Alert tone="warning" title="The server can read what is written here">
-                <p>{serverReadableNotice(serverReadable)}</p>
+                <p>{serverReadableNotice(serverReadable, subject)}</p>
                 <div className="mt-3 flex items-start gap-2">
                   <Checkbox
                     id={checkboxId}
@@ -124,8 +128,8 @@ export function WriteConfirmDialog({
                     disabled={submitting}
                   />
                   <Label htmlFor={checkboxId} className="text-sm leading-5 font-normal">
-                    I understand that xecret&apos;s servers will be able to read the value written
-                    there.
+                    I understand that xecret&apos;s servers will be able to read the {subject}{' '}
+                    written there.
                   </Label>
                 </div>
               </Alert>

@@ -516,13 +516,34 @@ describe('the side-by-side editor, where a static render cannot see', () => {
   });
 
   it('holds a note in production for the confirmation, and counts a note being typed', () => {
-    expect(cell).toMatch(/if \(!column\.isProduction\) return writeNote\(next\);/);
+    expect(cell).toMatch(
+      /if \(!column\.isProduction && !needsServerDisclosure\(serverMode, disclosureKey\)\) \{\s*return writeNote\(next\);\s*\}/,
+    );
     expect(cell).toMatch(/title=\{`Save the note on \$\{secretName\} in \$\{column\.name\}\?`\}/);
     expect(cell).toMatch(/const dirty = \(editing && draft !== baseline\) \|\| noteDirty;/);
     expect(cell).toMatch(/onNoteDirtyChange=\{setNoteDirty\}/);
     expect(field).toMatch(
       /const noteDirty = editingNote && draft\.trim\(\) !== \(note \?\? ''\)\.trim\(\);/,
     );
+  });
+
+  // A server-encrypted environment's IO sends a note in clear, as it sends a
+  // value: the first note of the page there waits for the same disclosure and
+  // checkbox, worded for the note, and counts as the column's acknowledgement
+  // only once it has landed.
+  it('holds a note in a server-encrypted environment for the disclosure', () => {
+    const dialog = cell.slice(cell.indexOf('{pendingNote !== null ? ('));
+    const note = dialog.slice(0, dialog.indexOf(') : null}'));
+    expect(note).toContain('<WriteConfirmDialog');
+    expect(note).toContain('production={column.isProduction}');
+    expect(note).toContain('serverReadable={serverMode ? [column.name] : []}');
+    expect(note).toContain('subject="note"');
+    expect(note).toMatch(
+      /await writeNote\(pendingNote\.note\);[\s\S]*?if \(serverMode\) acknowledgeServerWrite\(disclosureKey\);\s*pendingNote\.settle\(true\);/,
+    );
+    const dialogSource = source('../../../components/secrets/write-confirm-dialog.tsx');
+    expect(dialogSource).toContain('serverReadableNotice(serverReadable, subject)');
+    expect(dialogSource).toMatch(/will be able to read the \{subject\}(?:\{' '\})?\s+written/);
   });
 
   it('confirms a cell write into production or a server-encrypted environment first', () => {

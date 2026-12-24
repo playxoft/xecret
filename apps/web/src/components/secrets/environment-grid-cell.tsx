@@ -10,7 +10,6 @@ import {
   ArrowRightIcon,
   Badge,
   Button,
-  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -45,8 +44,8 @@ import { WriteConfirmDialog } from './write-confirm-dialog';
  * restores the beat a save bar would have given, names the environment, and
  * says whether the write creates the key or appends a version; a note written
  * here waits for the same beat. In an environment on server-side encryption
- * the first save of the page says the server will be able to read the value,
- * and waits for a checkbox saying so (`server-write-disclosure.ts`).
+ * the first save of the page, a value or a note, says the server will be able
+ * to read it, and waits for a checkbox saying so (`server-write-disclosure.ts`).
  * Elsewhere the write goes straight through, as it does everywhere else.
  *
  * ── A link to production is confirmed the way the table confirms it ──
@@ -289,12 +288,17 @@ export function EnvironmentGridCell({
 
   /**
    * The note on this environment's secret. A note appends no version, so
-   * outside production it is written at once. In production it waits for the
-   * confirmation the table's production save bar gives a staged note, and the
-   * panel keeps the typed note open until it has landed or been cancelled.
+   * elsewhere it is written at once. In production it waits for the
+   * confirmation the table's production save bar gives a staged note. In an
+   * environment on server-side encryption the note is sent in clear, so the
+   * first one of the page waits for the same disclosure and checkbox a value
+   * does. Either way the panel keeps the typed note open until it has landed
+   * or been cancelled.
    */
   function saveNote(next: string | null): Promise<void> {
-    if (!column.isProduction) return writeNote(next);
+    if (!column.isProduction && !needsServerDisclosure(serverMode, disclosureKey)) {
+      return writeNote(next);
+    }
     return new Promise<void>((resolve, reject) => {
       setPendingNote({
         note: next,
@@ -451,7 +455,7 @@ export function EnvironmentGridCell({
       />
 
       {pendingNote !== null ? (
-        <ConfirmDialog
+        <WriteConfirmDialog
           open
           onOpenChange={(open) => {
             if (open) return;
@@ -460,8 +464,10 @@ export function EnvironmentGridCell({
           }}
           title={`Save the note on ${secretName} in ${column.name}?`}
           description="The note is written immediately, and everybody who can read this environment sees it. It appends no version."
+          production={column.isProduction}
+          serverReadable={serverMode ? [column.name] : []}
+          subject="note"
           confirmLabel={`Save to ${column.name}`}
-          confirmVariant="primary"
           onConfirm={async () => {
             try {
               await writeNote(pendingNote.note);
@@ -472,12 +478,12 @@ export function EnvironmentGridCell({
               setPendingNote(null);
               return;
             }
+            // Only once it has landed, as for a value.
+            if (serverMode) acknowledgeServerWrite(disclosureKey);
             pendingNote.settle(true);
             setPendingNote(null);
           }}
-        >
-          <Badge tone="production">Production</Badge>
-        </ConfirmDialog>
+        />
       ) : null}
     </div>
   );
