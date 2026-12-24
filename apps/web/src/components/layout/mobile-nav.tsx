@@ -10,6 +10,7 @@ import { REPO_URL, SITE_NAV } from '@/lib/site';
 import type { NavKey } from '@/lib/site';
 import { accountAction, useSessionHint } from './account-link';
 import { Wordmark } from './logo';
+import { ThemeToggle } from './theme-toggle';
 
 /**
  * The buttons at the foot of the sheet: "Start free" and "Sign in" for a
@@ -25,6 +26,25 @@ export function drawerActions(
     { label: 'Start free', href: '/sign-up', primary: true },
     { ...accountAction(false), primary: false },
   ];
+}
+
+/**
+ * The theme toggle, in the sheet, on screens narrower than 360px: there the
+ * header's own toggle makes way for the account button, which is always as
+ * wide as "Dashboard" (see the arithmetic beside the toggle in `SiteHeader`).
+ * Hidden from 360px up, where the header has its toggle, so exactly one is on
+ * screen at any width. The two breakpoints are written out in both places,
+ * because Tailwind only finds class names it can read in the source.
+ */
+export function MenuThemeToggle() {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-1 min-[360px]:hidden">
+      <span className="text-fg-muted text-[0.9375rem] font-medium" aria-hidden="true">
+        Theme
+      </span>
+      <ThemeToggle />
+    </div>
+  );
 }
 
 /**
@@ -92,7 +112,7 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
         onClick={() => setOpen(true)}
         aria-expanded={open}
         aria-label="Open menu"
-        className="text-fg-muted hover:bg-surface-hover hover:text-fg grid size-9 shrink-0 place-items-center rounded-full transition-colors lg:hidden"
+        className="text-fg-muted hover:bg-surface-hover hover:text-fg grid size-9 place-items-center rounded-full transition-colors lg:hidden"
       >
         <MenuIcon className="size-[1.15rem]" />
       </button>
@@ -160,6 +180,7 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
                       <GitHubIcon className="size-4" />
                       GitHub
                     </a>
+                    <MenuThemeToggle />
                   </div>
                 </nav>
 

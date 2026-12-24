@@ -78,20 +78,11 @@ type AccountLinkProps = Omit<ComponentPropsWithoutRef<typeof Link>, 'href' | 'ch
  * sent on to the dashboard.
  *
  * ── On the narrowest screens ──
- * Reserving the wider label costs width the bar does not have at 320px. There
- * the pill's content box is 262px (320, less the header's 16px gutters, the
- * pill's 1px border and its 12px padding on each side), and the wordmark (about
- * 93px), the theme toggle and the menu button (36px each), and the gaps and
- * margins between them (20px) leave about 77px for this button: 51px of label
- * once its 12px padding and border are taken off. "Sign in" (about 47px at
- * 14px) fits; "Dashboard" (about 69px) does not, so the bar overflowed. So the
- * label may shrink: the button can (`min-w-0 shrink`, from `SiteHeader`, which
- * also lets its row shrink and keeps the round buttons from it), the grid cell
- * can (`min-w-0`), and each label truncates, stretched across the cell and
- * centred in it rather than sized to its text, which could not truncate. At
- * 320px a signed-in visitor sees "Dashbo…"; from about 340px up, and at every
- * width for "Sign in", the whole label; and the width still never changes
- * when the answer arrives, at any size.
+ * The button is always as wide as "Dashboard", and on a 320px phone the bar
+ * once had no room for that: the theme toggle makes way for it there, moving
+ * into the menu (`SiteHeader`, `MobileNav`). The label is never cut short, and
+ * the width never changes when the answer arrives, at any size. The arithmetic
+ * is beside the toggle in `SiteHeader`.
  *
  * It also keeps the button and the landing page's `S` agreeing: both lead to
  * the dashboard for a visitor with a session (`signInDestination`).
@@ -113,10 +104,10 @@ export function AccountLinkView({
   const hidden = accountAction(!signedIn);
 
   return (
-    <Link href={shown.href} title={shown.label} {...rest}>
-      <span className="grid min-w-0">
-        <span className="col-start-1 row-start-1 truncate text-center">{shown.label}</span>
-        <span aria-hidden="true" className="invisible col-start-1 row-start-1 truncate text-center">
+    <Link href={shown.href} {...rest}>
+      <span className="grid justify-items-center">
+        <span className="col-start-1 row-start-1">{shown.label}</span>
+        <span aria-hidden="true" className="invisible col-start-1 row-start-1">
           {hidden.label}
         </span>
       </span>

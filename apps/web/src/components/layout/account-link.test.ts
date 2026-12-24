@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import { CSRF_COOKIE_NAME, hasSessionHint } from '@/lib/session-hint';
 import { accountAction, AccountLink, AccountLinkView } from './account-link';
-import { drawerActions } from './mobile-nav';
+import { drawerActions, MenuThemeToggle } from './mobile-nav';
 import { SiteHeader } from './site-header';
 
 /**
@@ -52,9 +52,9 @@ describe('a visitor who is not signed in', () => {
     // from assistive technology, so its width is the wider label's in both
     // states and the swap after hydration moves nothing.
     expect(button).toContain(
-      '<span aria-hidden="true" class="invisible col-start-1 row-start-1 truncate text-center">Dashboard</span>',
+      '<span aria-hidden="true" class="invisible col-start-1 row-start-1">Dashboard</span>',
     );
-    expect(button).toContain('class="grid min-w-0"');
+    expect(button).toContain('class="grid justify-items-center"');
   });
 
   it('is offered Sign in in the first paint even when the browser holds a session hint', () => {
@@ -82,9 +82,9 @@ describe('a visitor who looks signed in', () => {
     expect(button).toContain('href="/app"');
     expect(visibleText(button)).toBe('Dashboard');
     expect(button).toContain(
-      '<span aria-hidden="true" class="invisible col-start-1 row-start-1 truncate text-center">Sign in</span>',
+      '<span aria-hidden="true" class="invisible col-start-1 row-start-1">Sign in</span>',
     );
-    expect(button).toContain('class="grid min-w-0"');
+    expect(button).toContain('class="grid justify-items-center"');
   });
 
   it('is told apart in the browser by the session hint cookie', () => {
@@ -101,55 +101,61 @@ describe('a visitor who looks signed in', () => {
 
 /**
  * At 320px the bar's content box is 262px (320 less the 16px gutters, the
- * pill's 1px border and 12px padding each side). The wordmark (about 93px),
- * the theme toggle and menu button (36px each) and the gaps between them
- * (20px) leave about 77px for the account button, 51px of label inside its
- * padding: "Sign in" (about 47px) fits, "Dashboard" (about 69px) does not. A
- * server render has no layout to measure, so what is pinned is the chain that
- * lets the label give way instead of the bar overflowing: every box from the
- * row down to the label may shrink below its content, the label truncates, and
- * the round buttons beside it keep their size.
+ * pill's 1px border and 12px padding each side). The wordmark (about 93px) and
+ * the gap after it (8px), the menu button (36px), its gap and the button's
+ * margin (8px), and the account button, which is always as wide as
+ * "Dashboard" (about 70px of label, 24px of padding, 2px of border: about
+ * 96px), come to about 241px: room to spare. The theme toggle (36px) and its
+ * gap (4px) would make it 281px, more than the bar holds until the screen is
+ * about 340px wide. So below 360px the toggle is in the menu instead, and
+ * both labels are always whole. A server render has no layout to measure, so
+ * what is pinned is that arrangement, and that nothing truncates or shrinks.
  */
 describe('on a 320px screen', () => {
-  /** The opening tag of the first element whose class list contains every one of `classes`. */
-  function tagWith(html: string, ...classes: string[]): string {
-    for (const match of html.matchAll(/<[a-z]+ [^>]*class="([^"]*)"[^>]*>/g)) {
-      const list = match[1]!.split(' ');
-      if (classes.every((name) => list.includes(name))) return match[0];
-    }
-    throw new Error(`no element with ${classes.join(' ')}`);
+  /** The opening tag of every `a` or `button` whose class list holds every one of `classes`. */
+  function tagsWith(html: string, ...classes: string[]): string[] {
+    return [...html.matchAll(/<(?:a|button) [^>]*class="([^"]*)"[^>]*>/g)]
+      .filter((match) => classes.every((name) => match[1]!.split(' ').includes(name)))
+      .map((match) => match[0]);
   }
 
-  const classesOf = (tag: string) => /class="([^"]*)"/.exec(tag)![1]!.split(' ');
-
-  it('lets the account button, not the bar, give way', () => {
+  it('moves the theme toggle out of the bar, below 360px, and keeps it from there up', () => {
     const html = renderToStaticMarkup(createElement(SiteHeader));
-
-    // The row the button sits in may shrink below its content.
-    expect(classesOf(tagWith(html, 'ml-auto', 'items-center'))).toContain('min-w-0');
-
-    // The button may shrink, and overrides the base button's `shrink-0`.
-    const anchor = classesOf(accountButton(html).slice(0, accountButton(html).indexOf('>') + 1));
-    expect(anchor).toContain('min-w-0');
-    expect(anchor).toContain('shrink');
-    expect(anchor).not.toContain('shrink-0');
-
-    // The cell may shrink, and both labels truncate rather than overflow.
-    const button = accountButton(html);
-    expect(button).toContain('class="grid min-w-0"');
-    expect(button.match(/class="[^"]*\btruncate\b[^"]*"/g)).toHaveLength(2);
-    // Cut short, the whole label is still offered.
-    expect(button).toMatch(/title="Sign in"/);
+    // The toggle is the round button holding the theme's two faces.
+    const toggle = html.match(/<button [^>]*class="([^"]*)"[^>]*><span class="x-theme-when-dark">/);
+    expect(toggle).not.toBeNull();
+    const classes = toggle![1]!.split(' ');
+    expect(classes).toContain('hidden');
+    expect(classes).toContain('min-[360px]:grid');
+    expect(classes).not.toContain('grid');
   });
 
-  it('keeps the round buttons beside it round', () => {
+  it('offers the theme toggle in the menu exactly where the bar does not', () => {
+    const html = renderToStaticMarkup(createElement(MenuThemeToggle));
+    expect(html).toMatch(/^<div class="[^"]*\bmin-\[360px\]:hidden\b[^"]*">/);
+    expect(html).toContain('<span class="x-theme-when-dark">');
+    expect(html).toContain('Switch to the light theme');
+  });
+
+  it('shows both labels whole, at the one width they share', () => {
+    for (const signedIn of [false, true]) {
+      const button = accountButton(
+        renderToStaticMarkup(createElement(AccountLinkView, { signedIn })),
+      );
+      expect(button).not.toMatch(/\btruncate\b|\bmin-w-0\b|text-ellipsis/);
+      expect(button).toContain('class="grid justify-items-center"');
+    }
+    const header = accountButton(renderToStaticMarkup(createElement(SiteHeader)));
+    // The base button's `shrink-0` stands: the bar never squeezes it.
+    expect(header).toMatch(/class="[^"]*\bshrink-0\b[^"]*"/);
+    expect(header).not.toMatch(/class="[^"]*\bshrink\b(?!-)[^"]*"/);
+  });
+
+  it('keeps everything else in the row as it was', () => {
     const html = renderToStaticMarkup(createElement(SiteHeader));
-    // The theme toggle, the GitHub link and the menu button.
-    const round = [...html.matchAll(/<(?:a|button) [^>]*class="([^"]*)"[^>]*>/g)]
-      .map((match) => match[1]!.split(' '))
-      .filter((list) => list.includes('size-9'));
-    expect(round).toHaveLength(3);
-    for (const list of round) expect(list).toContain('shrink-0');
+    // The GitHub link is already gone below `sm`, and the menu button stays.
+    expect(tagsWith(html, 'size-9', 'hidden', 'sm:grid')).toHaveLength(1);
+    expect(tagsWith(html, 'size-9', 'lg:hidden')).toHaveLength(1);
   });
 });
 

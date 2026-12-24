@@ -109,15 +109,30 @@ export function SiteHeader({
           ))}
         </nav>
 
-        <div className="ml-auto flex min-w-0 items-center gap-1 lg:ml-0">
-          <ThemeToggle />
+        <div className="ml-auto flex items-center gap-1 lg:ml-0">
+          {/* Below 360px the toggle makes way for the account button, and the
+              menu offers it instead (`MenuThemeToggle`, hidden from 360px up,
+              so exactly one is on screen at any width). The account button is
+              always as wide as "Dashboard", and at 320px the bar has no room
+              for both. The pill's content box there is 262px: 320, less the
+              header's 16px gutters, the pill's 1px border and its 12px
+              padding on each side. The wordmark takes about 93px and the gap
+              after it 8px. The menu button takes 36px, and the 4px gap and the
+              button's 4px margin another 8px. The button itself, "Dashboard"
+              (about 70px in 14px Geist) plus 24px of padding and its 2px
+              border, takes about 96px. That is 241px, which fits with about
+              21px to spare. With the toggle (36px) and its gap (4px) it is
+              281px, which overflows at 320px and fits only from a screen of
+              about 340px; the toggle comes back at 360px, which leaves the same
+              21px of margin for the font's real widths. */}
+          <ThemeToggle className="hidden min-[360px]:grid" />
 
           <a
             href={REPO_URL}
             target="_blank"
             rel="noreferrer noopener"
             aria-label="xecret on GitHub"
-            className="text-fg-muted hover:bg-surface-hover hover:text-fg hidden size-9 shrink-0 place-items-center rounded-full transition-colors sm:grid"
+            className="text-fg-muted hover:bg-surface-hover hover:text-fg hidden size-9 place-items-center rounded-full transition-colors sm:grid"
           >
             <GitHubIcon className="size-[1.05rem]" />
           </a>
@@ -128,17 +143,13 @@ export function SiteHeader({
               long version of that. The caps are hidden below `sm` — on a
               360px bar they crowd the one button that matters, and nobody
               holding a phone has an `S` key to press. */}
-          <Button asChild variant="primary" size="sm" className="ml-1 min-w-0 shrink rounded-full">
+          <Button asChild variant="primary" size="sm" className="ml-1 rounded-full">
             {/* "Sign in", or "Dashboard" for a visitor who looks signed in:
                 `AccountLink` reads the session hint in the browser, after
                 mount, so this page stays one prerendered document for every
                 visitor, and it holds the width of the wider label from the
                 first paint, so the swap moves nothing. Where the shortcut is
-                bound, the key leads where the button does. `min-w-0 shrink`
-                (and `min-w-0` on this row) let it give up width below about
-                340px, where the label truncates rather than push the bar past
-                the screen; the round buttons beside it are `shrink-0`. The
-                arithmetic is in `AccountLink`. */}
+                bound, the key leads where the button does. */}
             {signInShortcut ? (
               <AccountLink
                 aria-keyshortcuts={ariaKeyShortcuts(SIGN_IN_SHORTCUT_KEYS)}
