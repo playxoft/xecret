@@ -250,8 +250,8 @@ export function MemberAccessPanel({
           <p className="mt-2">
             An environment they can <em>no longer</em> read is one whose key they still have a copy
             of. Removing the grant stops them being handed it again; only rotating the key stops the
-            copy they have from opening what is written next. That environment&apos;s settings page
-            says so and offers the rotation.
+            copy they have from opening what is written next. The Encryption key section of that
+            environment&apos;s settings says so and offers the rotation.
           </p>
         </Alert>
       ) : null}

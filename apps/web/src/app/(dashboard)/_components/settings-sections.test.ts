@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { authoritySummary } from '@xecret/core/authz';
 import type { Action, CustomRole, OrgRole } from '@xecret/core/authz';
 
-import { appPath } from '../_lib/paths';
+import { appPath, ENVIRONMENT_SETTINGS_SECTIONS } from '../_lib/paths';
 import type { SessionOrganization } from './session';
 import {
   accountSettingsSections,
@@ -53,13 +53,13 @@ function narrowedAdmin(without: Action): SessionOrganization {
 }
 
 /** The labels a viewer is shown, in order. */
-function shown(groups: readonly SettingsSectionGroup[]): string[] {
+function shown<Section extends { label: string; hidden?: boolean }>(
+  groups: readonly SettingsSectionGroup<Section>[],
+): string[] {
   return visibleSettingsGroups(groups).flatMap((group) =>
     group.sections.map((section) => section.label),
   );
 }
-
-const ENV_SETTINGS = appPath.environmentSettings('acme', 'payments-api', 'production');
 
 describe('the account settings', () => {
   it('lists the account’s sections, and nothing of any organisation’s', () => {
@@ -155,20 +155,26 @@ describe('an organisation’s settings', () => {
 
 describe('an environment’s settings', () => {
   it('lists every section for somebody who can delete it', () => {
-    const groups = environmentSettingsSections(ENV_SETTINGS, member('admin'));
-    expect(shown(groups)).toEqual([
-      'General',
-      'Encryption key',
-      'Inheritance',
-      'Policy',
-      'Danger zone',
-    ]);
-    expect(groups.flatMap((group) => group.sections.map((section) => section.href))).toEqual([
-      '/app/acme/payments-api/production/settings',
-      '/app/acme/payments-api/production/settings/encryption',
-      '/app/acme/payments-api/production/settings/inheritance',
-      '/app/acme/payments-api/production/settings/policy',
-      '/app/acme/payments-api/production/settings/danger',
+    for (const role of ['owner', 'admin'] as const) {
+      const groups = environmentSettingsSections(member(role));
+      expect(shown(groups), role).toEqual([
+        'General',
+        'Encryption key',
+        'Inheritance',
+        'Policy',
+        'Danger zone',
+      ]);
+    }
+  });
+
+  it('names each tab by the section the address opens', () => {
+    const groups = environmentSettingsSections(member('admin'));
+    expect(groups.flatMap((group) => group.sections.map((tab) => tab.section))).toEqual([
+      'general',
+      'encryption',
+      'inheritance',
+      'policy',
+      'danger',
     ]);
   });
 
@@ -177,14 +183,23 @@ describe('an environment’s settings', () => {
       member('developer'),
       member('viewer'),
       narrowedAdmin('environment.delete'),
+      null,
     ]) {
-      expect(shown(environmentSettingsSections(ENV_SETTINGS, viewer))).toEqual([
+      expect(shown(environmentSettingsSections(viewer))).toEqual([
         'General',
         'Encryption key',
         'Inheritance',
         'Policy',
       ]);
     }
+  });
+
+  it('keeps Danger zone a group of its own, set apart from the sections above it', () => {
+    const groups = visibleSettingsGroups(environmentSettingsSections(member('owner')));
+    expect(groups.map((group) => group.sections.map((tab) => tab.label))).toEqual([
+      ['General', 'Encryption key', 'Inheritance', 'Policy'],
+      ['Danger zone'],
+    ]);
   });
 });
 
@@ -313,13 +328,37 @@ describe('every section is a page, and every page is a section', () => {
       sectionFolders(groups, appPath.orgSettings('acme')),
     );
   });
+});
 
-  it('in an environment’s settings', () => {
-    const groups = environmentSettingsSections(ENV_SETTINGS, member('owner'));
-    expect(existsSync(`${app}[orgId]/[projectId]/[envSlug]/settings/page.tsx`)).toBe(true);
-    expect(pageFolders('[orgId]/[projectId]/[envSlug]/settings')).toEqual(
-      sectionFolders(groups, ENV_SETTINGS),
-    );
+/**
+ * An environment's settings are tabs in a dialog, each opened by the address
+ * (`?settings=policy`), and their old pages are one route that redirects to
+ * it. The tabs and the addresses are two halves of one thing too: a section
+ * the address can name with no tab is a dialog that opens on nothing anybody
+ * can find again, and a tab no address can name cannot be linked to.
+ */
+describe('every environment section has an address, and every address a section', () => {
+  const app = fileURLToPath(new URL('../app/', import.meta.url));
+  const settings = `${app}[orgId]/[projectId]/[envSlug]/settings`;
+
+  it('lists the same sections as tabs as the address can open', () => {
+    const groups = environmentSettingsSections(member('owner'));
+    expect(groups.flatMap((group) => group.sections.map((tab) => tab.section))).toEqual([
+      ...ENVIRONMENT_SETTINGS_SECTIONS,
+    ]);
+  });
+
+  it('answers the old pages’ addresses from one route, and draws no page of its own there', () => {
+    expect(existsSync(`${settings}/layout.tsx`)).toBe(true);
+    expect(existsSync(`${settings}/[[...section]]/page.tsx`)).toBe(true);
+    // A page beside the catch-all would answer its address before the
+    // redirect could, with a settings page that no longer exists.
+    expect(existsSync(`${settings}/page.tsx`)).toBe(false);
+    expect(
+      readdirSync(settings, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name),
+    ).toEqual(['[[...section]]']);
   });
 });
 

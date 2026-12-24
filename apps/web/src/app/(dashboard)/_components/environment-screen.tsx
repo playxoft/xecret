@@ -48,6 +48,7 @@ import { apiPath, appPath, withQuery } from '../_lib/paths';
 import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
+import { EnvironmentSettingsDialog } from './environment-settings-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization } from './session';
 
@@ -368,14 +369,32 @@ export function EnvironmentScreen({
                 controls that also act on this environment's secrets. What is
                 left here acts on the *environment*, which is what the page
                 heading is about. */}
-              <Button variant="ghost" size="icon" asChild>
-                <Link
-                  href={appPath.environmentSettings(orgId, projectId, envSlug)}
+              <EnvironmentSettingsDialog
+                orgId={orgId}
+                projectId={projectId}
+                envSlug={envSlug}
+                environmentName={environment?.name ?? envSlug}
+                // The settings open over this page, so what they change is
+                // read again here: the heading, the production mark the table
+                // confirms by, the parent badge, the export policy, and the
+                // key, whose rotation retires every value the table holds open.
+                onChanged={(change) => {
+                  void project.reload();
+                  if (change === 'key') {
+                    keys.reload();
+                    secrets.reload();
+                    setExternalWrites((current) => current + 1);
+                  }
+                }}
+              >
+                <Button
+                  variant="ghost"
+                  size="icon"
                   aria-label={`Settings for ${environment?.name ?? envSlug}`}
                 >
                   <SettingsIcon className="size-4" />
-                </Link>
-              </Button>
+                </Button>
+              </EnvironmentSettingsDialog>
             </>
           }
         />

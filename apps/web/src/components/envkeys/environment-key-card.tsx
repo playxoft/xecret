@@ -21,7 +21,7 @@ import { RotationDialog } from './rotation-dialog';
 import { useEnvironmentKeys } from './use-environment-keys';
 
 /**
- * The environment's key, on its settings page.
+ * The environment's key, in its settings.
  *
  * ── Why rotation lives here as well as in the banner ──
  * The banner on the environment screen fires on `needsRotation` — after somebody
@@ -37,6 +37,12 @@ import { useEnvironmentKeys } from './use-environment-keys';
  * to somebody who may manage the environment, offers the way out: an in-place
  * upgrade to end-to-end encryption (`encryption-upgrade-panel.tsx`), after which
  * the rest of this card appears as it does for every other environment.
+ *
+ * ── Who else needs to hear about it ──
+ * The settings open in a dialog over the environment page, and that page holds
+ * the same key open for its own table. A rotation or an upgrade made here
+ * leaves it holding the key as it was, so `onKeyChanged` tells it to read the
+ * key again, as its own rotation and upgrade do.
  */
 export function EnvironmentKeyCard({
   orgId,
@@ -45,11 +51,14 @@ export function EnvironmentKeyCard({
   environmentName,
   isProduction,
   canManage,
+  onKeyChanged,
 }: EnvironmentRef & {
   environmentName: string;
   isProduction: boolean;
   /** Rotation is `environment.update`. Everyone else reads the state only. */
   canManage: boolean;
+  /** Called once the key has been rotated, or the environment upgraded to one. */
+  onKeyChanged?: () => void;
 }) {
   const keys = useEnvironmentKeys({
     orgId,
@@ -57,6 +66,11 @@ export function EnvironmentKeyCard({
     envSlug,
   });
   const [rotating, setRotating] = useState(false);
+
+  function keyChanged() {
+    keys.reload();
+    onKeyChanged?.();
+  }
 
   const material = keys.state.status === 'open' ? keys.state.material : null;
   const keyState =
@@ -88,7 +102,7 @@ export function EnvironmentKeyCard({
             isProduction={isProduction}
             canManage={canManage}
             placement="card"
-            onUpgraded={keys.reload}
+            onUpgraded={keyChanged}
           />
         ) : keys.state.status === 'unavailable' ? (
           <EnvKeyUnavailableState reason={keys.state.reason} onRetry={keys.reload} />
@@ -176,7 +190,7 @@ export function EnvironmentKeyCard({
           isProduction={isProduction}
           open={rotating}
           onOpenChange={setRotating}
-          onRotated={keys.reload}
+          onRotated={keyChanged}
         />
       ) : null}
     </Card>

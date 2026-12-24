@@ -75,6 +75,37 @@ describe('a rename reaches the breadcrumb trail', () => {
   });
 });
 
+describe('the environment’s settings open over its page', () => {
+  // A dialog rather than a page of their own (`environment-settings-screen.tsx`),
+  // so the page under them stays mounted, and has to be told what changed.
+  const screen = source('./environment-screen.tsx');
+
+  it('from the Settings button beside the heading, made the dialog’s trigger', () => {
+    const actions = attribute(screen, 'actions') ?? '';
+    expect(actions).toContain('<EnvironmentSettingsDialog');
+    const dialog = actions.slice(actions.indexOf('<EnvironmentSettingsDialog'));
+    expect(dialog.indexOf('<SettingsIcon')).toBeGreaterThan(-1);
+    expect(dialog.indexOf('<SettingsIcon')).toBeLessThan(
+      dialog.indexOf('</EnvironmentSettingsDialog>'),
+    );
+    // No link to a settings page is left on it.
+    expect(screen).not.toContain('appPath.environmentSettings(');
+  });
+
+  it('and the page reads again what a change in them changes on it', () => {
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    const onChanged = attribute(dialog, 'onChanged') ?? '';
+    // The heading, the production mark the table confirms by, the parent
+    // badge and the export policy all come from the project.
+    expect(onChanged).toContain('project.reload()');
+    // A new key retires every value the table holds open, as the page's own
+    // rotation does.
+    expect(onChanged).toMatch(
+      /if \(change === 'key'\) \{[\s\S]*keys\.reload\(\);[\s\S]*secrets\.reload\(\);[\s\S]*setExternalWrites\(/,
+    );
+  });
+});
+
 describe('the project’s Manage menu edits the description in place', () => {
   // The open menu renders into a portal, which static markup never draws, so
   // the placement is read off the source: directly under Rename, in the same

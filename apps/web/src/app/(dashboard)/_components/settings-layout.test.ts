@@ -6,11 +6,7 @@ import type { OrgRole } from '@xecret/core/authz';
 
 import { appPath } from '../_lib/paths';
 import type { SessionOrganization } from './session';
-import {
-  accountSettingsSections,
-  environmentSettingsSections,
-  organizationSettingsSections,
-} from './settings-sections';
+import { accountSettingsSections, organizationSettingsSections } from './settings-sections';
 import type { SettingsSectionGroup } from './settings-sections';
 
 /**
@@ -19,6 +15,10 @@ import type { SettingsSectionGroup } from './settings-sections';
  * area's sections and nothing else, the one you are on marked for assistive
  * technology as well as by colour, and the same links laid out as a row that
  * scrolls on a narrow screen and a column beside the section on a wide one.
+ *
+ * The account's settings and an organisation's. An environment's open in a
+ * dialog over its page instead, with their sections as tabs:
+ * `environment-settings-dialog.test.ts`.
  */
 
 const route = vi.hoisted(() => ({ pathname: '' }));
@@ -122,21 +122,16 @@ describe('the settings nav', () => {
     expect(links(html).some((link) => link.current)).toBe(false);
   });
 
-  it('lists an environment’s sections, its deletion only for somebody who may delete it', () => {
-    const settings = appPath.environmentSettings('acme', 'payments-api', 'production');
-    const labels = (role: OrgRole) =>
-      links(nav(environmentSettingsSections(settings, member(role)), settings)).map(
-        (link) => link.label,
-      );
-
-    expect(labels('admin')).toEqual([
-      'General',
-      'Encryption key',
-      'Inheritance',
-      'Policy',
-      'Danger zone',
-    ]);
-    expect(labels('developer')).toEqual(['General', 'Encryption key', 'Inheritance', 'Policy']);
+  it('is not drawn for an environment, whose settings are tabs in a dialog', () => {
+    // Nothing of the environment's in either area's list: its sections are
+    // not routes any more, and a nav link to one would lead nowhere.
+    for (const html of [
+      nav(accountSettingsSections({ vaultConfigured: true }), appPath.account()),
+      nav(organizationSettingsSections('acme', member('owner')), ORG_SETTINGS),
+    ]) {
+      expect(html).not.toContain('Encryption key');
+      expect(html).not.toContain('Inheritance');
+    }
   });
 
   describe('on a narrow screen', () => {
@@ -185,11 +180,9 @@ describe('the settings nav', () => {
     }
 
     it('prints no group headings, in any area', () => {
-      const environment = appPath.environmentSettings('acme', 'payments-api', 'production');
       for (const html of [
         nav(accountSettingsSections({ vaultConfigured: true }), appPath.account()),
         nav(organizationSettingsSections('acme', member('owner')), ORG_SETTINGS),
-        nav(environmentSettingsSections(environment, member('admin')), environment),
       ]) {
         expect(html).not.toMatch(/<(p|h\d)[ >]/);
         expect(html).not.toContain('aria-labelledby');
@@ -258,13 +251,8 @@ describe('the settings frame', () => {
     expect(html.indexOf('<nav')).toBeLessThan(html.indexOf('the section'));
   });
 
-  /** Every section of every area, as the frame would be asked to draw it. */
-  const ENVIRONMENT = appPath.environmentSettings('acme', 'payments-api', 'production');
-  const AREAS = [
-    accountSettingsSections({ vaultConfigured: true }),
-    groups,
-    environmentSettingsSections(ENVIRONMENT, member('admin')),
-  ];
+  /** Every section of every area the frame draws, as it would be asked to draw it. */
+  const AREAS = [accountSettingsSections({ vaultConfigured: true }), groups];
 
   it('draws every section in the same column, so the page never changes width under you', () => {
     for (const area of AREAS) {
