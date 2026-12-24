@@ -259,7 +259,7 @@ const ALERTS: readonly (IconFact & { href: string; link: string })[] = [
   {
     icon: AlertTriangleIcon,
     title: 'Alerts when a new address reads',
-    body: 'Owners and admins are emailed the first time an environment is read from an address or device it has not seen before. On by default for production; Pro and above.',
+    body: 'Owners and admins are emailed when an environment is read from a network or device it has not seen before: at most one email a day, and each of them can switch it off for themselves. On by default for production; Pro and above.',
     href: '/docs/features/policies#new-address-read-alerts',
     link: 'How read alerts work',
   },

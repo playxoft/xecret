@@ -121,7 +121,7 @@ export interface ReadAlertSighting {
   isProduction: boolean;
   /** Who read: an email, `email (device)`, or a service token's name. */
   who: string;
-  /** A v4 address, or a v6 /64. */
+  /** The network read from: a v4 /24 (`203.0.113.0/24`) or a v6 /64. */
   address: string;
   firstSeenAt: Date;
 }
@@ -133,6 +133,8 @@ export interface ReadAlertDigestMailParams {
   sightings: readonly ReadAlertSighting[];
   /** Each environment's settings, where its alerts are switched off. Keyed `project/environment`. */
   settingsUrls: ReadonlyMap<string, string>;
+  /** The recipient's own notification settings, where they stop this email for themselves. */
+  preferencesUrl: string;
 }
 
 export function readAlertDigestMail(params: ReadAlertDigestMailParams): MailMessage {
@@ -153,16 +155,23 @@ export function readAlertDigestMail(params: ReadAlertDigestMailParams): MailMess
     '',
     ...params.sightings.map((sighting) => `  - ${line(sighting)}`),
     '',
+    'Each place is a network rather than one address: for IPv4, the /24 it is in',
+    '(the 256 addresses that share its first three numbers); for IPv6, its /64.',
+    '',
     'If you recognise these (a new laptop, a new CI runner), there is nothing to do.',
     'If you do not, revoke the credential that made the read and rotate what it',
     'could reach.',
     '',
-    'At most one of these is sent an hour; anything newer is in the next one, and',
+    'At most one of these is sent a day; anything newer is in the next one, and',
     "every read location is listed in the environment's settings. To stop these",
     'alerts for an environment, switch them off there:',
     ...settings.map(([name, url]) => `  ${name}: ${url}`),
     '',
-    'You are receiving this because you are an owner or admin of the organisation.',
+    'To stop these emails for yourself only, switch off "Email me about new read',
+    `locations" in your account settings: ${params.preferencesUrl}`,
+    '',
+    'You are receiving this because you are an owner or admin of the organisation',
+    'and have these emails switched on.',
     '',
     'xecret',
   ].join('\n');
@@ -180,11 +189,15 @@ export function readAlertDigestMail(params: ReadAlertDigestMailParams): MailMess
         ${params.sightings.map((sighting) => `<li>${escapeHtml(line(sighting))}</li>`).join('\n        ')}
       </ul>
       <p style="${P}">
+        Each place is a network rather than one address: for IPv4, the /24 it is in (the 256
+        addresses that share its first three numbers); for IPv6, its /64.
+      </p>
+      <p style="${P}">
         If you recognise these (a new laptop, a new CI runner), there is nothing to do. If you do
         not, revoke the credential that made the read and rotate what it could reach.
       </p>
       <p style="${P}">
-        At most one of these is sent an hour; anything newer is in the next one, and every read
+        At most one of these is sent a day; anything newer is in the next one, and every read
         location is listed in the environment’s settings. To stop these alerts for an environment,
         switch them off there:
       </p>
@@ -193,9 +206,14 @@ export function readAlertDigestMail(params: ReadAlertDigestMailParams): MailMess
           .map(([name, url]) => `<li><a href="${escapeHtml(url)}">${escapeHtml(name)}</a></li>`)
           .join('\n        ')}
       </ul>
+      <p style="${P}">
+        To stop these emails for yourself only, switch off “Email me about new read locations” in
+        your <a href="${escapeHtml(params.preferencesUrl)}">account settings</a>.
+      </p>
       <hr style="border:0;border-top:1px solid #e3e5e8;margin:0 0 24px;" />
       <p style="${SMALL}">
-        You are receiving this because you are an owner or admin of the organisation.
+        You are receiving this because you are an owner or admin of the organisation and have these
+        emails switched on.
       </p>${SHELL_CLOSE}`;
 
   return {

@@ -727,12 +727,17 @@ export type {
 
 export {
   claimReadAlertDigest,
+  foldWholeIpv4Sightings,
   listAdministratorAddresses,
   listOrgsOwedReadAlerts,
+  listReadAlertRecipients,
   listReadSightings,
+  markSightingsNotEmailed,
+  loadNotificationPreferences,
   loadOrgPolicies,
   pruneReadSightings,
   recordReadSighting,
+  saveNotificationPreferences,
   saveSecretPolicy,
   saveTokenPolicy,
   takeOwedSightings,
@@ -740,6 +745,7 @@ export {
 } from './policies';
 export type {
   EnvironmentPolicyPatch,
+  NotificationPreferences,
   OrgPolicies,
   OwedSighting,
   SightingParams,

@@ -234,6 +234,8 @@ export const appPath = {
   // it redirects to the vault, which is what the emails that carry it are
   // about — but nothing new should link to a page that no longer exists.
   settingsAppearance: (): string => '/app/settings/appearance',
+  /** The account's email settings. The read-alert digest links here, so keep the address. */
+  settingsNotifications: (): string => '/app/settings/notifications',
   settingsSignIn: (): string => '/app/settings/sign-in',
   settingsVault: (): string => '/app/settings/vault',
   settingsUnlock: (): string => '/app/settings/unlock',
@@ -270,6 +272,8 @@ export const apiPath = {
   me: (): string => '/api/auth/me',
   sessions: (): string => '/api/auth/sessions',
   account: (): string => '/api/auth/account',
+  /** The account's notification settings: `GET` them, `PATCH` `{ readAlertEmails }`. */
+  accountNotifications: (): string => '/api/auth/account/notifications',
   /** The vault's state, and the material an unlock attempt needs. */
   vault: (): string => '/api/auth/vault',
   vaultUnlock: (): string => '/api/auth/vault/unlock',

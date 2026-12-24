@@ -20,7 +20,7 @@ import { environments, projects } from '../schema/resources';
 import { secrets, secretVersions } from '../schema/secrets';
 import { lockEnvironmentMode, toBytes, toCipherAlgorithm } from './environments';
 import { isUniqueViolation } from './users';
-import { clampPageSize, RepositoryError } from './shared';
+import { clampPageSize, RepositoryError, rowsOf } from './shared';
 import type { Executor } from './shared';
 import type { PageRequest } from './projects';
 
@@ -374,16 +374,6 @@ export async function sealNotesInPlace(
   }
 
   return moved;
-}
-
-/**
- * The rows of an `execute` result, whichever driver ran it: postgres.js
- * answers an array, PGlite an object carrying `rows`.
- */
-function rowsOf<T>(result: unknown): T[] {
-  if (Array.isArray(result)) return result as T[];
-  const rows = (result as { rows?: unknown }).rows;
-  return Array.isArray(rows) ? (rows as T[]) : [];
 }
 
 export interface CreateSecretParams {

@@ -152,8 +152,8 @@ export function legacyAnchorTarget(
 /* ─────────────────────────────── the account ─────────────────────────────── */
 
 /**
- * The account's settings: who you are, how xecret looks, how you get in, and
- * the two acts that cannot be undone.
+ * The account's settings: who you are, how xecret looks, what it emails you
+ * about, how you get in, and the two acts that cannot be undone.
  *
  * What were three tabs — General, Security, Danger zone — and a contents rail
  * inside two of them is now one list. The tabs survive as its groups, set a
@@ -175,6 +175,7 @@ export function accountSettingsSections({
       sections: [
         { href: appPath.account(), label: 'Profile', anchors: ['profile'] },
         { href: appPath.settingsAppearance(), label: 'Appearance', anchors: ['appearance'] },
+        { href: appPath.settingsNotifications(), label: 'Notifications' },
       ],
     },
     {

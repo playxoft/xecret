@@ -15,7 +15,7 @@
  *    often) — the retained-vault purge (P23: a vault reset is kept for seven
  *    days and then deleted, and this is what deletes it), then the pruning of
  *    finished webhook deliveries and stale read sightings (P19), then webhook
- *    retries that are due and the read-alert digests whose hour is up (P19 §5,
+ *    retries that are due and the read-alert digests whose day is up (P19 §5,
  *    §7), then the billing job (P12);
  *  - the 10:17 run only, after those — the deleted-data purge (organisations,
  *    projects, environments and secrets deleted thirty or more days ago are
