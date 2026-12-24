@@ -11,12 +11,12 @@ import { GitHubIcon } from '@/components/ui/icons';
 import { ariaKeyShortcuts } from '@/components/ui/aria-shortcuts';
 import { Shortcut } from '@/components/ui/kbd';
 import { cn } from '@/lib/cn';
-import { SIGN_IN_PATH } from '@/lib/session-hint';
 import { REPO_URL, SIGN_IN_SHORTCUT_KEYS, SITE_NAV } from '@/lib/site';
 import type { NavKey } from '@/lib/site';
+import { AccountLink } from './account-link';
 import { Wordmark } from './logo';
 import { MobileNav } from './mobile-nav';
-import { SignInLink, SignInShortcut } from './sign-in-shortcut';
+import { SignInShortcut } from './sign-in-shortcut';
 import { ThemeToggle } from './theme-toggle';
 
 /**
@@ -34,10 +34,12 @@ import { ThemeToggle } from './theme-toggle';
  *
  * ── What ships to the browser ──
  * This is a Server Component, so the five nav links cost nothing but markup.
- * The things that genuinely need a client — the theme toggle, the mobile
- * drawer, and on the landing page alone the sign-in shortcut and its key cap —
- * are separate components, and they are the only JavaScript a reader downloads
- * for the chrome of a static page.
+ * The things that genuinely need a client (the theme toggle, the mobile
+ * drawer, the account button that says "Dashboard" to a visitor who looks
+ * signed in, and on the landing page alone the sign-in shortcut and its key
+ * cap) are separate components, and they are the only JavaScript a reader
+ * downloads for the chrome of a static page. None of them reads a cookie on
+ * the server, so the page stays one prerendered document for everybody.
  *
  * @param current Which nav entry to mark with `aria-current`. Passed by each
  *   page rather than derived from `usePathname`, which would make the whole
@@ -108,7 +110,22 @@ export function SiteHeader({
         </nav>
 
         <div className="ml-auto flex items-center gap-1 lg:ml-0">
-          <ThemeToggle />
+          {/* Below 360px the toggle makes way for the account button, and the
+              menu offers it instead (`MenuThemeToggle`, hidden from 360px up,
+              so exactly one is on screen at any width). The account button is
+              always as wide as "Dashboard", and at 320px the bar has no room
+              for both. The pill's content box there is 262px: 320, less the
+              header's 16px gutters, the pill's 1px border and its 12px
+              padding on each side. The wordmark takes about 93px and the gap
+              after it 8px. The menu button takes 36px, and the 4px gap and the
+              button's 4px margin another 8px. The button itself, "Dashboard"
+              (about 70px in 14px Geist) plus 24px of padding and its 2px
+              border, takes about 96px. That is 241px, which fits with about
+              21px to spare. With the toggle (36px) and its gap (4px) it is
+              281px, which overflows at 320px and fits only from a screen of
+              about 340px; the toggle comes back at 360px, which leaves the same
+              21px of margin for the font's real widths. */}
+          <ThemeToggle className="hidden min-[360px]:grid" />
 
           <a
             href={REPO_URL}
@@ -127,18 +144,24 @@ export function SiteHeader({
               360px bar they crowd the one button that matters, and nobody
               holding a phone has an `S` key to press. */}
           <Button asChild variant="primary" size="sm" className="ml-1 rounded-full">
-            {/* Where the shortcut is bound, the button resolves its destination
-                the same way the key does — `SignInLink` reads the session hint
-                after mount. Everywhere else this stays a plain server-rendered
-                anchor costing no JavaScript, which is the whole reason the
-                shortcut is opt-in in the first place. */}
+            {/* "Sign in", or "Dashboard" for a visitor who looks signed in:
+                `AccountLink` reads the session hint in the browser, after
+                mount, so this page stays one prerendered document for every
+                visitor, and it holds the width of the wider label from the
+                first paint, so the swap moves nothing. Where the shortcut is
+                bound, the key leads where the button does. */}
             {signInShortcut ? (
-              <SignInLink aria-keyshortcuts={ariaKeyShortcuts(SIGN_IN_SHORTCUT_KEYS)}>
-                Sign in
-                <Shortcut keys={SIGN_IN_SHORTCUT_KEYS} className="-mr-0.5 hidden sm:inline-flex" />
-              </SignInLink>
+              <AccountLink
+                aria-keyshortcuts={ariaKeyShortcuts(SIGN_IN_SHORTCUT_KEYS)}
+                trailing={
+                  <Shortcut
+                    keys={SIGN_IN_SHORTCUT_KEYS}
+                    className="-mr-0.5 hidden sm:inline-flex"
+                  />
+                }
+              />
             ) : (
-              <Link href={SIGN_IN_PATH}>Sign in</Link>
+              <AccountLink />
             )}
           </Button>
 

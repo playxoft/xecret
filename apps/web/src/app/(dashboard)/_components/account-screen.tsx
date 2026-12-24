@@ -16,17 +16,21 @@ import {
   CardTitle,
   Field,
   Input,
+  Label,
   MonitorIcon,
   MoonIcon,
+  Skeleton,
   SunIcon,
+  Switch,
   useToast,
 } from '@/components/ui';
 import { apiPath } from '../_lib/paths';
+import { useApiResource } from '../_lib/use-api-resource';
 import { useSession } from './session';
 
 /**
- * The account settings' first two sections: who this account is, and how
- * xecret looks.
+ * The account settings' first sections: who this account is, how xecret
+ * looks, and what it emails this person about.
  *
  * Security controls — password, vault, devices — live in `security-screen.tsx`,
  * and the irreversible actions in `danger-screen.tsx`. The split mirrors how
@@ -124,6 +128,124 @@ export function AppearanceSettings() {
               ))}
             </div>
           </fieldset>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/** `GET /api/auth/account/notifications`, as `NotificationPreferencesPayload` has it. */
+export interface NotificationPreferencesResponse {
+  preferences: { readAlertEmails: boolean };
+}
+
+/** The switch's own id, which its label points at. */
+const READ_ALERT_EMAILS_ID = 'read-alert-emails';
+
+/**
+ * Notifications: what xecret emails this person about. One switch today,
+ * "Email me about new read locations", which the read-alert digest links to.
+ *
+ * ── Whose switch it is ──
+ * The person's, across every organisation they own or administer, and nobody
+ * else's. Each environment keeps its own switch for whether its reads are
+ * noted at all (its policy settings); this one only decides whether the
+ * digest is mailed to *you*. Off, the reads are still recorded and listed, and
+ * the other owners and admins are still mailed, which the description says,
+ * because "I switched the alert off" is easy to mistake for "nobody is told".
+ *
+ * Saved as it is flipped, like the environment's policy switches: one setting
+ * needs no form. Until the stored value has loaded, a placeholder stands where
+ * the switch will be (and after a failed load the switch is drawn disabled),
+ * so the first paint never invites a change against a value not yet known.
+ */
+export function NotificationSettings() {
+  const { toast } = useToast();
+  const resource = useApiResource<NotificationPreferencesResponse>(apiPath.accountNotifications());
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // What was just chosen, shown while it is saved and until the re-read lands,
+  // so the switch does not flick back to the old value in between.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+
+  const stored = resource.data?.preferences.readAlertEmails ?? null;
+  const checked = chosen ?? stored ?? true;
+
+  async function change(next: boolean) {
+    if (saving) return;
+    setSaving(true);
+    setProblem(null);
+    setChosen(next);
+    try {
+      await api.patch(apiPath.accountNotifications(), { readAlertEmails: next });
+      toast({
+        variant: 'success',
+        title: next ? 'Read location emails are on' : 'Read location emails are off',
+      });
+      await resource.reload();
+    } catch (cause) {
+      setProblem(errorMessage(cause));
+    } finally {
+      setChosen(null);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card id="notifications" data-settings-section>
+        <CardHeader>
+          <CardTitle>Notifications</CardTitle>
+          <CardDescription>
+            What xecret emails you about. These settings are yours alone: they change nothing for
+            anybody else in your organisations.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {resource.error !== null && resource.data === null ? (
+            <Alert tone="danger" title="Your notification settings could not be loaded">
+              <div className="flex flex-col items-start gap-2">
+                <span>{errorMessage(resource.error)}</span>
+                <Button variant="secondary" size="sm" onClick={() => void resource.reload()}>
+                  Try again
+                </Button>
+              </div>
+            </Alert>
+          ) : null}
+
+          <div className="border-line rounded-lg border p-3.5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <Label htmlFor={READ_ALERT_EMAILS_ID}>Email me about new read locations</Label>
+                <p className="text-fg-muted mt-1 text-sm leading-5">
+                  When an environment with read alerts on, in an organisation you own or administer,
+                  is read from a network or device it has not been read from before, you get an
+                  email listing what is new: at most one a day for each organisation. Switching this
+                  off stops the email for you only. The reads are still recorded and listed in each
+                  environment’s policy settings, and the other owners and admins still get the
+                  email.
+                </p>
+              </div>
+              {stored === null && resource.error === null ? (
+                <div aria-busy="true" aria-label="Loading your setting" className="shrink-0">
+                  <Skeleton className="h-[1.3rem] w-[2.3rem] rounded-full" />
+                </div>
+              ) : (
+                <Switch
+                  id={READ_ALERT_EMAILS_ID}
+                  checked={checked}
+                  disabled={stored === null || saving}
+                  aria-busy={saving || undefined}
+                  onCheckedChange={(next) => void change(next)}
+                />
+              )}
+            </div>
+            {problem !== null ? (
+              <p role="alert" className="text-danger-text mt-2 text-sm leading-5">
+                {problem}
+              </p>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
     </div>

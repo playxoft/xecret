@@ -47,6 +47,16 @@ export function clampPageSize(requested: number | undefined): number {
 }
 
 /**
+ * The rows of an `execute` result, whichever driver ran it: postgres.js
+ * answers an array, PGlite an object carrying `rows`.
+ */
+export function rowsOf<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[];
+  const rows = (result as { rows?: unknown }).rows;
+  return Array.isArray(rows) ? (rows as T[]) : [];
+}
+
+/**
  * Raised when a write would violate an invariant the schema cannot express.
  *
  * Carries a stable `code` rather than a message the caller must pattern-match,

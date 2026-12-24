@@ -18,8 +18,9 @@ import { environments } from './resources';
 import { organizations } from './tenancy';
 
 /**
- * The tables P19 adds (migrations 0029–0032). Each is documented at length in
- * its migration; what is here is the shape the code reads.
+ * The tables P19 adds (migrations 0029–0032), and the notification settings
+ * 0038 added beside the read alerts. Each is documented at length in its
+ * migration; what is here is the shape the code reads.
  */
 
 /**
@@ -176,6 +177,12 @@ export const environmentReadSightings = pgTable(
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
     notifiedAt: timestamp('notified_at', { withTimezone: true }),
+    /**
+     * Whether the alert covering it reached an inbox (migration 0038): `true`
+     * mailed to at least one owner or admin, `false` cleared with nobody
+     * emailed, `null` while owed or when covered before 0038.
+     */
+    emailed: boolean('emailed'),
   },
   (t) => [
     unique('environment_read_sightings_unique').on(
@@ -200,4 +207,17 @@ export const readAlertDigests = pgTable('read_alert_digests', {
     .primaryKey()
     .references(() => organizations.id, { onDelete: 'cascade' }),
   lastSentAt: timestamp('last_sent_at', { withTimezone: true }).notNull(),
+});
+
+/**
+ * A person's notification settings (migration 0038). No row is every default:
+ * the read-alert digest is mailed to an owner or admin unless their row says
+ * `readAlertEmails: false`.
+ */
+export const userNotificationPreferences = pgTable('user_notification_preferences', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  readAlertEmails: boolean('read_alert_emails').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

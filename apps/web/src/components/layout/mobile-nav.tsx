@@ -8,7 +8,44 @@ import { CloseIcon, GitHubIcon, MenuIcon } from '@/components/ui/icons';
 import { cn } from '@/lib/cn';
 import { REPO_URL, SITE_NAV } from '@/lib/site';
 import type { NavKey } from '@/lib/site';
+import { accountAction, useSessionHint } from './account-link';
 import { Wordmark } from './logo';
+import { ThemeToggle } from './theme-toggle';
+
+/**
+ * The buttons at the foot of the sheet: "Start free" and "Sign in" for a
+ * visitor, and for one who looks signed in a single "Dashboard" in their place,
+ * as the header's account button has. Somebody with an account has no use for
+ * a sign-up button, and the header and the sheet should never disagree.
+ */
+export function drawerActions(
+  signedIn: boolean,
+): readonly { label: string; href: string; primary: boolean }[] {
+  if (signedIn) return [{ ...accountAction(true), primary: true }];
+  return [
+    { label: 'Start free', href: '/sign-up', primary: true },
+    { ...accountAction(false), primary: false },
+  ];
+}
+
+/**
+ * The theme toggle, in the sheet, on screens narrower than 360px: there the
+ * header's own toggle makes way for the account button, which is always as
+ * wide as "Dashboard" (see the arithmetic beside the toggle in `SiteHeader`).
+ * Hidden from 360px up, where the header has its toggle, so exactly one is on
+ * screen at any width. The two breakpoints are written out in both places,
+ * because Tailwind only finds class names it can read in the source.
+ */
+export function MenuThemeToggle() {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-1 min-[360px]:hidden">
+      <span className="text-fg-muted text-[0.9375rem] font-medium" aria-hidden="true">
+        Theme
+      </span>
+      <ThemeToggle />
+    </div>
+  );
+}
 
 /**
  * The primary navigation below `lg`, as a sheet from the right.
@@ -44,6 +81,9 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
   // second render pass, and a lint suppression, all to re-derive something
   // `open` already tells us.
   const [open, setOpen] = useState(false);
+  // The same answer the header's account button gives. The sheet that uses it
+  // is only ever drawn after a click, so it is never part of a hydration.
+  const signedIn = useSessionHint();
 
   useEffect(() => {
     if (!open) return;
@@ -140,24 +180,25 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
                       <GitHubIcon className="size-4" />
                       GitHub
                     </a>
+                    <MenuThemeToggle />
                   </div>
                 </nav>
 
                 <div className="border-line-subtle flex shrink-0 flex-col gap-2 border-t p-4">
-                  <Link
-                    href="/sign-up"
-                    onClick={() => setOpen(false)}
-                    className="bg-accent text-accent-fg hover:bg-accent-hover flex h-11 items-center justify-center rounded-full text-[0.9375rem] font-medium transition-colors"
-                  >
-                    Start free
-                  </Link>
-                  <Link
-                    href="/sign-in"
-                    onClick={() => setOpen(false)}
-                    className="border-line text-fg hover:bg-surface-hover flex h-11 items-center justify-center rounded-full border text-[0.9375rem] font-medium transition-colors"
-                  >
-                    Sign in
-                  </Link>
+                  {drawerActions(signedIn).map((action) => (
+                    <Link
+                      key={action.href}
+                      href={action.href}
+                      onClick={() => setOpen(false)}
+                      className={
+                        action.primary
+                          ? 'bg-accent text-accent-fg hover:bg-accent-hover flex h-11 items-center justify-center rounded-full text-[0.9375rem] font-medium transition-colors'
+                          : 'border-line text-fg hover:bg-surface-hover flex h-11 items-center justify-center rounded-full border text-[0.9375rem] font-medium transition-colors'
+                      }
+                    >
+                      {action.label}
+                    </Link>
+                  ))}
                 </div>
               </div>
             </div>,

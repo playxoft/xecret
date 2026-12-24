@@ -813,7 +813,7 @@ export const PLAN_COMPARISON: readonly MatrixGroup[] = [
       flagRow(
         'Alerts on reads from new addresses',
         'newIpReadAlerts',
-        'Owners and admins get an email the first time an environment is read from somewhere new.',
+        'Owners and admins get an email, at most one a day, when an environment is read from somewhere new.',
       ),
       {
         label: 'GitHub OIDC federation, with no static token',

@@ -66,6 +66,7 @@ describe('the account settings', () => {
     expect(shown(accountSettingsSections({ vaultConfigured: true }))).toEqual([
       'Profile',
       'Appearance',
+      'Notifications',
       'Password & sign-in',
       'Vault',
       'Unlock & auto-lock',
@@ -88,7 +89,7 @@ describe('the account settings', () => {
   it('keeps the security sections together, as the Security tab kept them', () => {
     const groups = visibleSettingsGroups(accountSettingsSections({ vaultConfigured: true }));
     expect(groups.map((group) => group.sections.map((section) => section.label))).toEqual([
-      ['Profile', 'Appearance'],
+      ['Profile', 'Appearance', 'Notifications'],
       ['Password & sign-in', 'Vault', 'Unlock & auto-lock', 'Signed-in devices'],
       ['Danger zone'],
     ]);

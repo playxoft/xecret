@@ -296,6 +296,7 @@ is pinned by a test for that reason.
 | `GET` | `/api/auth/sessions` | Active sessions for the "signed-in devices" view. Never returns a token hash. |
 | `DELETE` | `/api/auth/sessions` | Sign out everywhere. Optional `?except=current`. |
 | `DELETE` | `/api/auth/account` | The account deletes itself. Body `{ confirm: <account email> }`. Browser sessions only (never a bearer token), vault-gated, rate limited `RL_MUTATION`. The vault is deleted outright, so every environment key sealed to that account's public key becomes unopenable. One transaction: solo organisations are soft-deleted with the account, other memberships removed, every session and CLI token revoked, the user row soft-deleted (terminal, since the sign-in's linking pass refuses a deleted account whether it reaches it by identity or by address). **409** while the caller is the only active owner of an organisation other people are in: ownership must move first. Audited as `auth.account_deleted`; the response clears both cookies. |
+| `GET` `PATCH` | `/api/auth/account/notifications` | The account's own notification settings (migration 0038): `{ preferences: { readAlertEmails } }`, where `readAlertEmails` is "Email me about new read locations", on unless switched off. `PATCH` takes `{ readAlertEmails: boolean }`, nothing else (**422** otherwise). Browser sessions only, vault-gated; the `PATCH` is rate limited `RL_MUTATION` and audited as `auth.profile_updated`, with the reason saying which way it went, in every organisation where the account is an active owner or admin (the ones whose alerts it changes), or against its primary organisation if there are none. Off takes this person off the read-alert digest of every organisation they own or administer; sightings are still recorded and listed, and the other owners and admins are still mailed. |
 
 **The state cookie.** `__Host-xecret_oauth_state` carries a fresh 256-bit `state`, a 256-bit
 PKCE verifier, the validated `next`, the purpose (`sign-in` or `reauth`), the time it was
@@ -1332,7 +1333,7 @@ feature's name in `limitName`; a refusal by the organisation's **own** policy is
 | `POST` | `…/environments/{target}/promote` | `{ source, writes, removals, dryRun }`. A person only. `secret.read` on the source; `secret.create` + `secret.update` (+ `secret.delete` with removals) on the target. Writes are held to the source's names and types; removals to names the target holds and the source does not; the target's secret policy applies to new names; the batch's templates are checked together (`assertEnvironmentChanges`). One transaction. `environment.promoted` with counts, plus per-secret records `reason: promoted`. |
 | `GET` `POST` | `…/environments/{envSlug}/restore-point` | Preview `?at=`, apply `{ at, writes, dryRun }`. `loadEnvironmentSecretsAt` decides the instant; the apply re-plans from the database and holds each entry to its item: row, version, and the instant's `value_hmac`. Writes forward: new versions, soft deletes, and a re-creation (new row) for a secret deleted since, never an undelete. Grants on retired EDKs are served so old versions open; versions under keys the caller lacks are skipped and listed. Window `limits.pitrDays`, refused with `cheapestPlanWithLimit('pitrDays', age)`. The preview is a `secret.read` (`reason: restore-preview`); the apply is `environment.restored`. |
 | `PATCH` | `…/environments/{envSlug}/policy` | `{ plaintextExport?, readAlerts? }`, `environment.update`. Disabling export needs `disableEnvExport`; turning alerts on where they default off needs `newIpReadAlerts`. `environment.policy_changed`. |
-| `GET` | `…/environments/{envSlug}/read-sightings` | `environment.update`. Not plan-gated. |
+| `GET` | `…/environments/{envSlug}/read-sightings` | `environment.update`. Not plan-gated. Each `address` is a network, never a whole address: an IPv4 /24 (`203.0.113.0/24`) or an IPv6 /64. |
 | `GET` `PATCH` | `/api/orgs/{orgId}/policies` | Read: any member and any service token (clients need the value rules). Write: `org.update` from a session; tightening tokens needs `tokenIpAllowlist`, any change leaving the secret policy on needs `secretPolicy`. `org.policy_changed`. |
 | `GET` `POST` `PATCH` `DELETE` | `/api/orgs/{orgId}/webhooks[/{id}[/rotate-secret\|/test\|/deliveries]]` | `org.update`, a person only. Creation behind `requireCapacity('webhooks', count)`. The `whsec_` secret is sealed under the org master key (`sealOrgValue`, AAD `xecret.aad.v1.org-value\|webhook-secret\|…`) and returned once. |
 
@@ -1348,11 +1349,15 @@ served with `x-xecret-plaintext-export`, since it is what `xecret run` reads.
 **Webhook emission** (`change-events.ts` → `emitWebhookEvents`) and **read sightings**
 (`noteEnvironmentRead`) both run after the response, never throw into the write or read that
 caused them, and cost nothing (not one query) on a plan without the feature. A plain pull is
-unchanged at 15 statements; a production pull on a plan with alerts adds one, after the response;
+unchanged at 15 statements; a production pull on a plan with alerts adds one, after the response
+(two the first time a network reads it);
 a pull that resolves a parent or a cross-environment reference costs six more, constant in the
 number of secrets, and notes a sighting, after the response, for each environment it delivered
 values from whose own alert setting is on (production's values read through a staging template
-are a read of production).
+are a read of production). A sighting is one principal and one network: an IPv4 address as its
+/24, an IPv6 address as its /64. At most one digest a day goes to each organisation, to its owners
+and admins less any who switched "Email me about new read locations" off; the first new network
+after a quiet day is mailed at once and the rest wait for the scheduled sweep (`read-alerts.ts`).
 
 A batch write (import, promotion, point-in-time restore) emits **one event per kind of change**
 (`secret.created`, `secret.updated`, `secret.deleted`), listing its secrets in `data.secrets`

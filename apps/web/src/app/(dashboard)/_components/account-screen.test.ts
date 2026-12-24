@@ -31,8 +31,25 @@ vi.mock('./session', async (importOriginal) => ({
   useSession: () => ({ user: session.user, refresh: async () => {} }),
 }));
 
+// The notification settings read their one switch through this hook; a server
+// render runs no effect, so the state it would reach is handed in directly.
+const resource = vi.hoisted(() => ({
+  data: null as { preferences: { readAlertEmails: boolean } } | null,
+  error: null as unknown,
+}));
+
+vi.mock('../_lib/use-api-resource', () => ({
+  useApiResource: () => ({
+    data: resource.data,
+    error: resource.error,
+    loading: resource.data === null && resource.error === null,
+    reload: async () => {},
+  }),
+}));
+
 const { Toaster } = await import('@/components/ui');
-const { displayNameChanged, ProfileSettings } = await import('./account-screen');
+const { displayNameChanged, NotificationSettings, ProfileSettings } =
+  await import('./account-screen');
 
 /** The opening tag of the button whose label is `label`. */
 function buttonLabelled(html: string, label: string): string {
@@ -68,5 +85,47 @@ describe('the profile’s Save name', () => {
     expect(displayNameChanged('Ada Lovelace', typed)).toBe(true);
     // The field is set to what was sent, and the session re-reads it.
     expect(displayNameChanged(typed.trim(), typed.trim())).toBe(false);
+  });
+});
+
+describe('the notification settings', () => {
+  const render = () =>
+    renderToStaticMarkup(createElement(Toaster, null, createElement(NotificationSettings)));
+
+  /** The opening tag of the switch, a Radix button with role="switch". */
+  function theSwitch(html: string): string {
+    const at = html.indexOf('role="switch"');
+    if (at === -1) throw new Error('no switch');
+    const start = html.lastIndexOf('<button', at);
+    return html.slice(start, html.indexOf('>', start) + 1);
+  }
+
+  it('offer "Email me about new read locations", and say what switching it off does not do', () => {
+    resource.data = { preferences: { readAlertEmails: true } };
+    resource.error = null;
+    const html = render();
+    expect(html).toContain('Email me about new read locations');
+    expect(html).toContain('at most one a day for each organisation');
+    expect(html).toContain('Switching this off stops the email for you only.');
+    expect(html).toContain('the other owners and admins still get the email');
+    expect(html).toContain('id="notifications"');
+  });
+
+  it('show no switch to flip until the stored value has loaded', () => {
+    resource.data = null;
+    resource.error = null;
+    const html = render();
+    expect(html).not.toContain('role="switch"');
+    expect(html).toContain('aria-busy="true"');
+  });
+
+  it('show the stored value: on by default, off once switched off', () => {
+    resource.error = null;
+    resource.data = { preferences: { readAlertEmails: true } };
+    expect(theSwitch(render())).toContain('aria-checked="true"');
+    resource.data = { preferences: { readAlertEmails: false } };
+    const off = theSwitch(render());
+    expect(off).toContain('aria-checked="false"');
+    expect(off).not.toMatch(/\sdisabled=""/);
   });
 });

@@ -39,7 +39,7 @@ import {
   switchLock,
 } from './environment-policy';
 import type { SwitchLock } from './environment-policy';
-import { alertState, principalLine, sightingsNotice } from './read-sightings';
+import { ALERT_STATE_LABELS, alertState, principalLine, sightingsNotice } from './read-sightings';
 import type { ReadSightingsResponse } from './read-sightings';
 
 /** How many sightings the list asks for — the route's own default. */
@@ -205,9 +205,11 @@ export function EnvironmentPolicyCard({
           label="Alert on reads from new addresses"
           description={
             <>
-              The first time this environment is read from an address (or by a device) not seen
-              reading it before, the owners and admins get an email: at most one an hour, listing
-              what is new. It names who read and from where, never a secret.{' '}
+              The first time this environment is read from a network (or by a device) not seen
+              reading it before, the owners and admins get an email: at most one a day, listing what
+              is new. An IPv4 address counts as its /24 and an IPv6 address as its /64, so nearby
+              addresses count once. It names who read and from where, never a secret, and each owner
+              or admin can stop it for themselves in their account’s notification settings.{' '}
               <span className="text-fg">{readAlertsSource(environment)}</span>
             </>
           }
@@ -349,11 +351,13 @@ function PolicySwitch({
 /**
  * The sightings, newest first, or the sentence that explains their absence.
  *
- * One row per principal and address: who, as what kind of credential, from
+ * One row per principal and network: who, as what kind of credential, from
  * where, when first and last seen, and whether the email covering it has gone
- * out. A row whose alert is still owed says it waits for the hourly digest —
- * the organisation was mailed less than an hour ago — which is the honest
- * answer to "why did nobody get told?".
+ * out. A row whose alert is still owed says it waits for the daily digest (the
+ * organisation was mailed within the last day), which is the honest answer to
+ * "why did nobody get told?". A row nobody was emailed about, or nobody would
+ * be as things stand, says "Not emailed" rather than claiming an alert went
+ * out (`alertState`).
  */
 function SightingsList({
   response,
@@ -399,15 +403,15 @@ function SightingsList({
         <ul className="border-line divide-line-subtle divide-y rounded-lg border">
           {response.sightings.map((sighting) => {
             const { who, kind } = principalLine(sighting);
-            const sent = alertState(sighting) === 'sent';
+            const state = alertState(sighting, response.alerts.emailing);
             return (
               <li key={sighting.id} className="flex flex-col gap-1 px-3 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                   <span className="text-fg min-w-0 truncate text-sm font-medium" title={who}>
                     {who}
                   </span>
-                  <Badge tone={sent ? 'neutral' : 'warning'}>
-                    {sent ? 'Alert sent' : 'In the next digest'}
+                  <Badge tone={state === 'pending' ? 'warning' : 'neutral'}>
+                    {ALERT_STATE_LABELS[state]}
                   </Badge>
                 </div>
                 <p className="text-fg-subtle flex flex-wrap gap-x-3 gap-y-0.5 text-sm">
