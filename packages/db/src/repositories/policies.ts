@@ -149,9 +149,10 @@ export interface SightingParams {
  * that triple had never been seen, the only case that owes an alert.
  *
  * ── A stored address inside the network is the same sighting ──
- * Until migration 0038 a v4 address was stored whole. That migration folds
- * every stored address into its /24, but the build before this one goes on
- * storing whole addresses until this one is deployed. So a row whose address
+ * Before this build a v4 address was stored whole, and migration 0038 leaves
+ * those rows as they are (the build before this one, live while it is
+ * applied, matches by exact address); the scheduled prune folds them into
+ * their /24 once this build is deployed. Folded or not, a row whose address
  * lies inside the network (`<<=`, which also matches the network itself) is
  * this sighting: it is touched, and nothing is new. Only when no such row
  * exists is one inserted. A device seen at 203.0.113.5 before the deploy reads
@@ -237,11 +238,17 @@ export interface OwedSighting {
  * them, and the next one does not repeat them. Under-notifying on a mail
  * failure is the direction to err: the dashboard lists every sighting either
  * way.
+ *
+ * `emailed` is recorded with them (migration 0038): `true` when they are taken
+ * for a digest that is about to be sent, `false` when they are cleared with
+ * nobody emailed. A digest whose every send then fails is corrected with
+ * {@link markSightingsNotEmailed}.
  */
 export async function takeOwedSightings(
   exec: Executor,
   orgId: string,
   limit: number,
+  emailed: boolean,
 ): Promise<OwedSighting[]> {
   return exec.transaction(async (tx) => {
     const owed = await tx
@@ -274,7 +281,7 @@ export async function takeOwedSightings(
     if (owed.length > 0) {
       await tx
         .update(environmentReadSightings)
-        .set({ notifiedAt: sql`now()` })
+        .set({ notifiedAt: sql`now()`, emailed })
         .where(
           sql`${environmentReadSightings.id} in (${sql.join(
             owed.map((row) => sql`${row.id}`),
@@ -284,6 +291,31 @@ export async function takeOwedSightings(
     }
     return owed;
   });
+}
+
+/**
+ * Records that the digest these sightings were taken for reached nobody: every
+ * send failed. They stay notified, so the next digest does not repeat them;
+ * the environment's settings say they were not emailed.
+ */
+export async function markSightingsNotEmailed(
+  exec: Executor,
+  orgId: string,
+  ids: readonly string[],
+): Promise<void> {
+  if (ids.length === 0) return;
+  await exec
+    .update(environmentReadSightings)
+    .set({ emailed: false })
+    .where(
+      and(
+        eq(environmentReadSightings.orgId, orgId),
+        sql`${environmentReadSightings.id} in (${sql.join(
+          ids.map((id) => sql`${id}`),
+          sql`, `,
+        )})`,
+      ),
+    );
 }
 
 /** Organisations owed a digest whose throttle has passed — the scheduled sweep's work list. */
@@ -314,6 +346,8 @@ export interface SightingRecord {
   firstSeenAt: Date;
   lastSeenAt: Date;
   notifiedAt: Date | null;
+  /** `true` emailed, `false` cleared with nobody emailed, `null` owed or from before 0038. */
+  emailed: boolean | null;
 }
 
 /** An environment's sightings, newest first — the in-app half of the alert. */
@@ -332,6 +366,7 @@ export async function listReadSightings(
       firstSeenAt: environmentReadSightings.firstSeenAt,
       lastSeenAt: environmentReadSightings.lastSeenAt,
       notifiedAt: environmentReadSightings.notifiedAt,
+      emailed: environmentReadSightings.emailed,
     })
     .from(environmentReadSightings)
     .where(
@@ -358,22 +393,32 @@ const WHOLE_IPV4 = sql`family(ip_address) = 4
   and ip_address <> network(set_masklen(ip_address, 24))::inet`;
 
 /**
- * Folds every v4 sighting still holding a whole address into its /24, exactly
- * as migration 0038 did to the rows stored before it. Answers how many rows it
- * changed or removed; nothing at all, after one cheap look, once there are none.
+ * Folds every v4 sighting still holding a whole address into its /24. Answers
+ * how many rows it changed or removed; nothing at all, after one cheap look,
+ * once there are none. The scheduled prune runs it.
  *
- * ── Why the migration was not enough ──
- * The build before 0038's goes on storing whole addresses from the moment the
- * migration is applied until this build is deployed. `recordReadSighting`
- * already treats such a row as its /24, so none of them alerts again; this is
- * what makes them read and display as the network too, which is what the
- * privacy policy says is kept. The scheduled prune runs it.
+ * ── Why here, and not in migration 0038 ──
+ * Every v4 sighting stored before this build holds its whole address. A
+ * migration rewriting them would run while the build before this one is still
+ * live, and that build matches a sighting by exact address: every device it had
+ * seen would be new again, and every owner and admin alerted on its next read.
+ * So the rows are left whole until this build is deployed. `recordReadSighting`
+ * treats a whole row as the /24 it lies in from the first request, so none of
+ * them alerts; this makes them read and display as the network too, which is
+ * what the privacy policy says is kept.
  *
- * The three statements are 0038's (see the migration for what each does and
- * why), in one transaction so a reader never sees a group half folded. A read
- * racing the fold touches the row it keeps, or, finding the row it deleted
- * gone, inserts the /24 and meets the kept row on the unique constraint: never
- * a new sighting either way.
+ * In one transaction, so a reader never sees a group half folded:
+ *
+ *  1. Each (environment, principal, /24) group of more than one row is folded
+ *     into its earliest row: first seen at the earliest, last seen at the
+ *     latest, labelled as the most recently seen row with a label was,
+ *     notified at the earliest time any row of the group was (the network had
+ *     been told about by then), emailed if any of them was.
+ *  2. The group's other rows are deleted.
+ *  3. Every v4 address left is rewritten as its /24.
+ *
+ * A read racing the fold blocks on the rows it locks and then touches the row
+ * it kept, which still lies in the network: never a new sighting.
  */
 export async function foldWholeIpv4Sightings(exec: Executor): Promise<number> {
   const [pending] = rowsOf<unknown>(
@@ -387,12 +432,14 @@ export async function foldWholeIpv4Sightings(exec: Executor): Promise<number> {
          set first_seen_at = folded.first_seen_at,
              last_seen_at = folded.last_seen_at,
              notified_at = folded.notified_at,
+             emailed = folded.emailed,
              principal_label = folded.principal_label
         from (
           select (array_agg(id order by first_seen_at, id))[1] as id,
                  min(first_seen_at) as first_seen_at,
                  max(last_seen_at) as last_seen_at,
                  min(notified_at) as notified_at,
+                 bool_or(emailed) as emailed,
                  (array_agg(principal_label order by last_seen_at desc, id desc)
                    filter (where principal_label is not null))[1] as principal_label
             from environment_read_sightings

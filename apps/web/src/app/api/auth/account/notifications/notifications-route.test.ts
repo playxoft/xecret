@@ -219,6 +219,50 @@ describe('the notification settings', () => {
     });
   });
 
+  it('audit the switch in every organisation where it changes who is told, and only those', async () => {
+    const person = await seedUser();
+    const owned = await seedOrgOwnedBy(person);
+    const join = async (role: string, status = 'active') => {
+      const orgId = await seedOrgOwnedBy(await seedUser());
+      await t.pg.query(
+        `insert into org_members (id, org_id, user_id, role, status) values ($1, $2, $3, $4, $5)`,
+        [randomUUID(), orgId, person.id, role, status],
+      );
+      return orgId;
+    };
+    const administered = await join('admin');
+    const developing = await join('developer');
+    const suspended = await join('admin', 'suspended');
+    caller = sessionOf(person);
+
+    expect((await patch({ readAlertEmails: false })).status).toBe(200);
+
+    const audited = audit.map((record) => record.orgId).sort();
+    expect(audited).toEqual([owned, administered].sort());
+    expect(audited).not.toContain(developing);
+    expect(audited).not.toContain(suspended);
+    for (const record of audit) {
+      expect(record).toMatchObject({
+        action: 'auth.profile_updated',
+        resourceId: person.id,
+        metadata: { reason: 'new read location emails switched off' },
+      });
+    }
+  });
+
+  it('audit against the primary organisation when the account administers none', async () => {
+    const person = await seedUser();
+    const orgId = await seedOrgOwnedBy(await seedUser());
+    await t.pg.query(
+      `insert into org_members (id, org_id, user_id, role) values ($1, $2, $3, 'developer')`,
+      [randomUUID(), orgId, person.id],
+    );
+    caller = sessionOf(person);
+
+    expect((await patch({ readAlertEmails: false })).status).toBe(200);
+    expect(audit.map((record) => record.orgId)).toEqual([orgId]);
+  });
+
   it('refuse a body that does not say what to change, and anything else in it', async () => {
     caller = sessionOf(await seedUser());
     expect((await patch({})).status).toBe(422);

@@ -10,7 +10,13 @@ import {
   switchLock,
 } from './environment-policy';
 import type { PolicyFields } from './environment-policy';
-import { alertState, principalKindLabel, principalLine, sightingsNotice } from './read-sightings';
+import {
+  ALERT_STATE_LABELS,
+  alertState,
+  principalKindLabel,
+  principalLine,
+  sightingsNotice,
+} from './read-sightings';
 import type { ReadSightingsResponse } from './read-sightings';
 
 /**
@@ -110,7 +116,7 @@ describe('read sightings', () => {
   function response(over: Partial<ReadSightingsResponse> = {}): ReadSightingsResponse {
     return {
       sightings: [],
-      alerts: { active: true, entitled: true, upgradeTo: null },
+      alerts: { active: true, entitled: true, upgradeTo: null, emailing: true },
       ...over,
     };
   }
@@ -123,6 +129,7 @@ describe('read sightings', () => {
     firstSeenAt: '2026-10-19T10:00:00.000Z',
     lastSeenAt: '2026-10-20T09:00:00.000Z',
     notifiedAt: null,
+    emailed: null,
   };
 
   it('labels each kind of credential, and an unknown one without breaking', () => {
@@ -142,29 +149,47 @@ describe('read sightings', () => {
     );
   });
 
-  it('tells a sent alert from one waiting for the digest', () => {
-    expect(alertState(sighting)).toBe('pending');
-    expect(alertState({ notifiedAt: '2026-10-20T09:01:00.000Z' })).toBe('sent');
+  it('tells a sent alert from one waiting for the digest, and from one nobody was emailed', () => {
+    const at = '2026-10-20T09:01:00.000Z';
+    expect(alertState(sighting, true)).toBe('pending');
+    expect(alertState({ notifiedAt: at, emailed: true }, true)).toBe('sent');
+    // Covered before the server recorded the difference: shown as sent, as it was.
+    expect(alertState({ notifiedAt: at, emailed: null }, true)).toBe('sent');
+    // Cleared with nobody emailed, whatever the organisation looks like now.
+    expect(alertState({ notifiedAt: at, emailed: false }, true)).toBe('not-emailed');
+    // Owed, with nobody to tell: not waiting for anything.
+    expect(alertState(sighting, false)).toBe('not-emailed');
+    expect(ALERT_STATE_LABELS['not-emailed']).toBe('Not emailed');
   });
 
   it('explains each reason the list can be empty, plan first', () => {
     expect(
-      sightingsNotice(response({ alerts: { active: true, entitled: false, upgradeTo: 'pro' } }))
-        ?.kind,
+      sightingsNotice(
+        response({ alerts: { active: true, entitled: false, upgradeTo: 'pro', emailing: true } }),
+      )?.kind,
     ).toBe('unentitled');
     expect(
-      sightingsNotice(response({ alerts: { active: false, entitled: true, upgradeTo: null } }))
-        ?.kind,
+      sightingsNotice(
+        response({ alerts: { active: false, entitled: true, upgradeTo: null, emailing: true } }),
+      )?.kind,
     ).toBe('inactive');
     expect(sightingsNotice(response())?.kind).toBe('empty');
     expect(sightingsNotice(response({ sightings: [sighting] }))).toBeNull();
+    expect(
+      sightingsNotice(
+        response({
+          sightings: [sighting],
+          alerts: { active: true, entitled: true, upgradeTo: null, emailing: false },
+        }),
+      )?.kind,
+    ).toBe('unmailed');
   });
 
   it('keeps what was seen when recording has stopped, and says so', () => {
     const notice = sightingsNotice(
       response({
         sightings: [sighting],
-        alerts: { active: false, entitled: true, upgradeTo: null },
+        alerts: { active: false, entitled: true, upgradeTo: null, emailing: true },
       }),
     );
     expect(notice?.text).toMatch(/kept below/);

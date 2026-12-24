@@ -732,6 +732,7 @@ export {
   listOrgsOwedReadAlerts,
   listReadAlertRecipients,
   listReadSightings,
+  markSightingsNotEmailed,
   loadNotificationPreferences,
   loadOrgPolicies,
   pruneReadSightings,

@@ -125,7 +125,7 @@ DODO_METER_SECRET_FETCH = "secret_fetch_kilo"
 #   17 22 * * *   retention has ended (P23, migration 0020); prunes finished
 #                 webhook deliveries past thirty days and read sightings unseen
 #                 for 180 (P19 §5, §7); sends webhook retries that are due and
-#                 the read-alert digests whose hour has passed (P19 §5, §7);
+#                 the read-alert digests whose day has passed (P19 §5, §7);
 #                 then the billing job (P12): ended cancellations, seat-sync
 #                 retries, the overage report to Dodo, the dated reminder
 #                 emails. The billing job does nothing on a deployment without

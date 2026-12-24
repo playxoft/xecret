@@ -19,10 +19,11 @@ import { isScheduledRequest } from '@/server/scheduled';
  *    address pruned this way is "new" again the next time it reads, which is
  *    the right answer for one nobody has seen in six months.
  *  - **Read sightings still holding a whole IPv4 address**, folded into the
- *    /24 every sighting is recorded as since migration 0038. The migration
- *    folded what was stored before it; these are what the build before it
- *    went on recording until this one was deployed. One cheap look once there
- *    are none (`foldWholeIpv4Sightings`).
+ *    /24 every sighting is recorded as from this build on: every row the
+ *    builds before it wrote. Migration 0038 leaves them whole, because the
+ *    build before it, live while it is applied, matches by exact address; this
+ *    folds them once that build is gone, and is one cheap look once there are
+ *    none (`foldWholeIpv4Sightings`).
  *
  * Anything else — every request from the internet — gets a bare 404 with no
  * body, decided before anything is built. Each pruning is independent: one

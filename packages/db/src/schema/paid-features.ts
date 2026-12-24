@@ -177,6 +177,12 @@ export const environmentReadSightings = pgTable(
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
     notifiedAt: timestamp('notified_at', { withTimezone: true }),
+    /**
+     * Whether the alert covering it reached an inbox (migration 0038): `true`
+     * mailed to at least one owner or admin, `false` cleared with nobody
+     * emailed, `null` while owed or when covered before 0038.
+     */
+    emailed: boolean('emailed'),
   },
   (t) => [
     unique('environment_read_sightings_unique').on(

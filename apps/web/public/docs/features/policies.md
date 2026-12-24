@@ -3,7 +3,7 @@ title: Policies and new-address read alerts
 navTitle: Policies and alerts
 description: Require IP allowlists and short lifetimes on tokens, enforce secret naming and strength rules, disable plaintext export, and get told when a new address reads production.
 keywords: [secret policy, token ip allowlist, token expiry policy, disable env export, read alerts, secret entropy rules]
-updated: 2026-10-21
+updated: 2026-12-24
 ---
 
 Rules an organisation sets for itself, and a notification it can ask for. Each
@@ -155,9 +155,9 @@ login and a CI token each count as a device; a browser counts as its person.
   being noted.
 
 The environment's settings list its recent new locations, whether or not mail
-reached anybody. To stop the alerts for an environment altogether, switch them
-off there. If the plan stops including alerts, nothing is recorded or sent until
-it does again.
+reached anybody, and mark each one nobody was emailed about "Not emailed". To
+stop the alerts for an environment altogether, switch them off there. If the
+plan stops including alerts, nothing is recorded or sent until it does again.
 
 ## Next
 

@@ -642,15 +642,16 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 24 December 2026 is not a material change. Under{' '}
-        <LegalLink href="#what-we-collect">What we collect</LegalLink> it describes the read
-        locations kept for an organisation on a plan with read alerts, which we now keep as the
-        network a read came from rather than its full address, and the setting that lets each owner
-        and admin stop the email about them; it names that email, and the notice that a webhook
-        endpoint was switched off, among the mail we send; and under{' '}
-        <LegalLink href="#retention">How long we keep it</LegalLink> it says when read locations are
-        forgotten. What we keep is narrower than before, not wider; why we process data, who
-        processes it for us, and your rights are unchanged.
+        The version of 24 December 2026 is not a material change. It adds to{' '}
+        <LegalLink href="#what-we-collect">What we collect</LegalLink> two things the version before
+        did not describe: the read locations kept for an organisation on a plan with read alerts,
+        which the product already recorded and now keeps as the network a read came from rather than
+        its full address, and the setting that lets each owner and admin stop the email about them.
+        It adds that email, and the notice that a webhook endpoint was switched off, to the mail we
+        send, and says under <LegalLink href="#retention">How long we keep it</LegalLink> when read
+        locations are forgotten. So this policy now describes more of what we hold than the version
+        before did; what we hold about each read location is less precise than it was; and why we
+        process data, who processes it for us, and your rights are unchanged.
       </>,
       <>
         The version of 3 December 2026 was not a material change either. It corrects what{' '}

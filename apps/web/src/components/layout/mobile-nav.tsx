@@ -92,7 +92,7 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
         onClick={() => setOpen(true)}
         aria-expanded={open}
         aria-label="Open menu"
-        className="text-fg-muted hover:bg-surface-hover hover:text-fg grid size-9 place-items-center rounded-full transition-colors lg:hidden"
+        className="text-fg-muted hover:bg-surface-hover hover:text-fg grid size-9 shrink-0 place-items-center rounded-full transition-colors lg:hidden"
       >
         <MenuIcon className="size-[1.15rem]" />
       </button>

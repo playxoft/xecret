@@ -1,11 +1,14 @@
-import { loadNotificationPreferences, saveNotificationPreferences } from '@xecret/db/repositories';
+import {
+  listOrganizationsForUser,
+  loadNotificationPreferences,
+  saveNotificationPreferences,
+} from '@xecret/db/repositories';
 import { errors } from '@/server/errors';
 import { json, parseJsonBody } from '@/server/http';
 import { enforce, rateLimitKey } from '@/server/rate-limit';
 import { authenticatedRoute } from '@/server/route';
 import { notificationPreferencesPatchSchema } from '@/server/schemas/account';
 import type { NotificationPreferencesPayload } from '@/server/schemas/account';
-import { primaryOrgId } from '@/server/vault-service';
 
 /**
  * `GET` and `PATCH /api/auth/account/notifications`: what this account has
@@ -20,10 +23,23 @@ import { primaryOrgId } from '@/server/vault-service';
  * The same gates as the profile beside it (`PATCH /api/auth/account`): a
  * browser session only, since a CLI token acts for its user over secrets and
  * not over the account itself; the vault lock applies; and a change spends the
- * mutation allowance. Each change is audited against the primary organisation,
- * as every account-level act is: an owner going quiet about where their
- * production secrets are read from is worth a line in the log.
+ * mutation allowance.
+ *
+ * ── Audited where it takes effect ──
+ * The switch changes who is told about new read locations in every
+ * organisation where the account is an active owner or admin, so the change is
+ * recorded in each of those organisations' audit logs, where their other
+ * owners and admins can see that one of them went quiet. An account that
+ * administers none has it recorded against its primary organisation, as every
+ * other account-level act is.
  */
+
+/**
+ * The roles a read-alert digest goes to, by built-in role, as
+ * `listReadAlertRecipients` chooses them: the organisations where this switch
+ * takes effect.
+ */
+const ALERTED_ROLES: ReadonlySet<string> = new Set(['owner', 'admin']);
 
 export const GET = authenticatedRoute(async ({ principal, services }) => {
   if (principal.kind !== 'user') {
@@ -45,18 +61,24 @@ export const PATCH = authenticatedRoute(async ({ request, principal, services, a
     readAlertEmails: body.readAlertEmails,
   });
 
-  const orgId = await primaryOrgId(services, principal.user.id);
-  if (orgId !== null) {
+  const memberships = await listOrganizationsForUser(services.db, principal.user.id);
+  const administered = memberships
+    .filter((membership) => ALERTED_ROLES.has(membership.role))
+    .map((membership) => membership.organization.id);
+  // Active memberships of live organisations; the first is the one
+  // `primaryOrgId` files account-level acts against.
+  const primary = memberships[0]?.organization.id;
+  const orgIds = administered.length > 0 ? administered : primary === undefined ? [] : [primary];
+
+  const reason = preferences.readAlertEmails
+    ? 'new read location emails switched on'
+    : 'new read location emails switched off';
+  for (const orgId of orgIds) {
     record(
       audit(orgId).success(
         'auth.profile_updated',
         { type: 'user', id: principal.user.id },
-        {
-          source: 'dashboard',
-          reason: preferences.readAlertEmails
-            ? 'new read location emails switched on'
-            : 'new read location emails switched off',
-        },
+        { source: 'dashboard', reason },
       ),
     );
   }

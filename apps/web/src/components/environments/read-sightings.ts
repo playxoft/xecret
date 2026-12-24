@@ -25,8 +25,13 @@ export interface ReadSighting {
   address: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  /** When an alert covering it went out — or was cleared unsent — or `null` while one is owed. */
+  /** When an alert covering it went out, or it was cleared unsent; `null` while one is owed. */
   notifiedAt: string | null;
+  /**
+   * Whether that alert reached an inbox: `true` emailed, `false` cleared with
+   * nobody emailed, `null` while owed or when covered before this was recorded.
+   */
+  emailed: boolean | null;
 }
 
 export interface ReadSightingsResponse {
@@ -37,6 +42,11 @@ export interface ReadSightingsResponse {
     /** Whether the plan includes the alert. */
     entitled: boolean;
     upgradeTo: string | null;
+    /**
+     * Whether a digest would reach anybody now: the deployment sends mail and
+     * at least one owner or admin has "Email me about new read locations" on.
+     */
+    emailing: boolean;
   };
 }
 
@@ -78,17 +88,32 @@ export function principalLine(sighting: Pick<ReadSighting, 'principalKind' | 'pr
   };
 }
 
+export type AlertState = 'sent' | 'pending' | 'not-emailed';
+
+/** The badge each state wears in the list. */
+export const ALERT_STATE_LABELS: Readonly<Record<AlertState, string>> = {
+  sent: 'Alert sent',
+  pending: 'In the next digest',
+  'not-emailed': 'Not emailed',
+};
+
 /**
- * Whether the alert covering a sighting has gone out.
+ * Whether the alert covering a sighting has gone out, and to anybody.
  *
- * `notifiedAt === null` means owed: the organisation was mailed in the last
- * day, and this one waits for the daily digest. It is never "will not be
- * sent": a sighting recorded at all is one the plan covered. (One cleared
- * unsent, because the plan lost the alert or every owner and admin has
- * switched the email off, has its `notifiedAt` set like one that was mailed.)
+ *  - `sent`: a digest listing it was emailed (or it was covered before the
+ *    server recorded the difference, when `emailed` is `null`).
+ *  - `not-emailed`: it was cleared with nobody emailed (every owner and admin
+ *    had the email off, the deployment sends no mail, every send failed, or
+ *    the plan lost the alert); or it is still owed and, as things stand,
+ *    nobody would be emailed about it either (`emailing` is false).
+ *  - `pending`: owed, waiting for the daily digest, which will reach somebody.
  */
-export function alertState(sighting: Pick<ReadSighting, 'notifiedAt'>): 'sent' | 'pending' {
-  return sighting.notifiedAt === null ? 'pending' : 'sent';
+export function alertState(
+  sighting: Pick<ReadSighting, 'notifiedAt' | 'emailed'>,
+  emailing: boolean,
+): AlertState {
+  if (sighting.notifiedAt !== null) return sighting.emailed === false ? 'not-emailed' : 'sent';
+  return emailing ? 'pending' : 'not-emailed';
 }
 
 /**
@@ -97,11 +122,14 @@ export function alertState(sighting: Pick<ReadSighting, 'notifiedAt'>): 'sent' |
  * Three different answers, fixed by different people: the switch is off here
  * (an owner or admin, two lines up), the plan does not include the alert (the
  * plan), or nothing new has read the environment yet (nobody — that is good
- * news). `null` when the list is live and has nothing to explain.
+ * news). A fourth when reads are recorded but nobody would be emailed about
+ * them: every owner and admin has switched the email off, each in their own
+ * account settings, or the deployment sends no mail. `null` when the list is
+ * live and has nothing to explain.
  */
 export function sightingsNotice(
   response: ReadSightingsResponse,
-): { kind: 'inactive' | 'unentitled' | 'empty'; text: string } | null {
+): { kind: 'inactive' | 'unentitled' | 'empty' | 'unmailed'; text: string } | null {
   const { alerts, sightings } = response;
 
   if (!alerts.entitled) {
@@ -120,6 +148,12 @@ export function sightingsNotice(
         sightings.length > 0
           ? 'Alerts are off for this environment, so nothing new is recorded. What was seen while they were on is kept below.'
           : 'Alerts are off for this environment, so its reads are not recorded. Switch them on above to start.',
+    };
+  }
+  if (!alerts.emailing) {
+    return {
+      kind: 'unmailed',
+      text: 'New reads are recorded here, but nobody is emailed about them: no owner or admin has “Email me about new read locations” on in their account settings, or this deployment sends no mail.',
     };
   }
   if (sightings.length === 0) {

@@ -2,19 +2,27 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { listReadAlertRecipients, recordReadSighting } from '../repositories/policies';
+import {
+  foldWholeIpv4Sightings,
+  listReadAlertRecipients,
+  recordReadSighting,
+} from '../repositories/policies';
 import { createTestDatabase, TEST_DATABASE_TIMEOUT_MS } from '../testing/pglite';
 import type { TestDatabase } from '../testing/pglite';
 
 /**
- * Migration 0038: the notification preferences table, and the rewrite of the
- * IPv4 sightings stored whole into their /24.
+ * Migration 0038: the notification preferences table and the sightings'
+ * `emailed` column, and nothing that could change how the build before it
+ * behaves while both are live.
  *
- * Every migration has already run on this database, on no rows. Each test
- * seeds the sightings it asserts on, as the build before 0038 wrote them, and
- * then runs the rewrite's own statements, read out of the migration file, so
- * what is tested is what ships. The rewrite reads the whole table, so each test
- * asserts only on its own environment's rows.
+ * ── Why the rewrite is not here ──
+ * That build matches a sighting by its exact address. A migration rewriting the
+ * whole IPv4 addresses already stored to their /24 would, under it, make every
+ * device it had seen new again and alert every owner and admin on the next
+ * read; under live writes it could also meet a row on the unique constraint and
+ * roll back. So 0038 leaves every sighting as it was, and the build after it
+ * matches a whole row as its /24 and folds it on the scheduled prune. Both are
+ * pinned below, against rows written the way the build before 0038 writes them.
  */
 
 const MIGRATION = fileURLToPath(
@@ -43,15 +51,6 @@ function statements(): string[] {
         .trim(),
     )
     .filter((statement) => statement.length > 0);
-}
-
-/** The three statements that rewrite `environment_read_sightings`, in order. */
-async function rewrite(): Promise<void> {
-  const rewriting = statements().filter((statement) =>
-    /^(UPDATE|DELETE FROM) "environment_read_sightings"/.test(statement),
-  );
-  expect(rewriting).toHaveLength(3);
-  for (const statement of rewriting) await t.pg.exec(statement);
 }
 
 interface World {
@@ -94,27 +93,27 @@ async function seedWorld(): Promise<World> {
   return { orgId, ownerId, environmentId };
 }
 
-/** One sighting as the build before 0038 stored it, dated in days before now. */
-async function seedSighting(
+/**
+ * One sighting written the way the build before 0038 writes it: the address
+ * whole, by name of the columns that build knows, dated in days before now.
+ */
+async function seedOldSighting(
   world: World,
-  principalId: string,
   ip: string,
   days: { first: number; last: number; notified: number | null },
-  label: string | null = 'laptop',
 ): Promise<void> {
   await t.pg.query(
     `insert into environment_read_sightings
        (id, org_id, environment_id, principal_kind, principal_id, principal_label, ip_address,
         first_seen_at, last_seen_at, notified_at)
-     values ($1, $2, $3, 'cli_token', $4, $5, $6::inet,
-             now() - make_interval(days => $7), now() - make_interval(days => $8),
-             case when $9::int is null then null else now() - make_interval(days => $9::int) end)`,
+     values ($1, $2, $3, 'cli_token', $4, 'laptop', $5::inet,
+             now() - make_interval(days => $6), now() - make_interval(days => $7),
+             case when $8::int is null then null else now() - make_interval(days => $8::int) end)`,
     [
       randomUUID(),
       world.orgId,
       world.environmentId,
-      principalId,
-      label,
+      world.ownerId,
       ip,
       days.first,
       days.last,
@@ -123,147 +122,40 @@ async function seedSighting(
   );
 }
 
-async function sightingsOf(world: World) {
-  const rows = await t.pg.query<{
-    principal_id: string;
-    ip_address: string;
-    principal_label: string | null;
-    first_days: number;
-    last_days: number;
-    notified_days: number | null;
-  }>(
-    `select principal_id, ip_address::text as ip_address, principal_label,
-            round(extract(epoch from now() - first_seen_at) / 86400)::int as first_days,
-            round(extract(epoch from now() - last_seen_at) / 86400)::int as last_days,
-            round(extract(epoch from now() - notified_at) / 86400)::int as notified_days
-       from environment_read_sightings where environment_id = $1
-      order by principal_id = $2 desc, ip_address`,
-    [world.environmentId, world.ownerId],
+async function addressesOf(world: World): Promise<string[]> {
+  const rows = await t.pg.query<{ ip_address: string }>(
+    `select abbrev(ip_address) as ip_address from environment_read_sightings
+      where environment_id = $1 order by ip_address`,
+    [world.environmentId],
   );
-  return rows.rows;
+  return rows.rows.map((row) => row.ip_address);
 }
 
-describe('migration 0038, the sightings rewrite', () => {
-  it('folds each device’s addresses in one /24 into one row, and rewrites the rest as /24s', async () => {
-    const world = await seedWorld();
-    const ci = randomUUID();
-    await seedSighting(world, world.ownerId, '203.0.113.5', { first: 9, last: 8, notified: 9 });
-    await seedSighting(
-      world,
-      world.ownerId,
-      '203.0.113.9',
-      { first: 5, last: 1, notified: null },
-      'laptop (renamed)',
-    );
-    await seedSighting(
-      world,
-      world.ownerId,
-      '203.0.113.200',
-      { first: 3, last: 2, notified: null },
-      null,
-    );
-    await seedSighting(world, world.ownerId, '198.51.100.7', { first: 4, last: 4, notified: null });
-    await seedSighting(world, world.ownerId, '2001:db8:1:2::/64', {
-      first: 2,
-      last: 2,
-      notified: 2,
-    });
-    await seedSighting(world, ci, '203.0.113.7', { first: 6, last: 6, notified: null }, 'ci');
-
-    await rewrite();
-
-    expect(await sightingsOf(world)).toEqual([
-      {
-        principal_id: world.ownerId,
-        ip_address: '198.51.100.0/24',
-        principal_label: 'laptop',
-        first_days: 4,
-        last_days: 4,
-        notified_days: null,
-      },
-      {
-        // IPv6 is untouched.
-        principal_id: world.ownerId,
-        ip_address: '2001:db8:1:2::/64',
-        principal_label: 'laptop',
-        first_days: 2,
-        last_days: 2,
-        notified_days: 2,
-      },
-      {
-        // The earliest first sighting, the latest last one, the label of the
-        // most recently seen row that had one, and alerted when the first of
-        // them was: nothing in this network is owed any more.
-        principal_id: world.ownerId,
-        ip_address: '203.0.113.0/24',
-        principal_label: 'laptop (renamed)',
-        first_days: 9,
-        last_days: 1,
-        notified_days: 9,
-      },
-      {
-        // Another device in the same /24 is its own row, still owed its alert.
-        principal_id: ci,
-        ip_address: '203.0.113.0/24',
-        principal_label: 'ci',
-        first_days: 6,
-        last_days: 6,
-        notified_days: null,
-      },
-    ]);
+/** 203.0.113.9, as the build after 0038 normalises it. */
+const readFrom = (world: World, network: string) =>
+  recordReadSighting(t.db, {
+    orgId: world.orgId,
+    environmentId: world.environmentId,
+    principalKind: 'cli_token',
+    principalId: world.ownerId,
+    principalLabel: 'laptop',
+    ipAddress: network,
   });
 
-  it('keeps a group owed when none of it was alerted, as one row', async () => {
-    const world = await seedWorld();
-    await seedSighting(world, world.ownerId, '192.0.2.10', { first: 2, last: 2, notified: null });
-    await seedSighting(world, world.ownerId, '192.0.2.11', { first: 1, last: 1, notified: null });
-
-    await rewrite();
-
-    expect(await sightingsOf(world)).toEqual([
-      {
-        principal_id: world.ownerId,
-        ip_address: '192.0.2.0/24',
-        principal_label: 'laptop',
-        first_days: 2,
-        last_days: 1,
-        notified_days: null,
-      },
-    ]);
-  });
-
-  it('changes nothing when run again', async () => {
-    const world = await seedWorld();
-    await seedSighting(world, world.ownerId, '203.0.113.5', { first: 3, last: 2, notified: 3 });
-    await seedSighting(world, world.ownerId, '203.0.113.6', { first: 2, last: 1, notified: null });
-    await rewrite();
-    const once = await sightingsOf(world);
-    await rewrite();
-    expect(await sightingsOf(world)).toEqual(once);
-    expect(once).toHaveLength(1);
-  });
-
-  it('leaves a device seen at 203.0.113.5 unalerted when it reads from 203.0.113.9 after the deploy', async () => {
-    const world = await seedWorld();
-    await seedSighting(world, world.ownerId, '203.0.113.5', { first: 3, last: 3, notified: 3 });
-    await rewrite();
-
-    // 203.0.113.9 as the new build normalises it.
+describe('migration 0038', () => {
+  it('only adds: a table, its foreign key and grant, and one nullable column', () => {
+    const all = statements();
+    // Nothing that changes a row the build before it reads or writes.
+    expect(all.filter((statement) => /^(UPDATE|DELETE|INSERT)\b/i.test(statement))).toEqual([]);
     expect(
-      await recordReadSighting(t.db, {
-        orgId: world.orgId,
-        environmentId: world.environmentId,
-        principalKind: 'cli_token',
-        principalId: world.ownerId,
-        principalLabel: 'laptop',
-        ipAddress: '203.0.113.0/24',
-      }),
-    ).toEqual({ isNew: false });
-    expect(await sightingsOf(world)).toHaveLength(1);
+      all.some((statement) => statement.startsWith('CREATE TABLE "user_notification_preferences"')),
+    ).toBe(true);
+    expect(all).toContain('ALTER TABLE "environment_read_sightings" ADD COLUMN "emailed" boolean;');
+    // A nullable column with no default: no table rewrite, and an insert by the
+    // old build, which does not name it, simply leaves it null.
+    expect(all.join('\n')).not.toMatch(/"emailed" boolean (NOT NULL|DEFAULT)/i);
   });
-});
 
-describe('migration 0038, the notification preferences', () => {
   it('starts every account with read-alert emails on, with no row written for it', async () => {
     const world = await seedWorld();
     const rows = await t.pg.query(
@@ -274,7 +166,7 @@ describe('migration 0038, the notification preferences', () => {
     expect(await listReadAlertRecipients(t.db, world.orgId, 10)).toHaveLength(1);
   });
 
-  it('defaults a new row to on, and goes with its account', async () => {
+  it('defaults a new row to on, and the row goes with its account', async () => {
     const id = await seedUser();
     await t.pg.query(`insert into user_notification_preferences (user_id) values ($1)`, [id]);
     const row = await t.pg.query<{ read_alert_emails: boolean }>(
@@ -289,5 +181,46 @@ describe('migration 0038, the notification preferences', () => {
       [id],
     );
     expect(gone.rows).toEqual([]);
+  });
+
+  it('leaves the old build’s sightings as it wrote them, with nothing said about an email', async () => {
+    const world = await seedWorld();
+    await seedOldSighting(world, '203.0.113.5', { first: 3, last: 3, notified: 3 });
+    const rows = await t.pg.query<{ ip_address: string; emailed: boolean | null }>(
+      `select abbrev(ip_address) as ip_address, emailed from environment_read_sightings
+        where environment_id = $1`,
+      [world.environmentId],
+    );
+    expect(rows.rows).toEqual([{ ip_address: '203.0.113.5', emailed: null }]);
+  });
+});
+
+describe('a whole address the build before 0038 stored, under the build after it', () => {
+  it('matches its /24: a device seen at 203.0.113.5 reads from 203.0.113.9 and nothing is new', async () => {
+    const world = await seedWorld();
+    await seedOldSighting(world, '203.0.113.5', { first: 3, last: 3, notified: 3 });
+
+    expect(await readFrom(world, '203.0.113.0/24')).toEqual({ isNew: false });
+    expect(await addressesOf(world)).toEqual(['203.0.113.5']);
+  });
+
+  it('is folded into its /24 by the scheduled prune, and still matches after', async () => {
+    const world = await seedWorld();
+    await seedOldSighting(world, '203.0.113.5', { first: 9, last: 8, notified: 9 });
+    await seedOldSighting(world, '203.0.113.77', { first: 5, last: 1, notified: null });
+    await seedOldSighting(world, '198.51.100.7', { first: 4, last: 4, notified: null });
+
+    expect(await foldWholeIpv4Sightings(t.db)).toBeGreaterThanOrEqual(3);
+    expect(await addressesOf(world)).toEqual(['198.51.100.0/24', '203.0.113.0/24']);
+    const folded = await t.pg.query<{ notified: boolean }>(
+      `select notified_at is not null as notified from environment_read_sightings
+        where environment_id = $1 and ip_address = '203.0.113.0/24'::inet`,
+      [world.environmentId],
+    );
+    // Told about nine days ago, so nothing in that network is owed any more.
+    expect(folded.rows).toEqual([{ notified: true }]);
+
+    expect(await readFrom(world, '203.0.113.0/24')).toEqual({ isNew: false });
+    expect(await foldWholeIpv4Sightings(t.db)).toBe(0);
   });
 });

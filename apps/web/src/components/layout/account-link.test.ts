@@ -52,9 +52,9 @@ describe('a visitor who is not signed in', () => {
     // from assistive technology, so its width is the wider label's in both
     // states and the swap after hydration moves nothing.
     expect(button).toContain(
-      '<span aria-hidden="true" class="invisible col-start-1 row-start-1">Dashboard</span>',
+      '<span aria-hidden="true" class="invisible col-start-1 row-start-1 truncate text-center">Dashboard</span>',
     );
-    expect(button).toContain('class="grid justify-items-center"');
+    expect(button).toContain('class="grid min-w-0"');
   });
 
   it('is offered Sign in in the first paint even when the browser holds a session hint', () => {
@@ -82,9 +82,9 @@ describe('a visitor who looks signed in', () => {
     expect(button).toContain('href="/app"');
     expect(visibleText(button)).toBe('Dashboard');
     expect(button).toContain(
-      '<span aria-hidden="true" class="invisible col-start-1 row-start-1">Sign in</span>',
+      '<span aria-hidden="true" class="invisible col-start-1 row-start-1 truncate text-center">Sign in</span>',
     );
-    expect(button).toContain('class="grid justify-items-center"');
+    expect(button).toContain('class="grid min-w-0"');
   });
 
   it('is told apart in the browser by the session hint cookie', () => {
@@ -96,6 +96,60 @@ describe('a visitor who looks signed in', () => {
 
   it('is offered Dashboard alone at the foot of the mobile menu, with no sign-up button', () => {
     expect(drawerActions(true)).toEqual([{ label: 'Dashboard', href: '/app', primary: true }]);
+  });
+});
+
+/**
+ * At 320px the bar's content box is 262px (320 less the 16px gutters, the
+ * pill's 1px border and 12px padding each side). The wordmark (about 93px),
+ * the theme toggle and menu button (36px each) and the gaps between them
+ * (20px) leave about 77px for the account button, 51px of label inside its
+ * padding: "Sign in" (about 47px) fits, "Dashboard" (about 69px) does not. A
+ * server render has no layout to measure, so what is pinned is the chain that
+ * lets the label give way instead of the bar overflowing: every box from the
+ * row down to the label may shrink below its content, the label truncates, and
+ * the round buttons beside it keep their size.
+ */
+describe('on a 320px screen', () => {
+  /** The opening tag of the first element whose class list contains every one of `classes`. */
+  function tagWith(html: string, ...classes: string[]): string {
+    for (const match of html.matchAll(/<[a-z]+ [^>]*class="([^"]*)"[^>]*>/g)) {
+      const list = match[1]!.split(' ');
+      if (classes.every((name) => list.includes(name))) return match[0];
+    }
+    throw new Error(`no element with ${classes.join(' ')}`);
+  }
+
+  const classesOf = (tag: string) => /class="([^"]*)"/.exec(tag)![1]!.split(' ');
+
+  it('lets the account button, not the bar, give way', () => {
+    const html = renderToStaticMarkup(createElement(SiteHeader));
+
+    // The row the button sits in may shrink below its content.
+    expect(classesOf(tagWith(html, 'ml-auto', 'items-center'))).toContain('min-w-0');
+
+    // The button may shrink, and overrides the base button's `shrink-0`.
+    const anchor = classesOf(accountButton(html).slice(0, accountButton(html).indexOf('>') + 1));
+    expect(anchor).toContain('min-w-0');
+    expect(anchor).toContain('shrink');
+    expect(anchor).not.toContain('shrink-0');
+
+    // The cell may shrink, and both labels truncate rather than overflow.
+    const button = accountButton(html);
+    expect(button).toContain('class="grid min-w-0"');
+    expect(button.match(/class="[^"]*\btruncate\b[^"]*"/g)).toHaveLength(2);
+    // Cut short, the whole label is still offered.
+    expect(button).toMatch(/title="Sign in"/);
+  });
+
+  it('keeps the round buttons beside it round', () => {
+    const html = renderToStaticMarkup(createElement(SiteHeader));
+    // The theme toggle, the GitHub link and the menu button.
+    const round = [...html.matchAll(/<(?:a|button) [^>]*class="([^"]*)"[^>]*>/g)]
+      .map((match) => match[1]!.split(' '))
+      .filter((list) => list.includes('size-9'));
+    expect(round).toHaveLength(3);
+    for (const list of round) expect(list).toContain('shrink-0');
   });
 });
 

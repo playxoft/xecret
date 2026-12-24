@@ -6,6 +6,7 @@ import {
   listOrgsOwedReadAlerts,
   listReadAlertRecipients,
   loadEntitlements,
+  markSightingsNotEmailed,
   recordReadSighting,
   takeOwedSightings,
 } from '@xecret/db/repositories';
@@ -64,7 +65,8 @@ import type { EnvironmentScope } from './tenancy';
  * (`listReadAlertRecipients`, migration 0038). The switch is the person's, not
  * the organisation's: the sightings are recorded whoever is mailed, the
  * environment's policy settings list them, and the audit log is unchanged.
- * When nobody is left, nothing is mailed.
+ * When nobody is left, nothing is mailed, the day is not spent, and what was
+ * owed is recorded as not emailed (`deliverOwed`).
  *
  * ── What a digest says ──
  * Where and by whom (project and environment slugs, whether it is production,
@@ -205,16 +207,13 @@ async function noteNow(
   }
   if (!anyNew) return;
 
-  const claimed = await claimReadAlertDigest(
-    services.db,
-    orgId,
-    new Date(Date.now() - READ_ALERT_DIGEST_INTERVAL_MS),
-  );
   // Mailed within the day: this sighting stays owed, and the sweep includes it
   // in the next digest once the day is up.
-  if (!claimed) return;
-
-  await sendDigest(services, scope.organization);
+  await deliverOwed(
+    services,
+    scope.organization,
+    new Date(Date.now() - READ_ALERT_DIGEST_INTERVAL_MS),
+  );
 }
 
 /**
@@ -251,49 +250,61 @@ async function sightingPrincipalOf(
 }
 
 /**
- * Takes what is owed and mails it. The caller has already won the throttle.
- * Answers how many sightings the digest covered: none when nobody was left to
- * mail it to.
+ * Mails an organisation what it is owed, if its day is up (`notSince`) and
+ * anybody is to be told. Answers how many sightings a sent digest covered:
+ * none when no digest went out.
  *
+ * ── Who is asked first ──
+ * The recipients are looked up before anything is claimed or taken. If the
+ * lookup fails, nothing has changed: the day is not spent, nothing is marked,
+ * and the owed sightings wait for the next attempt. If nobody is to be told
+ * (every owner and admin has switched the email off, or the deployment sends
+ * no mail), the day is not spent either, so whoever switches the email back on
+ * is told about the next new network at once.
+ *
+ * ── What is marked, and how ──
  * Owed sightings are marked notified as they are taken, before the send, so a
  * mail that fails does not repeat them in the next digest. Under-notifying on a
  * mail failure is the direction to err: the environment's settings list every
- * sighting either way, and a failed send is logged.
+ * sighting either way, and a failed send is logged. Each records whether an
+ * inbox was reached (`emailed`): yes when the digest went to at least one
+ * person, no when every send failed or nobody was to be told, so the settings
+ * can say "Not emailed" rather than "Alert sent".
  *
- * ── When every owner and admin has switched the email off ──
- * Nothing is mailed, and what was owed is cleared as if it had been, the way an
- * organisation that lost the feature has its debt cleared (see the sweep).
- * Left owed, it would put the organisation on every sweep's bounded work list
+ * With nobody to tell, what was owed is cleared, not left owed, the way an
+ * organisation that lost the feature has its debt cleared (see the sweep):
+ * left owed, it would put the organisation on every sweep's bounded work list
  * for nothing, and whoever switched the email back on would be sent a backlog
- * of reads from before they asked for it. The sightings themselves stay,
- * listed in each environment's settings.
+ * of reads from before they asked for it.
  */
-async function sendDigest(
+async function deliverOwed(
   services: ServiceContext,
   organization: { id: string; name: string; slug: string },
+  notSince: Date,
 ): Promise<number> {
   const log = services.log.at('readAlerts');
-  const owed = await takeOwedSightings(services.db, organization.id, READ_ALERT_DIGEST_SIZE);
-  if (owed.length === 0) return 0;
-
   const mailer = mailerFrom(services.env);
-  if (mailer === null) {
-    log.info('Mail is not configured, so a read-alert digest was not sent', {
-      orgId: organization.id,
-      sightings: owed.length,
-    });
-    return owed.length;
-  }
+  const recipients =
+    mailer === null
+      ? []
+      : await listReadAlertRecipients(services.db, organization.id, RECIPIENT_LIMIT);
 
-  const recipients = await listReadAlertRecipients(services.db, organization.id, RECIPIENT_LIMIT);
-  if (recipients.length === 0) {
-    const rest = await takeOwedSightings(services.db, organization.id, UNENTITLED_DRAIN);
-    log.info('Every owner and admin has switched read-location emails off; nothing was sent', {
-      orgId: organization.id,
-      sightings: owed.length + rest.length,
-    });
+  if (mailer === null || recipients.length === 0) {
+    const cleared = await takeOwedSightings(services.db, organization.id, UNENTITLED_DRAIN, false);
+    if (cleared.length > 0) {
+      log.info(
+        mailer === null
+          ? 'Mail is not configured, so a read-alert digest was not sent'
+          : 'Every owner and admin has switched read-location emails off; nothing was sent',
+        { orgId: organization.id, sightings: cleared.length },
+      );
+    }
     return 0;
   }
+
+  if (!(await claimReadAlertDigest(services.db, organization.id, notSince))) return 0;
+  const owed = await takeOwedSightings(services.db, organization.id, READ_ALERT_DIGEST_SIZE, true);
+  if (owed.length === 0) return 0;
 
   const origin = publicOrigin(services.env);
   const settingsUrls = new Map<string, string>();
@@ -313,6 +324,7 @@ async function sendDigest(
 
   // One at a time: a mail send is an outgoing connection, and this runs beside
   // whatever else the request or the sweep holds open.
+  let delivered = 0;
   for (const recipient of recipients) {
     try {
       await mailer.send(
@@ -326,6 +338,7 @@ async function sendDigest(
           preferencesUrl: `${origin}/app/settings/notifications`,
         }),
       );
+      delivered += 1;
     } catch (cause) {
       log.error('Could not email an administrator a read-alert digest', {
         orgId: organization.id,
@@ -333,7 +346,27 @@ async function sendDigest(
       });
     }
   }
+  if (delivered === 0) {
+    await markSightingsNotEmailed(
+      services.db,
+      organization.id,
+      owed.map((sighting) => sighting.id),
+    );
+  }
   return owed.length;
+}
+
+/**
+ * Whether a digest for this organisation would reach anybody now: the
+ * deployment sends mail, and at least one owner or admin has the email on. The
+ * environment's settings use it to say that what is owed will not be emailed.
+ */
+export async function readAlertsReachAnybody(
+  services: ServiceContext,
+  orgId: string,
+): Promise<boolean> {
+  if (mailerFrom(services.env) === null) return false;
+  return (await listReadAlertRecipients(services.db, orgId, 1)).length > 0;
 }
 
 function toMailSighting(sighting: OwedSighting): ReadAlertSighting {
@@ -387,11 +420,10 @@ export async function sweepReadAlertDigests(services: ServiceContext): Promise<n
       const entitlements = await loadEntitlements(services.db, orgId);
       const organization = await findOrganizationById(services.db, orgId);
       if (!entitlements.features.newIpReadAlerts || organization === null) {
-        await takeOwedSightings(services.db, orgId, UNENTITLED_DRAIN);
+        await takeOwedSightings(services.db, orgId, UNENTITLED_DRAIN, false);
         continue;
       }
-      if (!(await claimReadAlertDigest(services.db, orgId, notSince))) continue;
-      if ((await sendDigest(services, organization)) > 0) sent += 1;
+      if ((await deliverOwed(services, organization, notSince)) > 0) sent += 1;
     } catch (cause) {
       services.log
         .at('readAlerts')
@@ -528,8 +560,13 @@ export interface SightingPayload {
   address: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  /** When an alert covering it was sent — or cleared unsent — or `null` while one is owed. */
+  /** When an alert covering it was sent, or it was cleared unsent; `null` while one is owed. */
   notifiedAt: string | null;
+  /**
+   * Whether that alert reached an inbox: `true` emailed, `false` cleared with
+   * nobody emailed, `null` while owed or when covered before migration 0038.
+   */
+  emailed: boolean | null;
 }
 
 export function toSightingPayload(record: SightingRecord): SightingPayload {
@@ -541,5 +578,6 @@ export function toSightingPayload(record: SightingRecord): SightingPayload {
     firstSeenAt: record.firstSeenAt.toISOString(),
     lastSeenAt: record.lastSeenAt.toISOString(),
     notifiedAt: record.notifiedAt === null ? null : record.notifiedAt.toISOString(),
+    emailed: record.emailed,
   };
 }

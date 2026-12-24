@@ -157,7 +157,7 @@ describe('EnvironmentPolicyCard', () => {
     resource.answers.set(POLICIES, policies(false));
     resource.answers.set(SIGHTINGS, {
       sightings: [],
-      alerts: { active: false, entitled: false, upgradeTo: 'pro' },
+      alerts: { active: false, entitled: false, upgradeTo: 'pro', emailing: true },
     } satisfies ReadSightingsResponse);
 
     const html = render(
@@ -228,13 +228,34 @@ describe('EnvironmentPolicyCard', () => {
           id: 's1',
           principalKind: 'service_token',
           principalLabel: 'deploy-bot',
-          address: '203.0.113.7',
+          address: '203.0.113.0/24',
           firstSeenAt: '2026-10-19T10:00:00.000Z',
           lastSeenAt: '2026-10-20T09:00:00.000Z',
           notifiedAt: null,
+          emailed: null,
+        },
+        {
+          id: 's2',
+          principalKind: 'user',
+          principalLabel: 'ada@example.com',
+          address: '198.51.100.0/24',
+          firstSeenAt: '2026-10-18T10:00:00.000Z',
+          lastSeenAt: '2026-10-18T10:00:00.000Z',
+          notifiedAt: '2026-10-18T10:00:01.000Z',
+          emailed: true,
+        },
+        {
+          id: 's3',
+          principalKind: 'cli_token',
+          principalLabel: 'ada@example.com (laptop)',
+          address: '192.0.2.0/24',
+          firstSeenAt: '2026-10-17T10:00:00.000Z',
+          lastSeenAt: '2026-10-17T10:00:00.000Z',
+          notifiedAt: '2026-10-17T10:00:01.000Z',
+          emailed: false,
         },
       ],
-      alerts: { active: true, entitled: true, upgradeTo: null },
+      alerts: { active: true, entitled: true, upgradeTo: null, emailing: true },
     } satisfies ReadSightingsResponse);
 
     const html = render(
@@ -250,8 +271,45 @@ describe('EnvironmentPolicyCard', () => {
     expect(html).toContain('Recent new addresses');
     expect(html).toContain('deploy-bot');
     expect(html).toContain('Service token');
-    expect(html).toContain('203.0.113.7');
+    expect(html).toContain('203.0.113.0/24');
+    // One of each: owed and somebody to tell, emailed, and cleared with nobody emailed.
     expect(html).toContain('In the next digest');
+    expect(html).toContain('Alert sent');
+    expect(html).toContain('Not emailed');
+  });
+
+  it('says Not emailed, never In the next digest, when nobody would be emailed', () => {
+    resource.answers.set(POLICIES, policies(true));
+    resource.answers.set(SIGHTINGS, {
+      sightings: [
+        {
+          id: 's1',
+          principalKind: 'service_token',
+          principalLabel: 'deploy-bot',
+          address: '203.0.113.0/24',
+          firstSeenAt: '2026-10-19T10:00:00.000Z',
+          lastSeenAt: '2026-10-20T09:00:00.000Z',
+          notifiedAt: null,
+          emailed: null,
+        },
+      ],
+      alerts: { active: true, entitled: true, upgradeTo: null, emailing: false },
+    } satisfies ReadSightingsResponse);
+
+    const html = render(
+      createElement(EnvironmentPolicyCard, {
+        orgId: 'acme',
+        projectId: 'api',
+        environment: environment(),
+        canManage: true,
+        onChanged: () => {},
+      }),
+    );
+
+    expect(html).toContain('Not emailed');
+    expect(html).not.toContain('In the next digest');
+    expect(html).not.toContain('Alert sent');
+    expect(html).toContain('nobody is emailed about them');
   });
 
   it('fetches no read list for somebody who cannot manage the environment', () => {

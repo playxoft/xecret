@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AuditRecord } from '@xecret/core/audit';
-import { foldWholeIpv4Sightings } from '@xecret/db/repositories';
 import { createTestDatabase, TEST_DATABASE_TIMEOUT_MS } from '@xecret/db/testing';
 import type { TestDatabase } from '@xecret/db/testing';
 import type { Principal } from './actor';
@@ -46,10 +45,27 @@ vi.mock('./logging', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./logging')>()),
   createRequestLog: logging.createRequestLog,
 }));
+// The recipient lookup, real unless a test makes it fail: what a failure there
+// must leave unchanged is pinned below.
+const recipients = vi.hoisted(() => ({ fail: false }));
+vi.mock('@xecret/db/repositories', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xecret/db/repositories')>();
+  return {
+    ...actual,
+    listReadAlertRecipients: async (
+      ...args: Parameters<typeof actual.listReadAlertRecipients>
+    ): ReturnType<typeof actual.listReadAlertRecipients> => {
+      if (recipients.fail) throw new Error('the recipient lookup failed');
+      return actual.listReadAlertRecipients(...args);
+    },
+  };
+});
 
 const sightingsRoute =
   await import('@/app/api/orgs/[orgSlug]/projects/[projectSlug]/environments/[envSlug]/read-sightings/route');
 const alerts = await import('./read-alerts');
+const pruneRoute = await import('@/app/api/internal/scheduled/prune/route');
+const scheduled = await import('./scheduled');
 const { resolveEnvironmentPath } = await import('./tenancy');
 
 let t: TestDatabase;
@@ -110,6 +126,7 @@ beforeEach(async () => {
   deferred = [];
   mail = [];
   mailStatus = 201;
+  recipients.fail = false;
   env = {
     XECRET_PUBLIC_URL: ORIGIN,
     XECRET_ENV: 'test',
@@ -277,8 +294,9 @@ async function sightingsOf(environmentId: string) {
     principal_label: string | null;
     ip_address: string;
     notified_at: Date | null;
+    emailed: boolean | null;
   }>(
-    `select principal_kind, principal_id, principal_label, ip_address, notified_at
+    `select principal_kind, principal_id, principal_label, ip_address, notified_at, emailed
      from environment_read_sightings where environment_id = $1 order by first_seen_at, id`,
     [environmentId],
   );
@@ -296,6 +314,15 @@ async function lastMailedAgo(world: World, ago: string): Promise<void> {
 /** More than a day ago: the throttle has passed for a read and for the sweep. */
 async function lastMailedLongAgo(world: World): Promise<void> {
   await lastMailedAgo(world, '25 hours');
+}
+
+/** When the organisation's day was last spent on a digest, or `null` if never. */
+async function lastSentAt(world: World): Promise<Date | null> {
+  const rows = await t.pg.query<{ last_sent_at: Date }>(
+    `select last_sent_at from read_alert_digests where org_id = $1`,
+    [world.orgId],
+  );
+  return rows.rows[0]?.last_sent_at ?? null;
 }
 
 /* ── addresses ────────────────────────────────────────────────────────────── */
@@ -542,11 +569,13 @@ describe('a device seen at a whole IPv4 address before migration 0038', () => {
     expect(mail).toEqual([]);
   });
 
-  it('is not alerted about again once the row is folded into its /24', async () => {
+  it('is folded into its /24 by the scheduled prune, and not alerted about again', async () => {
     const world = await seedWorld();
     await seenBeforeTheDeploy(world);
     await seenBeforeTheDeploy(world, '203.0.113.77');
-    await foldWholeIpv4Sightings(t.db);
+    // The scheduled prune, run as the Cron Trigger runs it.
+    const app = (request: Request) => pruneRoute.POST(request);
+    await scheduled.runScheduledJob(app, ORIGIN, scheduled.PRUNE_PATH);
     expect((await sightingsOf(world.production)).map((row) => row.ip_address)).toEqual([
       '203.0.113.0/24',
     ]);
@@ -631,15 +660,16 @@ describe('an owner or admin who switched the email off', () => {
     await switchOff(world.admin);
 
     await readAs(world, sessionOf(world.owner));
-    await lastMailedLongAgo(world);
     await readAs(world, sessionOf(world.owner), { ip: '198.51.100.7' });
     expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
 
     expect(mail).toEqual([]);
-    // Recorded, and cleared rather than left owed for ever.
+    // Recorded, and cleared rather than left owed for ever, as not emailed.
     const rows = await sightingsOf(world.production);
     expect(rows.map((row) => row.ip_address)).toEqual(['203.0.113.0/24', '198.51.100.0/24']);
-    expect(rows.every((row) => row.notified_at !== null)).toBe(true);
+    expect(rows.every((row) => row.notified_at !== null && row.emailed === false)).toBe(true);
+    // And the day was not spent on an email nobody got.
+    expect(await lastSentAt(world)).toBeNull();
     expect(
       lines.some(
         (line) => line.level === 'info' && /switched read-location emails off/.test(line.message),
@@ -655,18 +685,76 @@ describe('an owner or admin who switched the email off', () => {
       ),
       { params: Promise.resolve(params(world)) },
     );
-    const body = (await response.json()) as { sightings: { address: string }[] };
+    const body = (await response.json()) as {
+      sightings: { address: string; emailed: boolean | null }[];
+      alerts: { emailing: boolean };
+    };
     expect(body.sightings.map((row) => row.address)).toEqual(['198.51.100.0/24', '203.0.113.0/24']);
+    // Said as it is: nobody was emailed, and nobody would be.
+    expect(body.sightings.map((row) => row.emailed)).toEqual([false, false]);
+    expect(body.alerts.emailing).toBe(false);
 
-    // And switching back on mails what is new from then on, not the backlog.
+    // And switching back on mails the next new network at once, not the backlog:
+    // no day was spent while nobody was told.
     await t.pg.query(`delete from user_notification_preferences where user_id = $1`, [
       world.owner.id,
     ]);
-    await lastMailedLongAgo(world);
     await readAs(world, sessionOf(world.owner), { ip: '192.0.2.44' });
     expect(mail.map((message) => message.to)).toEqual([world.owner.email]);
     expect(mail[0]!.subject).toBe('New read location in Acme');
     expect(mail[0]!.text).toContain('192.0.2.0/24');
+    expect((await sightingsOf(world.production)).at(-1)!.emailed).toBe(true);
+  });
+});
+
+describe('when nothing can be mailed', () => {
+  it('a failed recipient lookup marks nothing and spends no day, and the next try mails it', async () => {
+    const world = await seedWorld();
+    recipients.fail = true;
+
+    await readAs(world, sessionOf(world.owner));
+
+    // The read is recorded, and still owed: nothing marked, no day spent.
+    const [owed] = await sightingsOf(world.production);
+    expect(owed).toMatchObject({ ip_address: '203.0.113.0/24', notified_at: null, emailed: null });
+    expect(await lastSentAt(world)).toBeNull();
+    expect(mail).toEqual([]);
+    expect(lines.some((line) => line.level === 'error')).toBe(true);
+
+    // The sweep, failing the same way, leaves it exactly so.
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(0);
+    expect((await sightingsOf(world.production))[0]!.notified_at).toBeNull();
+    expect(await lastSentAt(world)).toBeNull();
+
+    // Once the lookup works, the next run mails it.
+    recipients.fail = false;
+    expect(await alerts.sweepReadAlertDigests(servicesFor())).toBe(1);
+    expect(mail.map((message) => message.to).sort()).toEqual(
+      [world.owner.email, world.admin.email].sort(),
+    );
+    expect((await sightingsOf(world.production))[0]).toMatchObject({ emailed: true });
+    expect(await lastSentAt(world)).not.toBeNull();
+  });
+
+  it('with no mail configured, clears what is owed as not emailed and spends no day', async () => {
+    const world = await seedWorld();
+    delete env['ZEPTOMAIL_TOKEN'];
+
+    await readAs(world, sessionOf(world.owner));
+
+    expect(mail).toEqual([]);
+    expect((await sightingsOf(world.production))[0]).toMatchObject({ emailed: false });
+    expect((await sightingsOf(world.production))[0]!.notified_at).not.toBeNull();
+    expect(await lastSentAt(world)).toBeNull();
+  });
+
+  it('when every send fails, records the sightings as not emailed', async () => {
+    const world = await seedWorld();
+    mailStatus = 500;
+    await readAs(world, sessionOf(world.owner));
+    const [row] = await sightingsOf(world.production);
+    expect(row!.notified_at).not.toBeNull();
+    expect(row!.emailed).toBe(false);
   });
 });
 
@@ -811,7 +899,7 @@ describe('GET …/read-sightings', () => {
       principalKind: 'user',
       principalLabel: world.owner.email,
     });
-    expect(body.alerts).toEqual({ active: true, entitled: true, upgradeTo: null });
+    expect(body.alerts).toEqual({ active: true, entitled: true, upgradeTo: null, emailing: true });
   });
 
   it('is not gated on the plan, and says what would turn the alerts on', async () => {
@@ -823,6 +911,7 @@ describe('GET …/read-sightings', () => {
       active: true,
       entitled: false,
       upgradeTo: 'pro',
+      emailing: true,
     });
   });
 

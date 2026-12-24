@@ -109,7 +109,7 @@ export function SiteHeader({
           ))}
         </nav>
 
-        <div className="ml-auto flex items-center gap-1 lg:ml-0">
+        <div className="ml-auto flex min-w-0 items-center gap-1 lg:ml-0">
           <ThemeToggle />
 
           <a
@@ -117,7 +117,7 @@ export function SiteHeader({
             target="_blank"
             rel="noreferrer noopener"
             aria-label="xecret on GitHub"
-            className="text-fg-muted hover:bg-surface-hover hover:text-fg hidden size-9 place-items-center rounded-full transition-colors sm:grid"
+            className="text-fg-muted hover:bg-surface-hover hover:text-fg hidden size-9 shrink-0 place-items-center rounded-full transition-colors sm:grid"
           >
             <GitHubIcon className="size-[1.05rem]" />
           </a>
@@ -128,13 +128,17 @@ export function SiteHeader({
               long version of that. The caps are hidden below `sm` — on a
               360px bar they crowd the one button that matters, and nobody
               holding a phone has an `S` key to press. */}
-          <Button asChild variant="primary" size="sm" className="ml-1 rounded-full">
+          <Button asChild variant="primary" size="sm" className="ml-1 min-w-0 shrink rounded-full">
             {/* "Sign in", or "Dashboard" for a visitor who looks signed in:
                 `AccountLink` reads the session hint in the browser, after
                 mount, so this page stays one prerendered document for every
                 visitor, and it holds the width of the wider label from the
                 first paint, so the swap moves nothing. Where the shortcut is
-                bound, the key leads where the button does. */}
+                bound, the key leads where the button does. `min-w-0 shrink`
+                (and `min-w-0` on this row) let it give up width below about
+                340px, where the label truncates rather than push the bar past
+                the screen; the round buttons beside it are `shrink-0`. The
+                arithmetic is in `AccountLink`. */}
             {signInShortcut ? (
               <AccountLink
                 aria-keyshortcuts={ariaKeyShortcuts(SIGN_IN_SHORTCUT_KEYS)}

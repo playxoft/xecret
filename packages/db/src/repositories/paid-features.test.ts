@@ -19,6 +19,7 @@ import {
   listReadSightings,
   loadNotificationPreferences,
   loadOrgPolicies,
+  markSightingsNotEmailed,
   pruneReadSightings,
   recordReadSighting,
   saveNotificationPreferences,
@@ -820,7 +821,7 @@ describe('read sightings', () => {
     });
   });
 
-  it('folds whole v4 addresses into their /24, as migration 0038 did', async () => {
+  it('folds whole v4 addresses into their /24, on the scheduled prune', async () => {
     const f = await fixture();
     const other = randomUUID();
     const seed = (
@@ -949,7 +950,12 @@ describe('read sightings', () => {
 
     expect(await listOrgsOwedReadAlerts(t.db, new Date(), 100)).toContain(f.orgId);
 
-    const owed = await takeOwedSightings(t.db, f.orgId, 50);
+    // Owed: not yet notified, and nothing said about an email.
+    expect(
+      (await listReadSightings(t.db, f.orgId, f.environmentId, 10)).map((row) => row.emailed),
+    ).toEqual([null, null]);
+
+    const owed = await takeOwedSightings(t.db, f.orgId, 50, true);
     expect(owed).toHaveLength(2);
     expect(owed[0]).toMatchObject({
       environmentSlug: 'production',
@@ -960,8 +966,25 @@ describe('read sightings', () => {
       isProduction: true,
       principalLabel: 'laptop',
     });
-    expect(await takeOwedSightings(t.db, f.orgId, 50)).toEqual([]);
+    expect(await takeOwedSightings(t.db, f.orgId, 50, true)).toEqual([]);
     expect(await listOrgsOwedReadAlerts(t.db, new Date(), 100)).not.toContain(f.orgId);
+    const listed = await listReadSightings(t.db, f.orgId, f.environmentId, 10);
+    expect(listed.every((row) => row.notifiedAt !== null && row.emailed === true)).toBe(true);
+
+    // A digest whose every send failed: still notified, recorded as not emailed.
+    await markSightingsNotEmailed(t.db, f.orgId, [owed[0]!.id]);
+    const corrected = await listReadSightings(t.db, f.orgId, f.environmentId, 10);
+    expect(corrected.find((row) => row.id === owed[0]!.id)).toMatchObject({ emailed: false });
+    expect(corrected.find((row) => row.id === owed[1]!.id)).toMatchObject({ emailed: true });
+  });
+
+  it('records sightings cleared with nobody emailed as not emailed', async () => {
+    const f = await fixture();
+    await recordReadSighting(t.db, sighting(f, '198.51.105.0/24'));
+    expect(await takeOwedSightings(t.db, f.orgId, 50, false)).toHaveLength(1);
+    const [row] = await listReadSightings(t.db, f.orgId, f.environmentId, 10);
+    expect(row!.notifiedAt).not.toBeNull();
+    expect(row!.emailed).toBe(false);
   });
 
   it('prunes what has not been seen in a long while', async () => {
