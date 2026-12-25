@@ -4,37 +4,46 @@ import { parseDashboardPath } from '../_lib/paths';
 import { buildBreadcrumbs, trailCarry, trailPath, urlOrganizationId } from './dashboard-chrome';
 
 /**
- * The breadcrumb trail: every crumb labelled with what the thing is called, and
- * linked by the address the URL uses — the organisation and the project by
- * their ids, the environment by slug.
+ * The breadcrumb trail: "Acme › Payments API", every crumb labelled with what
+ * the thing is called and linked by the address the URL uses, the
+ * organisation and the project by their ids. It stops at the project: the
+ * environment is said by the switcher on the page, never by a crumb.
  */
 
-const NAMES = { org: 'Acme', project: 'Payments API', environment: 'Production' };
+const NAMES = { org: 'Acme', project: 'Payments API' };
 const ORG_ID = '0193f2a1-0000-7000-8000-00000000a001';
 const PROJECT_ID = '0193f2a1-7c3e-7d2a-9b1f-2a3b4c5d6e7f';
 
 describe('the breadcrumb trail', () => {
-  it('names the organisation, the project and the environment by their display names, and links by id', () => {
-    const trail = buildBreadcrumbs(
-      parseDashboardPath(`/app/${ORG_ID}/${PROJECT_ID}/production`),
-      NAMES,
-    );
-
-    expect(trail).toEqual([
+  it('is the organisation and the project, by their display names, linked by id', () => {
+    expect(buildBreadcrumbs(parseDashboardPath(`/app/${ORG_ID}/${PROJECT_ID}`), NAMES)).toEqual([
       { label: 'Acme', href: `/app/${ORG_ID}` },
       { label: 'Payments API', href: `/app/${ORG_ID}/${PROJECT_ID}` },
-      { label: 'Production', href: `/app/${ORG_ID}/${PROJECT_ID}/production` },
     ]);
   });
 
-  it('shows the environment’s slug only while a name is not known, and never an id', () => {
+  it('names no environment, on the project’s own address or on an environment’s', () => {
+    for (const path of [
+      `/app/${ORG_ID}/${PROJECT_ID}`,
+      `/app/${ORG_ID}/${PROJECT_ID}/production`,
+      `/app/${ORG_ID}/${PROJECT_ID}/development`,
+    ]) {
+      const trail = buildBreadcrumbs(parseDashboardPath(path), NAMES);
+      expect(
+        trail.map((crumb) => crumb.label),
+        path,
+      ).toEqual(['Acme', 'Payments API']);
+      expect(JSON.stringify(trail), path).not.toMatch(/production|development/i);
+    }
+  });
+
+  it('says "Organisation" and "Project" while the names are not known, and never an id', () => {
     const trail = buildBreadcrumbs(parseDashboardPath(`/app/${ORG_ID}/${PROJECT_ID}/production`), {
       org: null,
       project: null,
-      environment: null,
     });
 
-    expect(trail.map((crumb) => crumb.label)).toEqual(['Organisation', 'Project', 'production']);
+    expect(trail.map((crumb) => crumb.label)).toEqual(['Organisation', 'Project']);
     const labels = JSON.stringify(trail.map((crumb) => crumb.label));
     expect(labels).not.toContain(PROJECT_ID);
     expect(labels).not.toContain(ORG_ID);
@@ -44,18 +53,13 @@ describe('the breadcrumb trail', () => {
     const trail = buildBreadcrumbs(parseDashboardPath('/app/acme/payments-api'), {
       org: null,
       project: null,
-      environment: null,
     });
 
     // The project's slug is its Project ID, which is fit to show.
     expect(trail.map((crumb) => crumb.label)).toEqual(['Organisation', 'payments-api']);
   });
 
-  it('stops at the deepest resource in the URL', () => {
-    expect(buildBreadcrumbs(parseDashboardPath(`/app/${ORG_ID}/${PROJECT_ID}`), NAMES)).toEqual([
-      { label: 'Acme', href: `/app/${ORG_ID}` },
-      { label: 'Payments API', href: `/app/${ORG_ID}/${PROJECT_ID}` },
-    ]);
+  it('stops at the project, or above it where the URL holds none', () => {
     // An organisation page holds no project, whatever names are to hand.
     expect(buildBreadcrumbs(parseDashboardPath(`/app/${ORG_ID}/members`), NAMES)).toEqual([
       { label: 'Acme', href: `/app/${ORG_ID}` },

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import { toSecretValueType } from '@xecret/core/validation';
 import { api, errorMessage, isApiError } from '@/lib/api';
@@ -50,9 +50,9 @@ import { useControlPlaneLock, usePlanLimit } from '@/components/plans/plan-entit
 import { LockedAction } from '@/components/plans/plan-lock';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import type { EnvironmentTarget } from './environment-target';
+import { shownOnHover, withHovered } from './hover-reveal';
 import { usePlaintextCache } from './use-plaintext-cache';
 import { REVEAL_DURATION_MS, useRevealAll } from './use-reveal-all';
-import type { RevealAll } from './use-reveal-all';
 import { DraftRow } from './draft-row';
 import { SecretRow } from './secret-row';
 import { useStagedChanges } from './staged-changes';
@@ -427,10 +427,12 @@ export function SecretTable({
    * the reveal window and the hover set govern what is *visible*, on one clock.
    */
   function shownValue(name: string): string | undefined {
-    const plaintext = revealAll.values?.[name];
-    if (plaintext === undefined) return undefined;
-    if (revealAll.revealed) return plaintext;
-    return hoverArmed && hoverRevealed.has(name) ? plaintext : undefined;
+    return shownOnHover({
+      plaintext: revealAll.values?.[name],
+      revealedAll: revealAll.revealed,
+      armed: hoverArmed,
+      hovered: hoverRevealed.has(name),
+    });
   }
 
   function toggleOne(name: string, checked: boolean) {
@@ -524,49 +526,7 @@ export function SecretTable({
     // metadata as two requests, so a rename rejected after the value has landed
     // counts only as `failed` while having changed the environment all the same.
     if (outcome.wrote) forgetDecrypted();
-    announce(outcome);
-  }
-
-  function announce(outcome: SaveOutcome) {
-    const wrote = outcome.created + outcome.updated;
-    const parts: string[] = [];
-    if (outcome.created > 0) parts.push(`${pluralize(outcome.created, 'secret')} created`);
-    if (outcome.updated > 0) parts.push(`${outcome.updated} updated`);
-    if (outcome.unchanged > 0) parts.push(`${outcome.unchanged} already had that value`);
-
-    if (outcome.failed === 0) {
-      toast({
-        variant: wrote === 0 ? 'info' : 'success',
-        title: wrote === 0 ? 'Nothing to save' : 'Saved',
-        ...(parts.length > 0 ? { description: `${parts.join(', ')}.` } : {}),
-      });
-      return;
-    }
-
-    // A batch the server stopped is not a batch of mistakes. Reporting "nine
-    // rows could not be saved" for one rate limit and eight rows nobody tried
-    // sends somebody hunting through nine rows for a problem that is in none of
-    // them — and the honest headline is also the actionable one: wait, save
-    // again.
-    if (outcome.rateLimited) {
-      toast({
-        variant: 'error',
-        title: 'Rate limited: the save stopped part way',
-        description: `${
-          parts.length > 0 ? `${parts.join(', ')}. ` : ''
-        }${pluralize(outcome.notAttempted, 'row')} not attempted. Everything still in the table can be saved again in a moment.`,
-      });
-      return;
-    }
-
-    toast({
-      variant: 'error',
-      title: `${pluralize(outcome.failed, 'row')} could not be saved`,
-      description:
-        parts.length > 0
-          ? `${parts.join(', ')}. The rows that failed are still in the table with the reason.`
-          : 'They are still in the table, each with the reason.',
-    });
+    toast(saveSummary(outcome));
   }
 
   const startDrafts = staged.drafts.filter((draft) => draft.placement === 'start');
@@ -621,7 +581,7 @@ export function SecretTable({
         addLock={addLock}
         importLock={importLock}
         disabled={staged.saving}
-        revealAll={revealAll}
+        revealLoading={revealAll.loading}
         onRevealAll={revealEverything}
         onHideAll={hideAll}
         anythingShown={anythingShown}
@@ -822,14 +782,12 @@ export function SecretTable({
                         ? {
                             // Only the arrival is interesting. Leaving used to
                             // hide the value again, which is the behaviour this
-                            // set exists to undo.
+                            // set exists to undo. Nothing is fetched here: the
+                            // row shows its value out of the one pull that
+                            // arming made.
                             onHoverChange: (hovering: boolean) => {
                               if (!hovering) return;
-                              setHoverRevealed((current) =>
-                                current.has(secret.name)
-                                  ? current
-                                  : new Set(current).add(secret.name),
-                              );
+                              setHoverRevealed((current) => withHovered(current, secret.name));
                             },
                           }
                         : {})}
@@ -1001,7 +959,60 @@ export function SecretTable({
   );
 }
 
-function Toolbar({
+/**
+ * What a save reported, as one toast. Shared by the stacked view, whose new
+ * keys are saved by the same batch.
+ */
+export function saveSummary(outcome: SaveOutcome): {
+  variant: 'success' | 'info' | 'error';
+  title: string;
+  description?: string;
+} {
+  const wrote = outcome.created + outcome.updated;
+  const parts: string[] = [];
+  if (outcome.created > 0) parts.push(`${pluralize(outcome.created, 'secret')} created`);
+  if (outcome.updated > 0) parts.push(`${outcome.updated} updated`);
+  if (outcome.unchanged > 0) parts.push(`${outcome.unchanged} already had that value`);
+
+  if (outcome.failed === 0) {
+    return {
+      variant: wrote === 0 ? 'info' : 'success',
+      title: wrote === 0 ? 'Nothing to save' : 'Saved',
+      ...(parts.length > 0 ? { description: `${parts.join(', ')}.` } : {}),
+    };
+  }
+
+  // A batch the server stopped is not a batch of mistakes. Reporting "nine
+  // rows could not be saved" for one rate limit and eight rows nobody tried
+  // sends somebody hunting through nine rows for a problem that is in none of
+  // them — and the honest headline is also the actionable one: wait, save
+  // again.
+  if (outcome.rateLimited) {
+    return {
+      variant: 'error',
+      title: 'Rate limited: the save stopped part way',
+      description: `${
+        parts.length > 0 ? `${parts.join(', ')}. ` : ''
+      }${pluralize(outcome.notAttempted, 'row')} not attempted. Everything still in the table can be saved again in a moment.`,
+    };
+  }
+
+  return {
+    variant: 'error',
+    title: `${pluralize(outcome.failed, 'row')} could not be saved`,
+    description:
+      parts.length > 0
+        ? `${parts.join(', ')}. The rows that failed are still in the table with the reason.`
+        : 'They are still in the table, each with the reason.',
+  };
+}
+
+/**
+ * The bar above the table: the filter, the controls that act on the values as
+ * a set, and Add secret. Shared by the single table and the stacked view, so
+ * the two read as one screen.
+ */
+export function Toolbar({
   query,
   onQueryChange,
   filterRef,
@@ -1009,7 +1020,7 @@ function Toolbar({
   addLock,
   importLock,
   disabled,
-  revealAll,
+  revealLoading,
   onRevealAll,
   onHideAll,
   anythingShown,
@@ -1019,6 +1030,9 @@ function Toolbar({
   hasSecrets,
   onImport,
   onExport,
+  importControl,
+  exportControl,
+  canAdd = true,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
@@ -1030,15 +1044,9 @@ function Toolbar({
   /** Every write closed while the organisation waits for a paid plan. */
   importLock: PlanBlock | null;
   disabled: boolean;
-  revealAll: RevealAll;
-  /**
-   * Reveals every environment on screen, not only `revealAll`'s own.
-   *
-   * `revealAll` is still passed whole for its loading and error state, which
-   * belong to this environment's pull — but the button must not call
-   * `revealAll.reveal` directly: on a page showing three environments that
-   * un-masked one column and left the other two masked beside it.
-   */
+  /** Whether the decryption behind "Reveal all" is still arriving. */
+  revealLoading: boolean;
+  /** Reveals every value on screen: one audited pull per environment shown. */
   onRevealAll: () => void;
   /** Masks the "Reveal all" set *and* the rows hover mode has stuck open. */
   onHideAll: () => void;
@@ -1058,6 +1066,15 @@ function Toolbar({
   hasSecrets: boolean;
   onImport?: () => void;
   onExport?: () => void;
+  /**
+   * In place of the Import button, for a screen that has to ask which
+   * environment: the stacked view's menu of environments.
+   */
+  importControl?: ReactNode;
+  /** In place of the Export button, likewise. */
+  exportControl?: ReactNode;
+  /** Whether Add secret is offered at all: not to a role that may not create. */
+  canAdd?: boolean;
 }) {
   // `null` until the first commit, which is what keeps the server's markup and
   // the browser's identical — see `useModKey`.
@@ -1101,7 +1118,7 @@ function Toolbar({
               variant={anythingShown ? 'secondary' : 'ghost'}
               size="sm"
               onClick={anythingShown ? onHideAll : onRevealAll}
-              loading={revealAll.loading && !hoverLoading}
+              loading={revealLoading && !hoverLoading}
               aria-pressed={anythingShown}
               aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'R'])}
             >
@@ -1131,39 +1148,43 @@ function Toolbar({
           </>
         ) : null}
 
-        {onImport ? (
-          <LockedAction lock={importLock}>
-            <Button variant="ghost" size="sm" onClick={onImport}>
-              <UploadIcon className="size-4" />
-              Import
+        {importControl ??
+          (onImport ? (
+            <LockedAction lock={importLock}>
+              <Button variant="ghost" size="sm" onClick={onImport}>
+                <UploadIcon className="size-4" />
+                Import
+              </Button>
+            </LockedAction>
+          ) : null)}
+        {exportControl ??
+          (onExport ? (
+            <Button variant="ghost" size="sm" onClick={onExport}>
+              <DownloadIcon className="size-4" />
+              Export
             </Button>
-          </LockedAction>
-        ) : null}
-        {onExport ? (
-          <Button variant="ghost" size="sm" onClick={onExport}>
-            <DownloadIcon className="size-4" />
-            Export
-          </Button>
-        ) : null}
+          ) : null)}
       </div>
 
-      <LockedAction lock={addLock}>
-        <Button
-          variant="primary"
-          onClick={onAddDraft}
-          disabled={disabled}
-          aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'N'])}
-        >
-          <PlusIcon className="size-4" />
-          Add secret
-          {/* On the accent fill the cap's own surface would fight the button, so
-              it borrows the foreground it sits on at reduced opacity. */}
-          <Shortcut
-            keys={['Shift', 'N']}
-            className="hidden lg:inline-flex [&>kbd]:border-transparent [&>kbd]:bg-white/15 [&>kbd]:text-current"
-          />
-        </Button>
-      </LockedAction>
+      {canAdd ? (
+        <LockedAction lock={addLock}>
+          <Button
+            variant="primary"
+            onClick={onAddDraft}
+            disabled={disabled}
+            aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'N'])}
+          >
+            <PlusIcon className="size-4" />
+            Add secret
+            {/* On the accent fill the cap's own surface would fight the button, so
+                it borrows the foreground it sits on at reduced opacity. */}
+            <Shortcut
+              keys={['Shift', 'N']}
+              className="hidden lg:inline-flex [&>kbd]:border-transparent [&>kbd]:bg-white/15 [&>kbd]:text-current"
+            />
+          </Button>
+        </LockedAction>
+      ) : null}
     </div>
   );
 }
@@ -1183,13 +1204,14 @@ function Toolbar({
  * write through the old dialog was not gated either. Deletion is where the typed
  * phrase belongs, and that is where it still is.
  */
-function SaveBar({
+export function SaveBar({
   count,
   saving,
   lock,
   isProduction,
   onDiscard,
   onSave,
+  note,
 }: {
   count: number;
   saving: boolean;
@@ -1198,6 +1220,8 @@ function SaveBar({
   isProduction: boolean;
   onDiscard: () => void;
   onSave: () => void;
+  /** What the bar says beside the count, where the screen has more to say than the default. */
+  note?: string | undefined;
 }) {
   if (count === 0) return null;
 
@@ -1216,9 +1240,10 @@ function SaveBar({
         </p>
 
         <p className="text-fg-subtle hidden text-sm sm:block">
-          {isProduction
-            ? 'Whatever reads these secrets picks the new values up on its next deploy, not immediately.'
-            : 'Each row is written separately and recorded in the audit log.'}
+          {note ??
+            (isProduction
+              ? 'Whatever reads these secrets picks the new values up on its next deploy, not immediately.'
+              : 'Each row is written separately and recorded in the audit log.')}
         </p>
 
         <span className="flex-1" />
@@ -1236,7 +1261,7 @@ function SaveBar({
   );
 }
 
-function SortableHead({
+export function SortableHead({
   label,
   active,
   direction,
@@ -1269,7 +1294,7 @@ function SortableHead({
  * button now lives inside the value header. `aria-sort` stays on whichever
  * `<th>` the sort is *about*, which is the part a screen reader reads.
  */
-function SortButton({
+export function SortButton({
   label,
   active,
   direction,

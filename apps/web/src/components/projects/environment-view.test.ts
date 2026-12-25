@@ -3,25 +3,23 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   capsuleClickIntent,
   capsuleKeyToggles,
+  defaultEnvironment,
+  environmentAddress,
   interceptCapsuleClick,
   interceptCapsuleKey,
-  LAST_ENVIRONMENT_LIMIT,
-  LAST_ENVIRONMENT_STORAGE_KEY,
-  landingEnvironment,
   listNames,
   parseEnvsParam,
-  rememberedEnvironment,
-  rememberEnvironment,
+  projectAddressEnvironment,
   resolveView,
   toggleShown,
   viewHref,
 } from './environment-view';
-import type { CapsuleClickFlags, LastEnvironmentStorage } from './environment-view';
+import type { CapsuleClickFlags } from './environment-view';
 
 /**
  * The rules behind a project's page: which environments the address shows,
- * how that is written, what a click on a capsule means, and where opening a
- * project lands.
+ * how that is written, what a click on a capsule means, and which environment
+ * a project's own address shows.
  */
 
 const env = (slug: string, sortOrder: number) => ({ slug, sortOrder });
@@ -255,97 +253,140 @@ describe('the keyboard’s Shift+click', () => {
   });
 });
 
-describe('where opening a project lands', () => {
-  it('is the environment last opened there, while it still exists', () => {
-    expect(landingEnvironment(DEFAULTS, 'production')).toBe('production');
-  });
-
-  it('is `development` when nothing is remembered, or what is remembered is gone', () => {
-    expect(landingEnvironment(DEFAULTS, null)).toBe('development');
-    expect(landingEnvironment(DEFAULTS, 'deleted-since')).toBe('development');
+describe('what a project’s own address shows', () => {
+  it('is `development`, wherever it sits in the project’s order', () => {
+    expect(defaultEnvironment(DEFAULTS)).toBe('development');
+    expect(defaultEnvironment([env('production', 0), env('development', 5)])).toBe('development');
   });
 
   it('is the first in the project’s order where there is no `development`', () => {
     const custom = [env('prod', 2), env('qa', 1), env('local', 0)];
-    expect(landingEnvironment(custom, null)).toBe('local');
-    expect(landingEnvironment(custom, 'qa')).toBe('qa');
+    expect(defaultEnvironment(custom)).toBe('local');
+    // Ties keep the listing's own order.
+    expect(defaultEnvironment([env('b', 0), env('a', 0)])).toBe('b');
   });
 
-  it('is nowhere for a project with no environments', () => {
-    expect(landingEnvironment([], 'development')).toBeNull();
+  it('is nothing for a project with no environments', () => {
+    expect(defaultEnvironment([])).toBeNull();
   });
 });
 
-describe('remembering the last environment', () => {
-  function memory(): LastEnvironmentStorage & { data: Map<string, string> } {
-    const data = new Map<string, string>();
-    return {
-      data,
-      getItem: (key) => data.get(key) ?? null,
-      setItem: (key, value) => {
-        data.set(key, value);
-      },
-    };
-  }
+describe('what an open page on the project’s address keeps showing', () => {
+  // A project with no `development`: staging first, then production.
+  const before = [env('staging', 0), env('production', 1)];
+  const calm = { settingsOpen: false, unsavedWork: false };
 
-  it('is per project, under the key the privacy policy names', () => {
-    const store = memory();
-    rememberEnvironment('project-a', 'staging', () => store);
-    rememberEnvironment('project-b', 'production', () => store);
-    expect(rememberedEnvironment('project-a', () => store)).toBe('staging');
-    expect(rememberedEnvironment('project-b', () => store)).toBe('production');
-    expect(rememberedEnvironment('project-c', () => store)).toBeNull();
-    expect([...store.data.keys()]).toEqual([LAST_ENVIRONMENT_STORAGE_KEY]);
+  it('starts on the default', () => {
+    expect(projectAddressEnvironment({ environments: before, shown: null, ...calm })).toEqual({
+      slug: 'staging',
+      gone: false,
+    });
   });
 
-  it('keeps only the most recent projects, forgetting the oldest first', () => {
-    const store = memory();
-    for (let index = 0; index <= LAST_ENVIRONMENT_LIMIT; index += 1) {
-      rememberEnvironment(`project-${index}`, 'staging', () => store);
+  it('keeps it when the display order changes and another becomes the default', () => {
+    // Staging moved to the end: production is the default for the next visit.
+    const reordered = [env('staging', 5), env('production', 1)];
+    expect(defaultEnvironment(reordered)).toBe('production');
+    for (const settingsOpen of [false, true]) {
+      expect(
+        projectAddressEnvironment({
+          environments: reordered,
+          shown: 'staging',
+          settingsOpen,
+          unsavedWork: false,
+        }),
+      ).toEqual({ slug: 'staging', gone: false });
     }
-    expect(rememberedEnvironment('project-0', () => store)).toBeNull();
-    expect(rememberedEnvironment(`project-${LAST_ENVIRONMENT_LIMIT}`, () => store)).toBe('staging');
-    const stored = JSON.parse(store.data.get(LAST_ENVIRONMENT_STORAGE_KEY)!) as object;
-    expect(Object.keys(stored)).toHaveLength(LAST_ENVIRONMENT_LIMIT);
   });
 
-  it('degrades to nothing remembered where storage is missing, throws, or holds rubbish', () => {
-    expect(rememberedEnvironment('project-a', () => null)).toBeNull();
-    const throwing: LastEnvironmentStorage = {
-      getItem: () => {
-        throw new Error('SecurityError');
-      },
-      setItem: () => {
-        throw new Error('QuotaExceededError');
-      },
-    };
-    expect(rememberedEnvironment('project-a', () => throwing)).toBeNull();
-    expect(() => rememberEnvironment('project-a', 'staging', () => throwing)).not.toThrow();
-    expect(() =>
-      rememberEnvironment('project-a', 'staging', () => {
-        throw new Error('no window');
-      }),
-    ).not.toThrow();
-
-    const store = memory();
-    store.data.set(LAST_ENVIRONMENT_STORAGE_KEY, '{not json');
-    expect(rememberedEnvironment('project-a', () => store)).toBeNull();
-    store.data.set(LAST_ENVIRONMENT_STORAGE_KEY, JSON.stringify({ 'project-a': 7 }));
-    expect(rememberedEnvironment('project-a', () => store)).toBeNull();
-    // And a write over rubbish starts afresh rather than failing.
-    rememberEnvironment('project-a', 'qa', () => store);
-    expect(rememberedEnvironment('project-a', () => store)).toBe('qa');
+  it('keeps it when a teammate adds `development`', () => {
+    const added = [...before, env('development', 2)];
+    expect(projectAddressEnvironment({ environments: added, shown: 'staging', ...calm })).toEqual({
+      slug: 'staging',
+      gone: false,
+    });
   });
 
-  it('lands where it was remembered, end to end', () => {
-    const store = memory();
-    rememberEnvironment('project-a', 'staging', () => store);
+  it('moves on to the next default once the one shown is deleted, and nothing is at stake', () => {
     expect(
-      landingEnvironment(
-        DEFAULTS,
-        rememberedEnvironment('project-a', () => store),
-      ),
-    ).toBe('staging');
+      projectAddressEnvironment({
+        environments: [env('production', 1)],
+        shown: 'staging',
+        ...calm,
+      }),
+    ).toEqual({ slug: 'production', gone: false });
+  });
+
+  it('holds a deleted one while its settings are open, or unsaved work is kept', () => {
+    const left = [env('production', 1)];
+    expect(
+      projectAddressEnvironment({
+        environments: left,
+        shown: 'staging',
+        settingsOpen: true,
+        unsavedWork: false,
+      }),
+    ).toEqual({ slug: 'staging', gone: true });
+    expect(
+      projectAddressEnvironment({
+        environments: left,
+        shown: 'staging',
+        settingsOpen: false,
+        unsavedWork: true,
+      }),
+    ).toEqual({ slug: 'staging', gone: true });
+  });
+
+  it('is nothing once the last environment is gone', () => {
+    expect(projectAddressEnvironment({ environments: [], shown: 'staging', ...calm })).toEqual({
+      slug: null,
+      gone: false,
+    });
+  });
+});
+
+describe('an environment’s address, seen from the page drawn', () => {
+  const projectHref = '/app/acme/api';
+
+  it('on the project’s own address, keeps the environment shown there on that address', () => {
+    const own = environmentAddress(href, {
+      projectHref,
+      atProjectAddress: true,
+      anchorSlug: 'development',
+    });
+    expect(own('development')).toBe(projectHref);
+    // Moving to another environment goes to its own address.
+    expect(own('staging')).toBe('/app/acme/api/staging');
+  });
+
+  it('writes a view of several from there under the project’s address, so it stays on the page', () => {
+    const own = environmentAddress(href, {
+      projectHref,
+      atProjectAddress: true,
+      anchorSlug: 'development',
+    });
+    expect(viewHref(own, DEFAULTS, 'development', ['development', 'staging', 'production'])).toBe(
+      '/app/acme/api?envs=all',
+    );
+    expect(viewHref(own, DEFAULTS, 'development', ['staging', 'production'])).toBe(
+      '/app/acme/api?envs=staging,production',
+    );
+    // A set of one is that environment on its own: the project's address for
+    // the one it shows, its own address for any other.
+    expect(viewHref(own, DEFAULTS, 'development', ['development'])).toBe(projectHref);
+    expect(viewHref(own, DEFAULTS, 'development', ['staging'])).toBe('/app/acme/api/staging');
+  });
+
+  it('on an environment’s own address, is every environment’s own address', () => {
+    const own = environmentAddress(href, {
+      projectHref,
+      atProjectAddress: false,
+      anchorSlug: 'development',
+    });
+    expect(own('development')).toBe('/app/acme/api/development');
+    expect(viewHref(own, DEFAULTS, 'development', ['development', 'staging'])).toBe(
+      '/app/acme/api/development?envs=development,staging',
+    );
   });
 });
 

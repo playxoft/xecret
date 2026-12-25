@@ -9,7 +9,9 @@ import {
   ENVIRONMENT_SETTINGS_SECTIONS,
   environmentSettingsSectionFromPath,
   environmentSettingsSectionFromQuery,
+  ENVIRONMENT_SETTINGS_ENV_PARAM,
   parseDashboardPath,
+  settingsEnvironmentFromQuery,
   withEnvironmentSettings,
   withQuery,
 } from './paths';
@@ -504,5 +506,34 @@ describe('an environment’s settings address', () => {
     for (const segments of [['nonsense'], ['policy', 'extra'], ['Policy'], ['']]) {
       expect(environmentSettingsSectionFromPath(segments), segments.join('/')).toBeNull();
     }
+  });
+});
+
+describe('whose settings the address names', () => {
+  const at = (search: string) => ({ pathname: '/app/acme/api/production', search, hash: '' });
+  const offered = [{ slug: 'development' }, { slug: 'staging' }, { slug: 'production' }];
+
+  it('is an environment on offer, else the one the dialog opens on', () => {
+    expect(settingsEnvironmentFromQuery('staging', offered, 'production')).toBe('staging');
+    expect(settingsEnvironmentFromQuery(null, offered, 'production')).toBe('production');
+    expect(settingsEnvironmentFromQuery('', offered, 'production')).toBe('production');
+    // One since deleted, or never there, opens on one that exists.
+    expect(settingsEnvironmentFromQuery('deleted', offered, 'production')).toBe('production');
+    expect(ENVIRONMENT_SETTINGS_ENV_PARAM).toBe('settingsEnv');
+  });
+
+  it('is written with the section, taken off with `null`, kept when not mentioned, and closed with it', () => {
+    expect(withEnvironmentSettings(at('?envs=all'), 'general', 'staging')).toBe(
+      '/app/acme/api/production?envs=all&settings=general&settingsEnv=staging',
+    );
+    expect(withEnvironmentSettings(at('?settings=general&settingsEnv=staging'), 'policy')).toBe(
+      '/app/acme/api/production?settings=policy&settingsEnv=staging',
+    );
+    expect(
+      withEnvironmentSettings(at('?settings=general&settingsEnv=staging'), 'general', null),
+    ).toBe('/app/acme/api/production?settings=general');
+    expect(
+      withEnvironmentSettings(at('?envs=all&settings=general&settingsEnv=staging'), null),
+    ).toBe('/app/acme/api/production?envs=all');
   });
 });

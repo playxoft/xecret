@@ -147,6 +147,14 @@ export interface Draft {
    * the row as it was.
    */
   confirmCrossing?: true | undefined;
+  /**
+   * The same for the other environments a row writes to, by slug: where the
+   * server warned that this row's template would make production read from an
+   * environment that is not, and the row shows that warning under the box,
+   * saving again confirms the link there, and only there. Dropped the moment
+   * the row is edited.
+   */
+  confirmCrossingIn?: Readonly<Record<string, true>> | undefined;
   /** From the last save attempt; cleared as soon as the row is edited again. */
   error: DraftError | null;
 }
@@ -857,6 +865,7 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
           error: null,
           failedIn: undefined,
           confirmCrossing: undefined,
+          confirmCrossingIn: undefined,
         };
       }),
     );
@@ -868,7 +877,14 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
         draft.id === id
           ? // The stale error is dropped on any edit: leaving "already exists"
             // under a name the user has since changed is worse than no message.
-            { ...draft, ...patch, error: null, failedIn: undefined, confirmCrossing: undefined }
+            {
+              ...draft,
+              ...patch,
+              error: null,
+              failedIn: undefined,
+              confirmCrossing: undefined,
+              confirmCrossingIn: undefined,
+            }
           : draft,
       ),
     );
@@ -1309,6 +1325,8 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
           const offscreen: string[] = [];
           /** Whether any box on this row was given up on rather than refused. */
           let skipped = false;
+          /** Where the server's crossing warning was just shown; the next save confirms there. */
+          const crossingWarnedIn: Record<string, true> = {};
 
           for (const target of draftTargets(draft)) {
             if (rateLimited) {
@@ -1335,8 +1353,13 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
               continue;
             }
 
+            const confirmedThere = draft.confirmCrossingIn?.[target.slug] === true;
             try {
-              await environment.io.create({ ...shared, value: target.value });
+              await environment.io.create({
+                ...shared,
+                value: target.value,
+                ...(confirmedThere ? { confirmCrossesProtection: true } : {}),
+              });
               // Claimed there too, so a later row in this same batch cannot try
               // the same name against the same environment.
               targetClaims.find((entry) => entry.slug === target.slug)?.claimed.add(name);
@@ -1344,10 +1367,19 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
               outcome.wrote = true;
             } catch (cause) {
               survivingValues[target.slug] = target.value;
-              // The message only — `describeWriteFailure` maps the API's error
-              // to a sentence and never reads a response body. See the note at
-              // the top of `lib/api.ts` about why that matters here.
-              failedIn[target.slug] = describeWriteFailure(cause, environment.name).message;
+              // The server's warning about linking production, said under that
+              // environment's box with the way on, as this environment's own
+              // write says it: the next save confirms the link there.
+              const warning = protectionCrossingWarning(cause);
+              if (warning !== null && !confirmedThere) {
+                failedIn[target.slug] = `${warning} ${CONFIRM_CROSSING_HINT}`;
+                crossingWarnedIn[target.slug] = true;
+              } else {
+                // The message only — `describeWriteFailure` maps the API's error
+                // to a sentence and never reads a response body. See the note at
+                // the top of `lib/api.ts` about why that matters here.
+                failedIn[target.slug] = describeWriteFailure(cause, environment.name).message;
+              }
               if (isRateLimited(cause)) rateLimited = true;
             }
           }
@@ -1378,6 +1410,8 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
             // Kept only when the warning was shown by this save: a confirmed
             // save that failed for some other reason starts the question over.
             confirmCrossing: crossingWarned ? true : undefined,
+            confirmCrossingIn:
+              Object.keys(crossingWarnedIn).length === 0 ? undefined : crossingWarnedIn,
             error:
               offscreenMessage === null
                 ? hereProblem

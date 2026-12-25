@@ -10,12 +10,14 @@ import { cn } from '@/lib/cn';
 import { formatAbsoluteTime, formatRelativeTime, toIsoString } from '@/lib/format';
 import {
   AlertTriangleIcon,
+  BracesIcon,
   Button,
   CheckIcon,
   CopyIcon,
   EyeIcon,
   EyeOffIcon,
   InfoIcon,
+  NoteIcon,
   PencilIcon,
   PlusIcon,
   Popover,
@@ -29,6 +31,13 @@ import {
 import { policyProblem, valueWarning } from '@/components/policies/policy-checks';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
 import { Actor } from './actor';
+import {
+  JSON_VIEW_LINES,
+  jsonEditToDraft,
+  lineCount,
+  looksLikeJson,
+  prettyJson,
+} from './json-view';
 import { NOTE_STATE_COPY, noteEditable, RETIRED_KEY_NOTE_COPY } from './note-state';
 import { TemplateReferenceList } from './template-reference-list';
 import type { NoteState, SecretSummary } from './types';
@@ -79,6 +88,25 @@ import type { NoteState, SecretSummary } from './types';
  * The copy button writes straight to the clipboard without putting the value on
  * screen or starting a reveal window. The common case is pasting into a
  * terminal, and displaying it on the way there is exposure that buys nothing.
+ *
+ * ── A JSON value can be read formatted ──
+ * Where the value is JSON, by its declared type or because it parses as an
+ * object or an array, the bar offers to show it formatted in place: indented,
+ * one member a line, in a box with a handle in its bottom-right corner that
+ * drags it taller (and wider, as far as the column allows). Formatting is a
+ * view and never a write: it changes only whitespace between tokens, never a
+ * string or a number (see `json-view.ts`), and in the editor a formatted view
+ * left alone, or changed only in its whitespace, is the stored value byte for
+ * byte, so nothing is dirty and nothing is saved; a real change to a value
+ * stored on one line is saved on one line. Showing it formatted on a masked
+ * value is a reveal, made through the same audited read the eye makes, and it
+ * masks with it.
+ *
+ * ── One bar for every view ──
+ * The actions float over the field on hover and focus, in the single
+ * environment's table and on each environment's line of a stacked row alike.
+ * Every field has its own bar, so hovering one line raises that line's
+ * controls and no other.
  */
 
 /**
@@ -118,10 +146,31 @@ export interface ValueFieldProps {
   isProduction?: boolean | undefined;
   /**
    * What to say where there is no such secret. The default states a fact the
-   * caller may not be able to support: see `EnvironmentGridCell`, which cannot
-   * say "not set" about an environment it has read only the first page of.
+   * caller may not be able to support: see `ComparedValue`, which cannot say
+   * "not set" about an environment it has read only the first page of.
    */
   missingLabel?: string | undefined;
+  /**
+   * The key's declared type, as a control, drawn between the environment's
+   * label and the value: each environment's line in a stacked row declares
+   * its own, since the same key can be an integer in one environment and text
+   * in another. Absent in the single table, where the type sits beside the
+   * name.
+   */
+  typeControl?: ReactNode;
+  /**
+   * Said beside the environment's name on its label: that its values are
+   * locked, or that the server can read them. Only drawn with `environment`.
+   */
+  labelAdornment?: ReactNode;
+  /**
+   * The environment, named in the accessible names of this field's controls
+   * ("Reveal the value of API_KEY in Staging") and in its details, without a
+   * label drawn: for a field whose environment is named elsewhere on its line.
+   * Several lines of one key each carry an eye, and "Reveal the value of
+   * API_KEY" three times over is three buttons nobody can tell apart.
+   */
+  environmentName?: string | undefined;
   /**
    * Lets the reader write the value that is not there yet.
    *
@@ -172,8 +221,8 @@ export interface ValueFieldProps {
   onCommit: () => void;
   /**
    * Renders Save beside Cancel, once there is something to save. Present only
-   * for a field that writes on its own, such as a cell of the side-by-side editor,
-   * which no save bar speaks for.
+   * for a field that writes on its own, such as an environment's line in a
+   * stacked row, which no save bar speaks for.
    */
   saveLabel?: string | undefined;
   saving?: boolean | undefined;
@@ -200,8 +249,8 @@ export interface ValueFieldProps {
   noteError?: string | null | undefined;
   /**
    * Told whether a note is being typed and not yet saved, for a caller whose
-   * unsaved-changes guard has to speak for it: the side-by-side editor, where
-   * a note in production waits for a confirmation.
+   * unsaved-changes guard has to speak for it: an environment's line in a
+   * stacked row, where a note in production waits for a confirmation.
    */
   onNoteDirtyChange?: ((dirty: boolean) => void) | undefined;
 
@@ -209,8 +258,9 @@ export interface ValueFieldProps {
   /** Absent where this field offers no delete of its own. */
   onDelete?: (() => void) | undefined;
   /**
-   * More controls for the floating bar, after Delete: the side-by-side editor's
-   * "Copy to another environment". Drawn only where there is a stored value.
+   * More controls for the bar, after Delete: "Copy to another environment" on
+   * an environment's line in a stacked row. Drawn only where there is a stored
+   * value.
    */
   extraActions?: ReactNode;
 }
@@ -222,6 +272,9 @@ export function ValueField({
   environment,
   isProduction: isProductionProp,
   missingLabel,
+  typeControl,
+  labelAdornment,
+  environmentName: namedEnvironment,
   creatable = false,
   disabled,
   revealed: external,
@@ -305,12 +358,13 @@ export function ValueField({
     if (value !== null) forget();
   }
 
-  const reveal = useCallback(async () => {
+  /** Shows the value, through the audited read where it is not held yet. Whether it is shown. */
+  const reveal = useCallback(async (): Promise<boolean> => {
     setRevealError(null);
 
     if (value !== null) {
       setShown(true);
-      return;
+      return true;
     }
 
     setLoading(true);
@@ -318,8 +372,10 @@ export function ValueField({
       const plaintext = await onReveal();
       setValue(plaintext);
       setShown(true);
+      return true;
     } catch (cause) {
       setRevealError(errorMessage(cause));
+      return false;
     } finally {
       setLoading(false);
     }
@@ -494,6 +550,64 @@ export function ValueField({
    */
   const held = external ?? value;
 
+  // ── The formatted view of a JSON value ──
+  //
+  // `jsonOpen` is whether it was asked for. On a value at rest it shows the
+  // value on screen formatted, and goes when that value does: masked by the
+  // eye, by "Hide all", by the window or by a hidden tab, so nothing formatted
+  // outlives the reveal it came from. Adjusted during render, as the version
+  // and forget checks above are, so a masked value is never painted formatted.
+  //
+  // In the editor it is `jsonView`: the value as it was when the view opened,
+  // and the text the view holds now. What the editor's caller is handed is
+  // `jsonEditToDraft` of the two, which is the stored value itself until
+  // somebody edits. When the draft changes under the view (the seed landing,
+  // a reset), the view is opened again on the new draft.
+  const [jsonOpen, setJsonOpen] = useState(false);
+  const [jsonView, setJsonView] = useState<{ source: string; text: string } | null>(null);
+  if (jsonOpen && !editing && displayed === null) setJsonOpen(false);
+  const wantsJsonView = editing && jsonOpen;
+  if (!wantsJsonView && jsonView !== null) {
+    setJsonView(null);
+  } else if (
+    wantsJsonView &&
+    (jsonView === null || jsonEditToDraft(jsonView.source, jsonView.text) !== draft)
+  ) {
+    setJsonView({ source: draft, text: prettyJson(draft) ?? draft });
+  }
+  /** Whether the bar offers the formatted view at all. */
+  const offersJson =
+    secret !== null || editing
+      ? valueType === 'json' ||
+        (editing
+          ? jsonOpen || looksLikeJson(draft)
+          : displayed !== null && looksLikeJson(displayed))
+      : false;
+  /** The formatted text on screen for a value at rest, or `null`. */
+  const formatted =
+    !editing && jsonOpen && displayed !== null ? (prettyJson(displayed) ?? displayed) : null;
+
+  /**
+   * Opens or closes the formatted view. Opening it on a masked value reveals
+   * it first, through the same audited read as the eye: formatting a value is
+   * reading it.
+   */
+  async function toggleJson() {
+    if (jsonOpen) {
+      setJsonOpen(false);
+      return;
+    }
+    if (!editing && displayed === null && !(await reveal())) return;
+    setJsonOpen(true);
+  }
+
+  /** A keystroke in the formatted editor, handed on as the value it means. */
+  function changeJsonView(text: string) {
+    if (jsonView === null) return;
+    setJsonView({ source: jsonView.source, text });
+    onDraftChange(jsonEditToDraft(jsonView.source, text));
+  }
+
   // Checked as you type, against the same module the server checks against on
   // write. This copy exists so the failure arrives while the value is still on
   // screen and fixable; the server's copy is the one that is load-bearing.
@@ -549,7 +663,10 @@ export function ValueField({
     // at this form. Reading it as one swallows the candidate and acts on a value
     // the composition had not finished writing.
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Enter' && !event.shiftKey) {
+    // In the formatted view a line break is the ordinary thing to type, so
+    // Enter types one there, and saving takes Ctrl/Cmd+Enter.
+    const formattedEnter = jsonView !== null && !(event.metaKey || event.ctrlKey);
+    if (event.key === 'Enter' && !event.shiftKey && !formattedEnter) {
       // Enter saves. The value is the end of the row — there is nothing after it
       // to move on to — so the key that means "done" everywhere else in a form
       // means it here too. Ctrl/Cmd+Enter still does, from anywhere.
@@ -607,11 +724,17 @@ export function ValueField({
     onEditCancel();
   }
 
+  /** The environment this field belongs to, by name, where it is said anywhere on its line. */
+  const environmentName = environment?.name ?? namedEnvironment;
+  /** The key as the controls name it: with its environment where one is named. */
+  const subject =
+    environmentName === undefined ? secretName : `${secretName} in ${environmentName}`;
+
   const details =
     secret !== null && onNoteChange !== undefined ? (
       <FieldDetails
         secret={secret}
-        {...(environment === undefined ? {} : { environmentName: environment.name })}
+        {...(environmentName === undefined ? {} : { environmentName })}
         note={note ?? null}
         noteState={noteState}
         noteFromRetiredKey={noteFromRetiredKey}
@@ -620,23 +743,487 @@ export function ValueField({
         noteError={noteError}
         {...(onNoteDirtyChange === undefined ? {} : { onDirtyChange: onNoteDirtyChange })}
         disabled={disabled}
+        // Beside an environment's name, on a stacked line, it is that
+        // environment's note button: the single table's note mark sits on the
+        // key, and a line has none of its own.
+        asNote={environment !== undefined}
       />
     ) : null;
+
+  // ── The controls of the floating bar ──
+
+  const revealButton =
+    secret === null ? null : (
+      <Tooltip content={isRevealed ? 'Hide' : 'Reveal'}>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-8"
+          onClick={isRevealed ? mask : reveal}
+          // An externally-supplied value is cleared by the control that
+          // supplied it, so this row's own toggle has nothing to do.
+          disabled={loading || external !== undefined}
+          // No `aria-pressed` beside a label that already toggles: it
+          // would be announced as "Hide the value of X, pressed", which
+          // states the same fact twice and in opposite directions.
+          aria-label={
+            isRevealed ? `Hide the value of ${subject}` : `Reveal the value of ${subject}`
+          }
+        >
+          {loading ? (
+            <Spinner className="size-4.5" label={null} />
+          ) : isRevealed ? (
+            <EyeOffIcon className="size-4.5" />
+          ) : (
+            <EyeIcon className="size-4.5" />
+          )}
+        </Button>
+      </Tooltip>
+    );
+
+  const copyButton =
+    secret === null ? null : (
+      <Tooltip content={copyState === 'copied' ? 'Copied' : 'Copy'}>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-8"
+          onClick={copy}
+          disabled={copyState === 'copying'}
+          aria-label={`Copy the value of ${subject} to the clipboard`}
+        >
+          {copyState === 'copied' ? (
+            <CheckIcon className="text-success-text size-4.5" />
+          ) : copyState === 'copying' ? (
+            <Spinner className="size-4.5" label={null} />
+          ) : (
+            <CopyIcon className="size-4.5" />
+          )}
+        </Button>
+      </Tooltip>
+    );
+
+  const editButton =
+    secret === null || editing ? null : (
+      <Tooltip content="Edit">
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-8"
+          onClick={() => onEditOpen(held ?? undefined)}
+          disabled={disabled}
+          aria-label={`Edit the value of ${subject}`}
+        >
+          <PencilIcon className="size-4.5" />
+        </Button>
+      </Tooltip>
+    );
+
+  const jsonButton = offersJson ? (
+    <Tooltip content={jsonOpen ? 'Collapse the formatted JSON' : 'Show formatted JSON'}>
+      <Button
+        size="icon"
+        variant="ghost"
+        className={cn('size-8', jsonOpen && 'text-accent-text')}
+        onClick={() => void toggleJson()}
+        // Not while the editor's seed is still arriving: there is nothing
+        // to format yet, and the view would open on the empty box.
+        disabled={loading || (editing && prefilling)}
+        aria-label={
+          jsonOpen
+            ? `Collapse the formatted JSON of ${subject}`
+            : `Show ${subject} as formatted JSON`
+        }
+      >
+        <BracesIcon className="size-4.5" />
+      </Button>
+    </Tooltip>
+  ) : null;
+
+  // The badge, made a door: the chip naming the current version is what a
+  // person clicks to ask what the previous ones were. The visible label opens
+  // the accessible name, so "click v3" works for somebody driving this by
+  // voice.
+  const historyChip =
+    secret === null ? null : (
+      <Tooltip content="Version history">
+        <button
+          type="button"
+          onClick={onHistory}
+          aria-label={`v${secret.version}: version history of ${subject}`}
+          className={cn(
+            'border-line bg-canvas-inset text-fg-muted inline-flex h-7 cursor-pointer items-center rounded-full border px-2.5 text-sm font-medium transition-colors',
+            'hover:border-accent-line hover:bg-accent-tint hover:text-accent-text',
+          )}
+        >
+          v{secret.version}
+        </button>
+      </Tooltip>
+    );
+
+  const deleteButton =
+    secret !== null && onDelete ? (
+      <Tooltip content="Delete">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="text-fg-muted hover:text-danger-text size-8"
+          disabled={disabled}
+          onClick={onDelete}
+          aria-label={`Delete ${subject}`}
+        >
+          <TrashIcon className="size-4.5" />
+        </Button>
+      </Tooltip>
+    ) : null;
+
+  // Only once there is something to keep or throw away. An editor nobody has
+  // typed into needs no exit: clicking away closes it. Rendered even where
+  // the secret has gone (a listing that reloaded without it, or failed),
+  // because an editor holding typed work must always have a way out of it.
+  const commitControls =
+    editing && dirty ? (
+      <>
+        {saveLabel !== undefined ? (
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-8"
+            onClick={onCommit}
+            loading={saving}
+            disabled={disabled || prefilling || blocked}
+          >
+            {saveLabel}
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8"
+          onClick={cancel}
+          disabled={disabled || saving}
+          aria-label={`Discard the change to ${subject}`}
+        >
+          Cancel
+        </Button>
+      </>
+    ) : null;
+
+  /**
+   * Shown for a pointer on hover, and for everything else the moment focus
+   * lands in this field, which is what a tap does, so this is not a
+   * mouse-only affordance. An open panel keeps its trigger on screen:
+   * anchoring a popover to something invisible is how a panel ends up
+   * floating in space.
+   */
+  const shownOnHoverOrFocus = cn(
+    'pointer-events-none opacity-0',
+    'group-hover/field:pointer-events-auto group-hover/field:opacity-100',
+    'group-focus-within/field:pointer-events-auto group-focus-within/field:opacity-100',
+    'has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100',
+  );
+
+  const floatingBar =
+    secret === null && !(editing && dirty) ? null : (
+      <div
+        // Clicking a control here must not move focus out of the editor:
+        // Safari and Firefox do not focus a button on click, so the blur
+        // would arrive with no `relatedTarget` to recognise and the box
+        // would close under the click. Keeping the caret where it is also
+        // means Copy and Show do not interrupt what the user was typing.
+        onMouseDown={(event) => event.preventDefault()}
+        className={cn(
+          // Floating, so it costs the row no height at all and the table
+          // stays one line per secret.
+          //
+          // The gap between the bar and the field is this element's
+          // padding rather than a margin, so the hoverable area runs
+          // unbroken from one to the other. As a margin it was a four-pixel
+          // dead zone that dropped the hover halfway to the button the
+          // user was reaching for.
+          'absolute bottom-full left-0 z-20 pb-1 transition-opacity',
+          // On a coarse pointer there is no hover, and the only thing that
+          // could raise a floating bar is focus, which on this field means
+          // tapping the value, which decrypts it. That would leave a phone
+          // with no way to *copy* a secret without first putting it on
+          // screen, and would make every tap an audited read. So on touch
+          // the bar is simply part of the row: always there, in the flow,
+          // over nothing.
+          'pointer-coarse:static pointer-coarse:z-auto pointer-coarse:mb-1 pointer-coarse:pb-0',
+          'pointer-coarse:pointer-events-auto pointer-coarse:opacity-100',
+          dirty ? 'opacity-100' : shownOnHoverOrFocus,
+        )}
+      >
+        {/* `--line-strong`, not `--line`: this is a surface floating over
+            another surface of the same colour, and its edge is the only
+            thing saying where one ends and the other begins.
+
+            32px targets rather than 28px. The bar is transient (it appears
+            under the pointer and goes away again), so every pixel of a
+            control here is a pixel the pointer does not have to travel back
+            for, and Reveal, Copy and Delete sitting a few pixels apart at
+            28px is how the wrong one gets pressed. Still under the 36px the
+            rest of the row uses: this floats over the field above it and
+            has to stay smaller than the thing it covers. */}
+        <div className="border-line-strong bg-surface shadow-overlay flex items-center gap-0.5 rounded-lg border p-0.5">
+          {secret === null ? (
+            jsonButton
+          ) : (
+            <>
+              {revealButton}
+              {copyButton}
+              {editButton}
+              {jsonButton}
+              {historyChip}
+              {/* Only one of the two ever renders: with an environment label
+                  present the details belong beside it, not out here. */}
+              {environment === undefined ? details : null}
+              {deleteButton}
+              {extraActions}
+            </>
+          )}
+
+          {commitControls !== null ? (
+            <>
+              {secret === null ? null : (
+                <span aria-hidden="true" className="bg-line mx-0.5 h-5 w-px" />
+              )}
+              {commitControls}
+            </>
+          ) : null}
+        </div>
+      </div>
+    );
+
+  let box: ReactNode;
+  if (editing) {
+    // One textarea whether or not the view is formatted, so turning the view
+    // on or off changes what it holds and how it is drawn, and never which
+    // element has the focus: a box replaced under the caret would blur, and an
+    // editor nobody has typed into closes on blur.
+    const formattedEditor = jsonView !== null;
+    box = (
+      <div className="relative">
+        <Textarea
+          value={formattedEditor ? jsonView.text : draft}
+          onChange={(event) =>
+            formattedEditor ? changeJsonView(event.target.value) : onDraftChange(event.target.value)
+          }
+          onKeyDown={handleKeyDown}
+          onBlur={handleBlur}
+          disabled={disabled || saving}
+          // Read-only rather than disabled while the seed is in flight: a
+          // disabled control cannot hold focus, so `autoFocus` would be
+          // dropped and the click that opened the editor would not put a
+          // cursor in it. This way the caret is already there when the
+          // value lands.
+          readOnly={prefilling}
+          rows={formattedEditor ? jsonRows(jsonView.text) : 1}
+          // Lines of formatted JSON are not wrapped: the indentation is the
+          // structure, and a wrapped line would read as a deeper level.
+          wrap={formattedEditor ? 'off' : undefined}
+          placeholder={prefilling ? 'Loading the current value…' : `Value for ${subject}`}
+          aria-label={
+            formattedEditor ? `Value of ${subject}, formatted as JSON` : `Value of ${subject}`
+          }
+          // What the key beside this hands focus to when Enter is
+          // pressed in it. See `goToValue` in `SecretRow`.
+          data-value-editor=""
+          aria-busy={prefilling || undefined}
+          aria-invalid={problem !== null ? true : undefined}
+          aria-describedby={problem !== null ? messageId : undefined}
+          // Every assistant that could copy this value somewhere else is
+          // off: autocomplete would offer it back on another form, and a
+          // spell checker on some platforms sends its input to a service.
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          className={cn(
+            formattedEditor
+              ? JSON_BOX
+              : cn(
+                  // Grows downwards to fit what is in it
+                  // (`field-sizing-content` where the browser has it) and
+                  // never sideways. Capped, because a 40-line JSON blob must
+                  // not push the rest of the table off the screen; past the
+                  // cap it scrolls. The cap is also how far the grabber in
+                  // the corner can be dragged (`max-height` clamps a dragged
+                  // height as surely as a grown one), so it is set at about a
+                  // dozen lines rather than four: far enough to be worth
+                  // dragging, short enough to leave the table underneath. A
+                  // JSON value has the formatted view for more than that.
+                  //
+                  // `resize-y` is `Textarea`'s own default and is kept: the
+                  // grabber in the bottom-right corner is how a value taller
+                  // than the cap gets looked at all at once. Vertical only:
+                  // dragging this wider would drag it over the key column.
+                  //
+                  // `w-full` and `break-all` together hold the width still:
+                  // the box is as wide as the column and a long token wraps
+                  // inside it rather than scrolling sideways under the
+                  // cursor.
+                  //
+                  // `block` is load-bearing. A textarea is inline-block by
+                  // default, so it sits on its parent's text baseline and the
+                  // line box keeps room for descenders *under* it: four or
+                  // five pixels of empty space that belong to no element and
+                  // cannot be seen. The row is `h-14` against a 36px field
+                  // and 20px of cell padding, exactly full, so those few
+                  // pixels were enough to push every row taller the moment
+                  // its value was clicked. The masked box never did it
+                  // because `flex` is block-level.
+                  //
+                  // `py-[7px]`, not `py-1.5`: 20px of line in a 36px box with
+                  // 1px borders leaves 14px to split, and 6px each would leave
+                  // the box 34px and let `min-h-9` make up the difference at
+                  // the bottom. A textarea top-aligns its text, so that lands
+                  // as two pixels of text sat too high. Seven each is exact,
+                  // and it keeps this box and the one it replaces the same
+                  // height at every line count rather than only at one.
+                  'block field-sizing-content max-h-64 min-h-9 w-full px-2.5 py-[7px] font-mono text-sm leading-5 break-all',
+                  // Focus lands on the border this box already has, rather
+                  // than on a ring drawn outside it. The app-wide
+                  // `:focus-visible` outline is 2px with a 2px offset, which
+                  // around a field sat directly under the pointer reads as
+                  // the box jumping four pixels bigger on every side the
+                  // instant it is clicked, and it draws a second line around
+                  // a control whose own line is the only thing saying it is a
+                  // control. `--accent` against `--line-control` is a large
+                  // enough step to be unmistakable without adding anything to
+                  // the layout.
+                  'focus-visible:border-accent focus-visible:outline-none',
+                ),
+            problem !== null && 'border-danger',
+          )}
+          autoFocus={justOpened}
+        />
+        {prefilling ? (
+          <span className="absolute top-2 right-2.5">
+            <Spinner className="size-4.5" label={null} />
+          </span>
+        ) : null}
+      </div>
+    );
+  } else if (secret === null) {
+    const label = missingLabel ?? `Not set in ${environment?.name ?? 'this environment'}`;
+    // Dashed either way: there is nothing stored here. A button when the
+    // caller says one may be written, because a view of several environments
+    // exists to *work* in, and the most common thing to want from an empty box
+    // is to fill it: reading "Not set in Staging" and having to go to Staging
+    // to act on it is the long way round.
+    box = creatable ? (
+      <button
+        type="button"
+        onClick={() => onEditOpen()}
+        disabled={disabled}
+        className={cn(
+          'border-line-control text-fg-subtle hover:border-fg-subtle hover:text-fg-muted',
+          'bg-canvas-inset/60 flex min-h-9 w-full cursor-text items-center gap-1.5 rounded-md border border-dashed px-2.5 py-[7px] text-left text-sm leading-5 transition-colors',
+          'disabled:cursor-not-allowed disabled:opacity-60',
+        )}
+      >
+        <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
+      </button>
+    ) : (
+      <div className="border-line-subtle bg-canvas-inset/60 text-fg-subtle flex h-9 w-full items-center rounded-md border border-dashed px-2.5 text-sm leading-5">
+        <span className="truncate">{label}</span>
+      </div>
+    );
+  } else if (formatted !== null) {
+    // The value on screen, formatted. Read-only: the pencil edits, and a
+    // click here selects text rather than opening the editor, which is what
+    // somebody reading a long document expects of it.
+    box = <FormattedJson text={formatted} label={`Value of ${subject}, formatted as JSON`} />;
+  } else {
+    // The field itself is the edit affordance. Clicking a value is the thing
+    // people try first, and a box that looks like an input and does nothing
+    // when clicked is a bug report waiting to happen.
+    //
+    // No `aria-label`: it would become the button's whole accessible name and
+    // the value inside it would never be announced, so a screen reader user
+    // could reveal a secret and still have no way to read it. The name is
+    // built from the content instead.
+    box = (
+      <button
+        ref={displayRef}
+        type="button"
+        onClick={() => onEditOpen(held ?? undefined)}
+        disabled={disabled}
+        className={cn(
+          // `--line-control`, matching every other field on this screen: the
+          // border is the only thing saying a box is here.
+          //
+          // `min-h-9`: a value too long for one line costs *height*. The
+          // width is the column's, it is the same on every row, and no state
+          // this field can be in changes it. See the `table-fixed` note in
+          // `SecretTable` for the other half of that.
+          'border-line-control bg-canvas-inset hover:border-fg-subtle flex min-h-9 w-full cursor-text items-center rounded-md border px-2.5 py-[7px] text-left transition-colors',
+          'disabled:cursor-not-allowed disabled:opacity-60',
+        )}
+      >
+        {isRevealed ? (
+          <>
+            <span className="sr-only">Value of {subject}, revealed. Click to edit: </span>
+            {/* `break-all`, because the thing being wrapped is a token: there
+                is no word boundary in a 64-character key, and `break-word`
+                would leave the whole of it on a line of its own, overflowing
+                sideways, which is the one thing this field may never do.
+                Capped at three lines; past that it is not being read, and
+                the editor, or a JSON value's formatted view, is where a
+                value that long gets looked at properly. Newlines are kept,
+                so a PEM block reads as a PEM block and not as one run-on
+                line. */}
+            <code className="text-fg line-clamp-3 min-w-0 flex-1 font-mono text-sm leading-5 break-all whitespace-pre-wrap">
+              {displayed}
+            </code>
+            {revealedWarning !== null ? (
+              // A `title` rather than a tooltip: this sits inside the button
+              // that opens the editor, and a second interactive trigger
+              // nested in it would be a control inside a control.
+              <span
+                className="text-warning-text ml-2 flex shrink-0 items-center self-start"
+                title={revealedWarning}
+              >
+                <AlertTriangleIcon aria-hidden="true" className="size-4" />
+                <span className="sr-only">{revealedWarning}</span>
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              className="text-fg-subtle min-w-0 flex-1 truncate font-mono text-sm leading-5 tracking-[0.14em] select-none"
+            >
+              {MASK}
+            </span>
+            {/* The mask is decorative; this is what the value "is" until
+                revealed. Eighteen bullets read aloud tell nobody anything. */}
+            <span className="sr-only">
+              Value of {subject} is hidden. Click to reveal and edit it.
+            </span>
+          </>
+        )}
+      </button>
+    );
+  }
 
   return (
     <div
       ref={fieldRef}
       className={cn(
         // The group is the *field*, not the row. With environments stacked in
-        // one cell there is a bar per field, and keying them all off the row
-        // would raise every one of them at once — each covering the field above
-        // it. Hovering a value raises that value's bar and no other.
+        // one row there is a bar per field, and keying them all off the row
+        // would raise every one of them at once. Hovering a value raises that
+        // value's controls and no other.
         'group/field flex min-w-0 flex-col gap-1',
-        // Room for the bar to sit in, once it is pinned there by an unsaved
-        // change. Floating over the field above is fine for a bar that comes and
-        // goes under the pointer; one that stays would hide a value being
-        // read beside it for as long as the edit lasts. Not needed where the
-        // bar is in the flow already — see the coarse-pointer note below.
+        // Room for the floating bar to sit in, once it is pinned there by an
+        // unsaved change. Floating over the field above is fine for a bar that
+        // comes and goes under the pointer; one that stays would hide a value
+        // being read beside it for as long as the edit lasts. Not needed where
+        // the bar is in the flow already, on a coarse pointer.
         dirty && 'pointer-fine:pt-10',
       )}
     >
@@ -645,394 +1232,18 @@ export function ValueField({
           // With a label, the details sit beside the environment they are
           // about: dev and production can say different things about the same
           // key, and which one you are reading has to be unambiguous.
-          <EnvironmentLabel environment={environment} details={details} />
+          <EnvironmentLabel
+            environment={environment}
+            details={details}
+            adornment={labelAdornment}
+          />
         ) : null}
 
+        {typeControl}
+
         <div className="relative min-w-0 flex-1">
-          {secret === null && !(editing && dirty) ? null : (
-            <div
-              // Clicking a control here must not move focus out of the editor:
-              // Safari and Firefox do not focus a button on click, so the blur
-              // would arrive with no `relatedTarget` to recognise and the box
-              // would close under the click. Keeping the caret where it is also
-              // means Copy and Show do not interrupt what the user was typing.
-              onMouseDown={(event) => event.preventDefault()}
-              className={cn(
-                // Floating, so it costs the row no height at all and the table
-                // stays one line per secret.
-                //
-                // The gap between the bar and the field is this element's
-                // padding rather than a margin, so the hoverable area runs
-                // unbroken from one to the other. As a margin it was a four-pixel
-                // dead zone that dropped the hover halfway to the button the
-                // user was reaching for.
-                'absolute bottom-full left-0 z-20 pb-1 transition-opacity',
-                // On a coarse pointer there is no hover, and the only thing that
-                // could raise a floating bar is focus — which on this field means
-                // tapping the value, which decrypts it. That would leave a phone
-                // with no way to *copy* a secret without first putting it on
-                // screen, and would make every tap an audited read. So on touch
-                // the bar is simply part of the row: always there, in the flow,
-                // over nothing.
-                'pointer-coarse:static pointer-coarse:z-auto pointer-coarse:mb-1 pointer-coarse:pb-0',
-                'pointer-coarse:pointer-events-auto pointer-coarse:opacity-100',
-                dirty
-                  ? 'opacity-100'
-                  : cn(
-                      // Shown for a pointer on hover, and for everything else the
-                      // moment focus lands in this field — which is what a tap
-                      // does, so this is not a mouse-only affordance.
-                      'pointer-events-none opacity-0',
-                      'group-hover/field:pointer-events-auto group-hover/field:opacity-100',
-                      'group-focus-within/field:pointer-events-auto group-focus-within/field:opacity-100',
-                      // An open panel keeps its trigger on screen; anchoring a
-                      // popover to something invisible is how a panel ends up
-                      // floating in space.
-                      'has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100',
-                    ),
-              )}
-            >
-              {/* `--line-strong`, not `--line`: this is a surface floating over
-                  another surface of the same colour, and its edge is the only
-                  thing saying where one ends and the other begins.
-
-                  32px targets rather than 28px. The bar is transient — it
-                  appears under the pointer and goes away again — so every pixel
-                  of a control here is a pixel the pointer does not have to
-                  travel back for, and Reveal, Copy and Delete sitting a few
-                  pixels apart at 28px is how the wrong one gets pressed. Still
-                  under the 36px the rest of the row uses: this floats over the
-                  field above it and has to stay smaller than the thing it
-                  covers. */}
-              <div className="border-line-strong bg-surface shadow-overlay flex items-center gap-0.5 rounded-lg border p-0.5">
-                {secret === null ? null : (
-                  <>
-                    <Tooltip content={isRevealed ? 'Hide' : 'Reveal'}>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-8"
-                        onClick={isRevealed ? mask : reveal}
-                        // An externally-supplied value is cleared by the control that
-                        // supplied it, so this row's own toggle has nothing to do.
-                        disabled={loading || external !== undefined}
-                        // No `aria-pressed` beside a label that already toggles: it
-                        // would be announced as "Hide the value of X, pressed", which
-                        // states the same fact twice and in opposite directions.
-                        aria-label={
-                          isRevealed
-                            ? `Hide the value of ${secretName}`
-                            : `Reveal the value of ${secretName}`
-                        }
-                      >
-                        {loading ? (
-                          <Spinner className="size-4.5" label={null} />
-                        ) : isRevealed ? (
-                          <EyeOffIcon className="size-4.5" />
-                        ) : (
-                          <EyeIcon className="size-4.5" />
-                        )}
-                      </Button>
-                    </Tooltip>
-
-                    <Tooltip content={copyState === 'copied' ? 'Copied' : 'Copy'}>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-8"
-                        onClick={copy}
-                        disabled={copyState === 'copying'}
-                        aria-label={`Copy the value of ${secretName} to the clipboard`}
-                      >
-                        {copyState === 'copied' ? (
-                          <CheckIcon className="text-success-text size-4.5" />
-                        ) : copyState === 'copying' ? (
-                          <Spinner className="size-4.5" label={null} />
-                        ) : (
-                          <CopyIcon className="size-4.5" />
-                        )}
-                      </Button>
-                    </Tooltip>
-
-                    {editing ? null : (
-                      <Tooltip content="Edit">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-8"
-                          onClick={() => onEditOpen(held ?? undefined)}
-                          disabled={disabled}
-                          aria-label={`Edit the value of ${secretName}`}
-                        >
-                          <PencilIcon className="size-4.5" />
-                        </Button>
-                      </Tooltip>
-                    )}
-
-                    {/* The badge, made a door: the chip naming the current version is
-                  what a person clicks to ask what the previous ones were. The
-                  visible label opens the accessible name, so "click v3" works
-                  for somebody driving this by voice. */}
-                    <Tooltip content="Version history">
-                      <button
-                        type="button"
-                        onClick={onHistory}
-                        aria-label={`v${secret.version}: version history of ${secretName}`}
-                        className={cn(
-                          'border-line bg-canvas-inset text-fg-muted inline-flex h-7 cursor-pointer items-center rounded-full border px-2.5 text-sm font-medium transition-colors',
-                          'hover:border-accent-line hover:bg-accent-tint hover:text-accent-text',
-                        )}
-                      >
-                        v{secret.version}
-                      </button>
-                    </Tooltip>
-
-                    {/* Only one of the two ever renders: with an environment label
-                  present the details belong beside it, not out here. */}
-                    {environment === undefined ? details : null}
-
-                    {onDelete ? (
-                      <Tooltip content="Delete">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="text-fg-muted hover:text-danger-text size-8"
-                          disabled={disabled}
-                          onClick={onDelete}
-                          aria-label={`Delete ${secretName}`}
-                        >
-                          <TrashIcon className="size-4.5" />
-                        </Button>
-                      </Tooltip>
-                    ) : null}
-
-                    {extraActions}
-                  </>
-                )}
-
-                {/* Only once there is something to keep or throw away. An editor
-                    nobody has typed into needs no exit: clicking away closes it.
-                    Rendered even where the secret has gone — a listing that
-                    reloaded without it, or failed — because an editor holding
-                    typed work must always have a way out of it. */}
-                {editing && dirty ? (
-                  <>
-                    {secret === null ? null : (
-                      <span aria-hidden="true" className="bg-line mx-0.5 h-5 w-px" />
-                    )}
-                    {saveLabel !== undefined ? (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="h-8"
-                        onClick={onCommit}
-                        loading={saving}
-                        disabled={disabled || prefilling || blocked}
-                      >
-                        {saveLabel}
-                      </Button>
-                    ) : null}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-8"
-                      onClick={cancel}
-                      disabled={disabled || saving}
-                      aria-label={`Discard the change to ${secretName}`}
-                    >
-                      Cancel
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-            </div>
-          )}
-
-          {editing ? (
-            <div className="relative">
-              {/* Grows downwards to fit what is in it — `field-sizing-content`
-                  where the browser has it — and never sideways. Capped, because
-                  a 40-line JSON blob must not push the rest of the table off the
-                  screen; past the cap it scrolls. The cap is also how far the
-                  grabber in the corner can be dragged — `max-height` clamps a
-                  dragged height as surely as a grown one — so it is set at about
-                  a dozen lines rather than four: far enough to be worth
-                  dragging, short enough to leave the table underneath. */}
-              <Textarea
-                value={draft}
-                onChange={(event) => onDraftChange(event.target.value)}
-                onKeyDown={handleKeyDown}
-                onBlur={handleBlur}
-                disabled={disabled || saving}
-                // Read-only rather than disabled while the seed is in flight: a
-                // disabled control cannot hold focus, so `autoFocus` would be
-                // dropped and the click that opened the editor would not put a
-                // cursor in it. This way the caret is already there when the
-                // value lands.
-                readOnly={prefilling}
-                rows={1}
-                placeholder={prefilling ? 'Loading the current value…' : `Value for ${secretName}`}
-                aria-label={`Value of ${secretName}`}
-                // What the key beside this hands focus to when Enter is
-                // pressed in it. See `goToValue` in `SecretRow`.
-                data-value-editor=""
-                aria-busy={prefilling || undefined}
-                aria-invalid={problem !== null ? true : undefined}
-                aria-describedby={problem !== null ? messageId : undefined}
-                // Every assistant that could copy this value somewhere else is
-                // off: autocomplete would offer it back on another form, and a
-                // spell checker on some platforms sends its input to a service.
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                className={cn(
-                  // `resize-y` is `Textarea`'s own default and is kept: the
-                  // grabber in the bottom-right corner is how a value taller
-                  // than the cap gets looked at all at once. Vertical only —
-                  // dragging this wider would drag it over the key column.
-                  //
-                  // `w-full` and `break-all` together hold the width still: the
-                  // box is as wide as the column and a long token wraps inside
-                  // it rather than scrolling sideways under the cursor.
-                  //
-                  // `block` is load-bearing. A textarea is inline-block by
-                  // default, so it sits on its parent's text baseline and the
-                  // line box keeps room for descenders *under* it — four or five
-                  // pixels of empty space that belong to no element and cannot
-                  // be seen. The row is `h-14` against a 36px field and 20px of
-                  // cell padding, exactly full, so those few pixels were enough
-                  // to push every row taller the moment its value was clicked.
-                  // The masked box never did it because `flex` is block-level.
-                  //
-                  // `py-[7px]`, not `py-1.5`: 20px of line in a 36px box with 1px
-                  // borders leaves 14px to split, and 6px each would leave the
-                  // box 34px and let `min-h-9` make up the difference at the
-                  // bottom — a textarea top-aligns its text, so that lands as
-                  // two pixels of text sat too high. Seven each is exact, and it
-                  // keeps this box and the one it replaces the same height at
-                  // every line count rather than only at one.
-                  'block field-sizing-content max-h-64 min-h-9 w-full px-2.5 py-[7px] font-mono text-sm leading-5 break-all',
-                  // Focus lands on the border this box already has, rather than
-                  // on a ring drawn outside it. The app-wide `:focus-visible`
-                  // outline is 2px with a 2px offset, which around a field sat
-                  // directly under the pointer reads as the box jumping four
-                  // pixels bigger on every side the instant it is clicked — and
-                  // it draws a second line around a control whose own line is
-                  // the only thing saying it is a control. `--accent` against
-                  // `--line-control` is a large enough step to be unmistakable
-                  // without adding anything to the layout.
-                  'focus-visible:border-accent focus-visible:outline-none',
-                  problem !== null && 'border-danger',
-                )}
-                autoFocus={justOpened}
-              />
-              {prefilling ? (
-                <span className="absolute top-2 right-2.5">
-                  <Spinner className="size-4.5" label={null} />
-                </span>
-              ) : null}
-            </div>
-          ) : secret === null ? (
-            // Dashed either way — there is nothing stored here — but a button
-            // when the caller says one may be written. A multi-environment view
-            // exists to *work* in, and the most common thing to want from an
-            // empty cell is to fill it; reading "Not set in staging" and having
-            // to navigate to staging to act on it is the long way round.
-            creatable ? (
-              <button
-                type="button"
-                onClick={() => onEditOpen()}
-                disabled={disabled}
-                className={cn(
-                  'border-line-control text-fg-subtle hover:border-fg-subtle hover:text-fg-muted',
-                  'bg-canvas-inset/60 flex min-h-9 w-full cursor-text items-center gap-1.5 rounded-md border border-dashed px-2.5 py-[7px] text-left text-sm leading-5 transition-colors',
-                  'disabled:cursor-not-allowed disabled:opacity-60',
-                )}
-              >
-                <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">
-                  {missingLabel ?? `Not set in ${environment?.name ?? 'this environment'}`}
-                </span>
-              </button>
-            ) : (
-              <div className="border-line-subtle bg-canvas-inset/60 text-fg-subtle flex h-9 w-full items-center rounded-md border border-dashed px-2.5 text-sm leading-5">
-                <span className="truncate">
-                  {missingLabel ?? `Not set in ${environment?.name ?? 'this environment'}`}
-                </span>
-              </div>
-            )
-          ) : (
-            // The field itself is the edit affordance. Clicking a value is the
-            // thing people try first, and a box that looks like an input and
-            // does nothing when clicked is a bug report waiting to happen.
-            //
-            // No `aria-label`: it would become the button's whole accessible
-            // name and the value inside it would never be announced, so a screen
-            // reader user could reveal a secret and still have no way to read
-            // it. The name is built from the content instead.
-            <button
-              ref={displayRef}
-              type="button"
-              onClick={() => onEditOpen(held ?? undefined)}
-              disabled={disabled}
-              className={cn(
-                // `--line-control`, matching every other field on this screen:
-                // the border is the only thing saying a box is here.
-                //
-                // `min-h-9`: a value too long for one line costs *height*. The
-                // width is the column's, it is the same on every row, and no
-                // state this field can be in changes it — see the `table-fixed`
-                // note in `SecretTable` for the other half of that.
-                'border-line-control bg-canvas-inset hover:border-fg-subtle flex min-h-9 w-full cursor-text items-center rounded-md border px-2.5 py-[7px] text-left transition-colors',
-                'disabled:cursor-not-allowed disabled:opacity-60',
-              )}
-            >
-              {isRevealed ? (
-                <>
-                  <span className="sr-only">Value of {secretName}, revealed. Click to edit: </span>
-                  {/* `break-all`, because the thing being wrapped is a token:
-                      there is no word boundary in a 64-character key, and
-                      `break-word` would leave the whole of it on a line of its
-                      own — overflowing sideways, which is the one thing this
-                      field may never do. Capped at three lines; past that it is
-                      not being read, and the editor is where a value that long
-                      gets looked at properly. Newlines are kept, so a PEM block
-                      reads as a PEM block and not as one run-on line. */}
-                  <code className="text-fg line-clamp-3 min-w-0 flex-1 font-mono text-sm leading-5 break-all whitespace-pre-wrap">
-                    {displayed}
-                  </code>
-                  {revealedWarning !== null ? (
-                    // A `title` rather than a tooltip: this sits inside the
-                    // button that opens the editor, and a second interactive
-                    // trigger nested in it would be a control inside a control.
-                    <span
-                      className="text-warning-text ml-2 flex shrink-0 items-center self-start"
-                      title={revealedWarning}
-                    >
-                      <AlertTriangleIcon aria-hidden="true" className="size-4" />
-                      <span className="sr-only">{revealedWarning}</span>
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="text-fg-subtle min-w-0 flex-1 truncate font-mono text-sm leading-5 tracking-[0.14em] select-none"
-                  >
-                    {MASK}
-                  </span>
-                  {/* The mask is decorative; this is what the value "is" until
-                      revealed. Eighteen bullets read aloud tell nobody
-                      anything. */}
-                  <span className="sr-only">
-                    Value of {secretName} is hidden. Click to reveal and edit it.
-                  </span>
-                </>
-              )}
-            </button>
-          )}
+          {floatingBar}
+          {box}
         </div>
       </div>
 
@@ -1042,7 +1253,7 @@ export function ValueField({
         </p>
       ) : editing ? (
         // What the write will declare, while it can still be corrected. Only
-        // while editing — the one state allowed to make a row taller — and only
+        // while editing (the one state allowed to make a row taller) and only
         // with nothing wrong, since a syntax error is already said above.
         <TemplateReferenceList value={draft} valueType={valueType} />
       ) : null}
@@ -1050,7 +1261,7 @@ export function ValueField({
       {/* Announced, not printed: a line of text appearing under one row pushes
           the sixty below it down, and the button already turned into a tick. */}
       <span role="status" className="sr-only">
-        {copyState === 'copied' ? `Value of ${secretName} copied to the clipboard` : ''}
+        {copyState === 'copied' ? `Value of ${subject} copied to the clipboard` : ''}
       </span>
 
       {revealError !== null ? (
@@ -1059,6 +1270,44 @@ export function ValueField({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A box holding formatted JSON, in the editor or at rest: one the reader can
+ * drag from its bottom-right corner, taller, up to most of the window, and
+ * wider as far as the column it sits in, never over its neighbour. Lines are
+ * never wrapped, so the indentation is the indentation, and a line longer than
+ * the box scrolls inside it.
+ */
+const JSON_BOX = cn(
+  'block max-h-[70vh] min-h-24 w-full max-w-full min-w-48 resize overflow-auto px-2.5 py-[7px] font-mono text-sm leading-5 whitespace-pre',
+  'focus-visible:border-accent focus-visible:outline-none',
+);
+
+/** How many lines a formatted box opens at: the whole value, up to a screenful. */
+function jsonRows(text: string): number {
+  return Math.min(lineCount(text), JSON_VIEW_LINES);
+}
+
+/**
+ * A JSON value at rest, formatted, in place of the one-line field: read-only,
+ * so a click selects text rather than opening the editor (the pencil edits),
+ * and resizable from its bottom-right corner. `text` is already formatted;
+ * see `prettyJson`, which changes only whitespace.
+ */
+export function FormattedJson({ text, label }: { text: string; label: string }) {
+  return (
+    <Textarea
+      readOnly
+      value={text}
+      rows={jsonRows(text)}
+      wrap="off"
+      aria-label={label}
+      autoComplete="off"
+      spellCheck={false}
+      className={cn(JSON_BOX, 'text-fg')}
+    />
   );
 }
 
@@ -1072,25 +1321,32 @@ export function ValueField({
 export function EnvironmentLabel({
   environment,
   details = null,
+  adornment = null,
 }: {
   environment: { name: string; isProduction: boolean };
   /** The details control, sat next to the name it is about. */
   details?: ReactNode;
+  /** A small mark after the name: a lock, or server-side encryption. */
+  adornment?: ReactNode;
 }) {
   return (
-    <span className="flex w-28 shrink-0 items-center gap-0.5">
+    <span className="flex w-32 shrink-0 items-center gap-0.5">
       <span
         className={cn(
           'inline-flex min-w-0 items-center gap-1.5 text-sm font-medium',
           environment.isProduction ? 'text-production-text' : 'text-fg-muted',
         )}
-        title={environment.name}
+        title={environment.isProduction ? `${environment.name}, production` : environment.name}
       >
         {environment.isProduction ? (
           <span aria-hidden="true" className="bg-production size-1.5 shrink-0 rounded-full" />
         ) : null}
         <span className="truncate">{environment.name}</span>
+        {/* Said in words as well as colour, on every production line, for
+            anybody who cannot rely on the colour or the dot. */}
+        {environment.isProduction ? <span className="sr-only">, production</span> : null}
       </span>
+      {adornment}
       {details}
     </span>
   );
@@ -1197,6 +1453,7 @@ function FieldDetails({
   noteError,
   onDirtyChange,
   disabled,
+  asNote = false,
 }: {
   secret: SecretSummary;
   environmentName?: string | undefined;
@@ -1209,6 +1466,8 @@ function FieldDetails({
   /** Whether a note is being typed and differs from the stored one. */
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
   disabled: boolean;
+  /** Drawn as the note mark rather than the details mark: on an environment's line. */
+  asNote?: boolean;
 }) {
   const [editingNote, setEditingNote] = useState(false);
   const [draft, setDraft] = useState('');
@@ -1248,8 +1507,8 @@ function FieldDetails({
   /**
    * Hands the note off and waits to be told how it went.
    *
-   * The editor used to close on the same tick as the call. On the side-by-side
-   * environment `onNoteChange` is a `PUT`, so a rejected write — no grant on
+   * The editor used to close on the same tick as the call. On an environment's
+   * stacked line, `onNoteChange` is a `PUT`, so a rejected write — no grant on
    * that environment, offline, rate limited — left the panel reporting a failure
    * with the box already gone and the typed note with it. `beginNote` re-seeds
    * from the *stored* note, so there was no way back to what had been written.
@@ -1259,7 +1518,7 @@ function FieldDetails({
     setErrorVisible(true);
     try {
       // A caller that stages rather than writes returns nothing and closes the
-      // box on the spot; a side-by-side cell returns its `PUT` and closes
+      // box on the spot; a stacked line returns its `PUT` and closes
       // only once it has landed.
       await onNoteChange(next.length === 0 ? null : next);
       setEditingNote(false);
@@ -1310,7 +1569,7 @@ function FieldDetails({
                   : `Details and note for ${secret.name} in ${environmentName}`
               }
             >
-              <InfoIcon className="size-4.5" />
+              {asNote ? <NoteIcon className="size-4.5" /> : <InfoIcon className="size-4.5" />}
             </Button>
           </PopoverTrigger>
         </span>
@@ -1365,7 +1624,7 @@ function FieldDetails({
                 size="sm"
                 className="h-7"
                 onClick={() => void saveNote()}
-                // A side-by-side cell writes this with a `PUT`, so without
+                // A stacked line writes this with a `PUT`, so without
                 // a loading state there was nothing on screen saying so and a
                 // second click fired a second write.
                 loading={noteSaving}

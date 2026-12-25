@@ -536,12 +536,6 @@ const SECTIONS: readonly LegalSection[] = [
           projects page shows a grid or a list.
         </>,
         <>
-          <code className="text-fg font-mono text-[0.9em]">xecret.environments.last.v1</code>: for
-          each of the last 50 projects you opened in this browser, filed under the project&rsquo;s
-          identifier, the slug of the environment you last had open in it, so that opening the
-          project again goes back there.
-        </>,
-        <>
           <code className="text-fg font-mono text-[0.9em]">xecret.nudge.unlock.v1</code>: when this
           browser last offered you a faster way to unlock your vault, as a timestamp, so that the
           offer is not made again for 30 days.
@@ -655,12 +649,9 @@ const SECTIONS: readonly LegalSection[] = [
         its full address, and the setting that lets each owner and admin stop the email about them.
         It adds that email, and the notice that a webhook endpoint was switched off, to the mail we
         send, and says under <LegalLink href="#retention">How long we keep it</LegalLink> when read
-        locations are forgotten. Under{' '}
-        <LegalLink href="#cookies">Cookies and browser storage</LegalLink> it lists one more entry,
-        kept only in your browser, that remembers which environment you last had open in each
-        project. So this policy now describes more of what we hold than the version before did; what
-        we hold about each read location is less precise than it was; and why we process data, who
-        processes it for us, and your rights are unchanged.
+        locations are forgotten. So this policy now describes more of what we hold than the version
+        before did; what we hold about each read location is less precise than it was; and why we
+        process data, who processes it for us, and your rights are unchanged.
       </>,
       <>
         The version of 3 December 2026 was not a material change either. It corrects what{' '}

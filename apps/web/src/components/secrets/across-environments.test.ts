@@ -7,6 +7,7 @@ import type { SecretIo } from '@/components/envkeys';
 import { PENDING_SECRET_POLICY } from '@/components/policies/policy-checks';
 import {
   allSucceeded,
+  bulkSucceeded,
   COPY_TO_SERVER_REFUSAL,
   copyAllowed,
   copyValueBetween,
@@ -16,6 +17,7 @@ import {
   createProblems,
   crossingMessage,
   DELETED,
+  deleteEachAcross,
   hasProblems,
   isServerReadable,
   KEY_UNAVAILABLE,
@@ -26,16 +28,18 @@ import {
   renameRunnable,
   runAcross,
   summarizeAcross,
+  summarizeBulkDelete,
   TRY_AGAIN_CROSSING_HINT,
+  writeCellType,
   writeCellValue,
 } from './across-environments';
 import { CONFIRM_CROSSING_HINT } from './staged-changes';
 import type { WritableColumn } from './across-environments';
-import { TEMPLATE_RENAME_REFUSAL } from './template-references';
+import { TEMPLATE_RENAME_REFUSAL, TEMPLATE_RETYPE_NEEDS_VALUE } from './template-references';
 import type { SecretSummary } from './types';
 
 /**
- * One act across several environments: what the side-by-side editor checks
+ * One act across several environments: what the stacked view checks
  * before it writes, how it writes (one request per environment, each through
  * that environment's own IO), and how it reports, environment by environment.
  * A partial failure is never reported as success.
@@ -834,5 +838,120 @@ describe('a link to production the server warns about', () => {
       value: '${DSN}',
       confirmCrossesProtection: true,
     });
+  });
+});
+
+describe('a type picked on one environment’s line', () => {
+  it('is the type a key created there starts as', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellValue({
+      io,
+      secret: null,
+      name: 'PORT',
+      value: '8080',
+      policy: null,
+      isProduction: false,
+      valueType: 'int',
+    });
+    expect(calls).toEqual([
+      { method: 'create', args: [{ name: 'PORT', value: '8080', valueType: 'int' }] },
+    ]);
+  });
+
+  it('rides with a value written to a stored key, which keeps its stored type as the target', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellValue({
+      io,
+      secret: secret('GREETING', { id: 'row-7', version: 2, valueType: 'string' }),
+      name: 'GREETING',
+      value: 'Hello ${NAME}',
+      policy: null,
+      isProduction: false,
+      valueType: 'template',
+    });
+    expect(calls[0]?.args).toEqual([
+      { id: 'row-7', name: 'GREETING', version: 2, valueType: 'string' },
+      { value: 'Hello ${NAME}', valueType: 'template' },
+    ]);
+  });
+
+  it('changes alone through the metadata route, appending no version', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellType({
+      io,
+      secret: secret('PORT', { id: 'row-2', version: 5 }),
+      valueType: 'int',
+    });
+    expect(calls).toEqual([
+      {
+        method: 'patchMetadata',
+        args: [{ id: 'row-2', name: 'PORT', version: 5 }, { valueType: 'int' }],
+      },
+    ]);
+  });
+
+  it('refuses a change to or from a template without the value, before any request', async () => {
+    const { io, calls } = fakeIo();
+    const write = writeCellType({ io, secret: secret('DSN'), valueType: 'template' });
+    await write.catch((cause: unknown) =>
+      expect(errorMessage(cause)).toBe(TEMPLATE_RETYPE_NEEDS_VALUE),
+    );
+    await expect(write).rejects.toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a locked environment, saying so', async () => {
+    const write = writeCellType({ io: null, secret: secret('PORT'), valueType: 'int' });
+    await write.catch((cause: unknown) => expect(errorMessage(cause)).toBe(KEY_UNAVAILABLE));
+    await expect(write).rejects.toBeDefined();
+  });
+});
+
+describe('deleting the selected keys from the environments chosen', () => {
+  const targets = [
+    { slug: 'development', name: 'Development', isProduction: false, names: ['A', 'B'] },
+    { slug: 'production', name: 'Production', isProduction: true, names: ['A'] },
+  ];
+
+  it('deletes each key in each environment, one request each, in order', async () => {
+    const asked: string[] = [];
+    const outcomes = await deleteEachAcross(targets, async (target, name) => {
+      asked.push(`${target.slug}/${name}`);
+    });
+    expect(asked).toEqual(['development/A', 'development/B', 'production/A']);
+    expect(bulkSucceeded(outcomes)).toBe(true);
+    expect(summarizeBulkDelete(outcomes)).toEqual({
+      variant: 'success',
+      title: 'Deleted 3 secrets from Development and Production',
+    });
+  });
+
+  it('reports a partial result per environment, never as success', async () => {
+    const outcomes = await deleteEachAcross(targets, async (target) => {
+      if (target.slug === 'production') throw forbidden;
+    });
+    expect(bulkSucceeded(outcomes)).toBe(false);
+    expect(outcomes[1]).toMatchObject({ slug: 'production', deleted: [], notAttempted: [] });
+    expect(outcomes[1]?.failed.map((entry) => entry.name)).toEqual(['A']);
+    const summary = summarizeBulkDelete(outcomes);
+    expect(summary.variant).toBe('error');
+    expect(summary.title).toBe('Deleted 2 of 3 secrets');
+    expect(summary.description).toMatch(/^Production: not deleted A \(/);
+  });
+
+  it('stops at a rate limit, and says what was not attempted', async () => {
+    const outcomes = await deleteEachAcross(targets, async (target, name) => {
+      if (target.slug === 'development' && name === 'B') throw rateLimited;
+    });
+    expect(outcomes[0]?.failed.map((entry) => entry.name)).toEqual(['B']);
+    expect(outcomes[1]?.notAttempted).toEqual(['A']);
+    expect(summarizeBulkDelete(outcomes).description).toContain('Not attempted: A.');
+  });
+
+  it('names the environments it could not check, success or not', async () => {
+    const outcomes = await deleteEachAcross(targets.slice(0, 1), async () => {});
+    expect(summarizeBulkDelete(outcomes, ['Staging']).description).toBe(
+      'Staging was not checked: only its first page of keys was read, and it may also hold some of these.',
+    );
   });
 });

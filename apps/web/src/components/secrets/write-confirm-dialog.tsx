@@ -18,11 +18,11 @@ import {
   DialogTitle,
   Label,
 } from '@/components/ui';
-import { serverReadableNotice } from './environment-grid-model';
-import type { WriteSubject } from './environment-grid-model';
+import { serverReadableNotice } from './environment-stack-model';
+import type { WriteSubject } from './environment-stack-model';
 
 /**
- * The beat before a write from the side-by-side editor that lands somewhere it
+ * The beat before a write from the stacked view that lands somewhere it
  * should not land unannounced: production, or an environment on server-side
  * encryption.
  *

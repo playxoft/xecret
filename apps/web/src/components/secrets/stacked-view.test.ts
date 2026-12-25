@@ -1,0 +1,685 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import type { ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+import type { SecretIo } from '@/components/envkeys';
+import type { Environment } from '@/components/projects/types';
+import type { SecretSummary } from './types';
+import type { EnvironmentColumn, EnvironmentColumns } from './use-environment-columns';
+
+/**
+ * The stacked view: several environments in the single table's own layout, a
+ * row per key and inside its value cell a line per environment, as the old
+ * Compare view stacked them. Its rules, and its table rendered to static
+ * markup, the first paint, which is the one that has to be right.
+ *
+ * What is pinned: it is the single table (the same three columns, the same
+ * toolbar, no list of environments and counts above it); every line carries
+ * its own environment's controls (the floating bar on hover, the note, the
+ * type, the history, delete, copy); a key missing from an environment is
+ * marked and offers to be created there; and each environment's locks (no
+ * access, no key, a role that may not write, the plan's ceiling, a listing
+ * read only as far as its first page) are said on its lines.
+ */
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: () => {}, replace: () => {} }),
+  usePathname: () => '/app/acme/api/development',
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+const {
+  bulkDeletePhrase,
+  bulkDeletePlan,
+  copyTargets,
+  createBlock,
+  distinctKeyCount,
+  inheritanceFor,
+  isServerModeColumn,
+  latestUpdate,
+  lineCreatable,
+  lockLabel,
+  lockReason,
+  missingHint,
+  missingLabel,
+  presence,
+  rowActTargets,
+  secretPermissions,
+  SERVER_MODE_LABEL,
+  serverModeReason,
+  serverReadableNotice,
+  sortStackedRows,
+  stackedRows,
+} = await import('./environment-stack-model');
+const { StackedSecretTable } = await import('./stacked-secret-table');
+const { acknowledgeServerWrite, forgetServerWriteAcknowledgements, needsServerDisclosure } =
+  await import('./server-write-disclosure');
+const { Toaster, TooltipProvider } = await import('@/components/ui');
+const { entitlementsFor, planView, withPlan } = await import('@/components/plans/plan-test-view');
+const { limitBlock } = await import('@/components/plans/plan-gate');
+
+function secret(name: string, over: Partial<SecretSummary> = {}): SecretSummary {
+  return {
+    id: `id-${name}`,
+    name,
+    note: null,
+    valueType: 'string',
+    version: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    createdBy: 'user-1',
+    createdByServiceTokenId: null,
+    ...over,
+  };
+}
+
+const e2ee = { mode: 'e2ee' } as unknown as SecretIo;
+const serverIo = { mode: 'server' } as unknown as SecretIo;
+
+function column(
+  slug: string,
+  name: string,
+  over: Partial<EnvironmentColumn> = {},
+): EnvironmentColumn {
+  return {
+    slug,
+    name,
+    isProduction: false,
+    parent: null,
+    encryptionMode: 'e2ee',
+    status: 'ready',
+    io: e2ee,
+    lock: null,
+    byName: new Map(),
+    truncated: false,
+    values: null,
+    overrides: null,
+    ...over,
+  };
+}
+
+function byName(...secrets: SecretSummary[]): ReadonlyMap<string, SecretSummary> {
+  return new Map(secrets.map((entry) => [entry.name, entry]));
+}
+
+const ALL = { create: true, update: true, delete: true };
+
+/* ── The rules ─────────────────────────────────────────────────────────── */
+
+describe('the rows', () => {
+  const development = column('development', 'Development', {
+    byName: byName(secret('B_KEY'), secret('A_KEY', { updatedAt: '2026-03-01T00:00:00.000Z' })),
+  });
+  const staging = column('staging', 'Staging', {
+    byName: byName(secret('C_KEY', { updatedAt: '2026-02-01T00:00:00.000Z' }), secret('A_KEY')),
+  });
+
+  it('are every key any environment holds, once, A to Z', () => {
+    expect(stackedRows([development, staging], '')).toEqual(['A_KEY', 'B_KEY', 'C_KEY']);
+    expect(distinctKeyCount([development, staging])).toBe(3);
+  });
+
+  it('filter on the name only, and keep a row holding unsaved work', () => {
+    expect(stackedRows([development, staging], 'c_k')).toEqual(['C_KEY']);
+    expect(stackedRows([development, staging], 'c_k', new Set(['B_KEY']))).toEqual([
+      'B_KEY',
+      'C_KEY',
+    ]);
+  });
+
+  it('sort as the single table sorts: by name, or by the latest change in any environment', () => {
+    const rows = stackedRows([development, staging], '');
+    expect(sortStackedRows(rows, [development, staging], 'name', 'desc')).toEqual([
+      'C_KEY',
+      'B_KEY',
+      'A_KEY',
+    ]);
+    expect(latestUpdate([development, staging], 'A_KEY')).toBe('2026-03-01T00:00:00.000Z');
+    expect(sortStackedRows(rows, [development, staging], 'updatedAt', 'desc')).toEqual([
+      'A_KEY',
+      'C_KEY',
+      'B_KEY',
+    ]);
+  });
+});
+
+describe('the "Missing" mark beside a key', () => {
+  it('names where the key is held, and marks it only where an environment read to the end lacks it', () => {
+    const development = column('development', 'Development', { byName: byName(secret('K')) });
+    const staging = column('staging', 'Staging');
+    const big = column('big', 'Big', { truncated: true, byName: byName(secret('OTHER')) });
+    const loading = column('production', 'Production', { status: 'loading' });
+    expect(presence([development, staging, big, loading], 'K')).toEqual({
+      holders: ['Development'],
+      missing: ['Staging'],
+    });
+    // A listing past its first page, or not read yet, cannot say the key is absent.
+    expect(presence([development, big, loading], 'K').missing).toEqual([]);
+    expect(missingHint(['Development', 'Production'])).toBe(
+      'Stored in Development, Production. Not in every environment shown.',
+    );
+  });
+});
+
+describe('what a line without the key says', () => {
+  const environments = [
+    { slug: 'base', parent: null },
+    { slug: 'development', parent: 'base' },
+    { slug: 'preview', parent: 'development' },
+    { slug: 'production', parent: null },
+  ];
+  const names: Record<string, string> = {
+    base: 'Base',
+    development: 'Development',
+    preview: 'Preview',
+    production: 'Production',
+  };
+  const nameOf = (slug: string) => names[slug] ?? slug;
+
+  it('is "not set" when nothing it inherits from holds the key, in the old Compare’s words', () => {
+    const columns = new Map([['production', column('production', 'Production')]]);
+    const inheritance = inheritanceFor('KEY', 'production', environments, columns);
+    expect(inheritance).toBeNull();
+    expect(missingLabel(columns.get('production')!, inheritance, nameOf)).toBe(
+      'Not set in Production',
+    );
+  });
+
+  it('is "inherited" when its parent on screen holds the key', () => {
+    const columns = new Map([
+      ['development', column('development', 'Development', { byName: byName(secret('KEY')) })],
+      ['preview', column('preview', 'Preview')],
+    ]);
+    const inheritance = inheritanceFor('KEY', 'preview', environments, columns);
+    expect(inheritance).toEqual({ kind: 'inherited', from: 'development' });
+    expect(missingLabel(columns.get('preview')!, inheritance, nameOf)).toBe(
+      'Inherited from Development',
+    );
+  });
+
+  it('is "inherited, through" when a nearer ancestor is not on screen', () => {
+    const columns = new Map([
+      ['base', column('base', 'Base', { byName: byName(secret('KEY')) })],
+      ['preview', column('preview', 'Preview')],
+    ]);
+    const inheritance = inheritanceFor('KEY', 'preview', environments, columns);
+    expect(missingLabel(columns.get('preview')!, inheritance, nameOf)).toBe(
+      'Inherited, through Development',
+    );
+  });
+
+  it('is a possibility, never "not set", when an ancestor that might hold it is not on screen', () => {
+    const columns = new Map([['preview', column('preview', 'Preview')]]);
+    const inheritance = inheritanceFor('KEY', 'preview', environments, columns);
+    expect(missingLabel(columns.get('preview')!, inheritance, nameOf)).toBe(
+      'Not set here. May come from Development',
+    );
+  });
+
+  it('admits its horizon past the first page', () => {
+    const truncated = column('staging', 'Staging', {
+      truncated: true,
+      byName: byName(secret('A')),
+    });
+    expect(missingLabel(truncated, null, nameOf)).toBe('Not in the first 1 keys of Staging');
+  });
+});
+
+describe('a locked environment', () => {
+  it('says why, differently for each reason, naming the environment', () => {
+    const reasons = (['locked', 'pending', 'unkeyed', 'downgraded', 'error'] as const).map((lock) =>
+      lockReason(lock, 'Production'),
+    );
+    expect(new Set(reasons).size).toBe(reasons.length);
+    for (const reason of reasons) expect(reason).toContain('Production');
+    expect(lockLabel('pending')).toBe('Waiting for key');
+    expect(lockLabel('downgraded')).toBe('Encryption changed');
+  });
+});
+
+describe('what the viewer may do', () => {
+  it('follows the role’s capabilities, and offers everything before the session lands', () => {
+    expect(secretPermissions(['secret.read'])).toEqual({
+      create: false,
+      update: false,
+      delete: false,
+    });
+    expect(secretPermissions(null)).toEqual(ALL);
+  });
+});
+
+describe('where a key can be created', () => {
+  const atCeiling = limitBlock(entitlementsFor('free'), 'secretsPerEnvironment', 250, 1);
+
+  it('is a readable environment whose key is open, for a role that may, under the plan’s ceiling', () => {
+    expect(createBlock(column('staging', 'Staging'), ALL, null)).toBeNull();
+    expect(lineCreatable(column('staging', 'Staging'), ALL, null)).toBe(true);
+  });
+
+  it('is nowhere this person may not read, or whose key is not open here, with the reason', () => {
+    const denied = column('production', 'Production', { status: 'denied', io: null });
+    expect(createBlock(denied, ALL, null)).toBe('You do not have access to Production.');
+    const locked = column('production', 'Production', { io: null, lock: 'pending' });
+    expect(createBlock(locked, ALL, null)).toBe(lockReason('pending', 'Production'));
+    expect(lineCreatable(locked, ALL, null)).toBe(false);
+  });
+
+  it('is nowhere for a role without create, or at the plan’s ceiling, in the plan’s words', () => {
+    expect(createBlock(column('staging', 'Staging'), { ...ALL, create: false }, null)).toBe(
+      'Your role cannot add secrets.',
+    );
+    expect(createBlock(column('staging', 'Staging'), ALL, atCeiling)).toBe(atCeiling!.reason);
+  });
+
+  it('is not offered on a line past the first page', () => {
+    expect(lineCreatable(column('staging', 'Staging', { truncated: true }), ALL, null)).toBe(false);
+  });
+});
+
+describe('a bulk delete across environments', () => {
+  const development = column('development', 'Development', {
+    byName: byName(secret('A'), secret('B')),
+  });
+  const staging = column('staging', 'Staging', { byName: byName(secret('B')) });
+  const big = column('big', 'Big', { truncated: true, byName: byName(secret('A')) });
+  const production = column('production', 'Production', {
+    isProduction: true,
+    byName: byName(secret('A')),
+  });
+  const columns = [development, staging, big, production];
+
+  it('reaches each chosen environment with the selected keys it holds, and no other', () => {
+    const plan = bulkDeletePlan(columns, ['A', 'B'], new Set(['development', 'staging', 'big']));
+    expect(plan.targets.map(({ column: target, names }) => [target.slug, names])).toEqual([
+      ['development', ['A', 'B']],
+      ['staging', ['B']],
+      ['big', ['A']],
+    ]);
+    // Production was not chosen in the bar, so it is not reached.
+    expect(plan.targets.some(({ column: target }) => target.slug === 'production')).toBe(false);
+  });
+
+  it('names the chosen environments read only as far as their first page', () => {
+    const plan = bulkDeletePlan(columns, ['A', 'B'], new Set(['big']));
+    expect(plan.uncertain.map((entry) => entry.slug)).toEqual(['big']);
+  });
+
+  it('asks for production’s slug typed where it reaches production, and nothing otherwise', () => {
+    expect(bulkDeletePhrase([development, production])).toBe('production');
+    expect(bulkDeletePhrase([development, staging])).toBeNull();
+  });
+});
+
+describe('a server-encrypted environment', () => {
+  const legacy = column('legacy', 'Legacy', { io: serverIo, encryptionMode: 'server' });
+
+  it('is known by its key state, and by the listing until that is read', () => {
+    expect(isServerModeColumn(legacy)).toBe(true);
+    expect(isServerModeColumn(column('development', 'Development'))).toBe(false);
+    expect(
+      isServerModeColumn(column('legacy', 'Legacy', { io: null, encryptionMode: 'server' })),
+    ).toBe(true);
+    expect(serverModeReason('Legacy')).toMatch(/xecret's servers can unwrap: we could read them/);
+  });
+
+  it('is never offered as a copy target for a value from an end-to-end encrypted environment', () => {
+    const development = column('development', 'Development', {
+      byName: byName(secret('API_KEY')),
+    });
+    const staging = column('staging', 'Staging');
+    const targets = copyTargets(
+      development,
+      'API_KEY',
+      [development, staging, legacy],
+      ALL,
+      () => null,
+    );
+    expect(targets.map((target) => target.slug)).toEqual(['staging']);
+  });
+
+  it('may take a copy from another server-encrypted environment, which was already readable', () => {
+    const older = column('older', 'Older', { io: serverIo, encryptionMode: 'server' });
+    expect(
+      copyTargets(older, 'API_KEY', [older, legacy], ALL, () => null).map((t) => t.slug),
+    ).toEqual(['legacy']);
+  });
+
+  it('says so before a write of a value or a note, naming every such environment', () => {
+    expect(serverReadableNotice(['Legacy'])).toBe(
+      "Legacy uses server-side encryption, so the value is sent to xecret's servers as it is and stored under a key they can unwrap: we could read it.",
+    );
+    expect(serverReadableNotice(['Legacy'], 'note')).toContain('so the note is sent');
+    expect(serverReadableNotice(['Legacy', 'Older'])).toMatch(/^Legacy and Older use server-side/);
+  });
+
+  it('asks once per environment per page, and only for a server-encrypted one', () => {
+    forgetServerWriteAcknowledgements();
+    expect(needsServerDisclosure(false, 'acme/api/development')).toBe(false);
+    expect(needsServerDisclosure(true, 'acme/api/legacy')).toBe(true);
+    acknowledgeServerWrite('acme/api/legacy');
+    expect(needsServerDisclosure(true, 'acme/api/legacy')).toBe(false);
+    expect(needsServerDisclosure(true, 'acme/api/older')).toBe(true);
+    forgetServerWriteAcknowledgements();
+  });
+});
+
+describe('a row-wide act past the first page', () => {
+  it('reaches the holders, and names the environments it cannot vouch for', () => {
+    const development = column('development', 'Development', { byName: byName(secret('OLD')) });
+    const big = column('big', 'Big', { truncated: true, byName: byName(secret('A')) });
+    const denied = column('production', 'Production', {
+      status: 'denied',
+      io: null,
+      truncated: true,
+    });
+    const { holders, uncertain } = rowActTargets([development, big, denied], 'OLD');
+    expect(holders.map((entry) => entry.slug)).toEqual(['development']);
+    expect(uncertain.map((entry) => entry.slug)).toEqual(['big']);
+  });
+});
+
+/* ── The table ─────────────────────────────────────────────────────────── */
+
+function environment(slug: string, name: string, over: Partial<Environment> = {}): Environment {
+  return {
+    name,
+    slug,
+    isProduction: false,
+    sortOrder: 0,
+    encryptionMode: 'e2ee',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...over,
+  } as Environment;
+}
+
+function stacked(columns: readonly EnvironmentColumn[]): EnvironmentColumns {
+  return {
+    columns,
+    reload: () => {},
+    reloadFresh: () => {},
+    loadValues: () => {},
+    forgetValues: () => {},
+    loadingValues: false,
+  };
+}
+
+/** Development and Production hold PORT and API_KEY; Staging holds only API_KEY. */
+function fixture(): EnvironmentColumn[] {
+  return [
+    column('development', 'Development', {
+      byName: byName(
+        secret('API_KEY', { version: 3, note: 'The payments key' }),
+        secret('PORT', { valueType: 'int' }),
+      ),
+    }),
+    column('staging', 'Staging', { byName: byName(secret('API_KEY')) }),
+    column('production', 'Production', {
+      isProduction: true,
+      byName: byName(secret('API_KEY', { version: 2 }), secret('PORT')),
+    }),
+  ];
+}
+
+function render(
+  columns: readonly EnvironmentColumn[] = fixture(),
+  over: { permissions?: typeof ALL; wrap?: (element: ReactElement) => ReactElement } = {},
+): string {
+  const table = createElement(StackedSecretTable, {
+    orgId: 'acme',
+    projectId: 'api',
+    projectSlug: 'api',
+    environments: columns.map((entry) =>
+      environment(entry.slug, entry.name, { isProduction: entry.isProduction }),
+    ),
+    allEnvironments: columns.map((entry) =>
+      environment(entry.slug, entry.name, { isProduction: entry.isProduction }),
+    ),
+    permissions: over.permissions ?? ALL,
+    data: stacked(columns),
+    writes: {},
+    onWrote: () => {},
+  });
+  const element = createElement(
+    TooltipProvider,
+    null,
+    createElement(Toaster, null, over.wrap === undefined ? table : over.wrap(table)),
+  );
+  return renderToStaticMarkup(element);
+}
+
+/** A row's markup, by its key: from its checkbox to the next row's. */
+function row(html: string, name: string): string {
+  const start = html.indexOf(`aria-label="Select ${name}"`);
+  expect(start, `a row for ${name}`).toBeGreaterThan(-1);
+  const from = html.lastIndexOf('<tr', start);
+  return html.slice(from, html.indexOf('</tr>', start) + '</tr>'.length);
+}
+
+describe('the stacked table', () => {
+  it('is the single table: its toolbar, its count, and its three columns', () => {
+    const html = render();
+    for (const control of ['Reveal all', 'Reveal on hover', 'Import', 'Export', 'Add secret']) {
+      expect(html).toContain(control);
+    }
+    expect(html).toContain('aria-label="Filter secrets by name"');
+    expect(html).toMatch(/<p[^>]*role="status"[^>]*>2 secrets<\/p>/);
+    const head = html.slice(html.indexOf('<thead'), html.indexOf('</thead>'));
+    expect(head.match(/<th\s/g)).toHaveLength(3);
+    expect(head).toContain('aria-label="Select all secrets shown"');
+    expect(head).toContain('Key');
+    expect(head).toContain('Value');
+    expect(head).toContain('Recently updated');
+    // No column per environment, and no column of actions at the end.
+    expect(head).not.toContain('Development');
+    expect(head).not.toContain('Environment');
+  });
+
+  it('draws no list of environments and their counts above the rows', () => {
+    const html = render();
+    const above = html.slice(0, html.indexOf('<table'));
+    expect(above).not.toContain('aria-label="Environments shown"');
+    for (const name of ['Development', 'Staging', 'Production']) {
+      expect(above).not.toMatch(new RegExp(`${name}[^<]*</[^>]+>[^<]*\\d+ secrets?`));
+    }
+    expect(above).not.toMatch(/\d+ secrets?<\/span>/);
+  });
+
+  it('stacks a line per environment under each key, in the project’s order', () => {
+    const apiKey = row(render(), 'API_KEY');
+    // Three cells, as a single environment's row has: checkbox, key, value.
+    expect(apiKey.match(/<td/g)).toHaveLength(3);
+    const development = apiKey.indexOf('title="Development"');
+    const staging = apiKey.indexOf('title="Staging"');
+    const production = apiKey.indexOf('title="Production, production"');
+    expect(development).toBeGreaterThan(-1);
+    expect(development).toBeLessThan(staging);
+    expect(staging).toBeLessThan(production);
+  });
+
+  it('gives each line the old table’s floating bar of actions, on hover and focus', () => {
+    const apiKey = row(render(), 'API_KEY');
+    for (const name of ['Development', 'Staging', 'Production']) {
+      expect(apiKey).toContain(`aria-label="Reveal the value of API_KEY in ${name}"`);
+      expect(apiKey).toContain(
+        `aria-label="Copy the value of API_KEY in ${name} to the clipboard"`,
+      );
+      expect(apiKey).toContain(`aria-label="Edit the value of API_KEY in ${name}"`);
+      expect(apiKey).toContain(`aria-label="Delete API_KEY in ${name}"`);
+    }
+    // In the floating bar, which comes up on the line's own hover or focus.
+    const reveal = apiKey.indexOf('aria-label="Reveal the value of API_KEY in Staging"');
+    const bar = apiKey.lastIndexOf('absolute bottom-full', reveal);
+    expect(bar).toBeGreaterThan(-1);
+    expect(apiKey.slice(bar, reveal)).toContain('group-hover/field:opacity-100');
+    expect(apiKey.slice(bar, reveal)).toContain('group-focus-within/field:opacity-100');
+  });
+
+  it('gives each line its own note button, beside its own environment, not the key’s', () => {
+    const apiKey = row(render(), 'API_KEY');
+    for (const name of ['Development', 'Staging', 'Production']) {
+      expect(apiKey).toContain(`aria-label="Details and note for API_KEY in ${name}"`);
+    }
+    // The single table's note mark on the key is not here: the key has none of its own.
+    expect(apiKey).not.toContain('aria-label="Show the note on API_KEY"');
+    expect(apiKey).not.toContain('aria-label="Add a note to API_KEY"');
+  });
+
+  it('gives each line its own version history', () => {
+    const apiKey = row(render(), 'API_KEY');
+    expect(apiKey).toContain('aria-label="v3: version history of API_KEY in Development"');
+    expect(apiKey).toContain('aria-label="v1: version history of API_KEY in Staging"');
+    expect(apiKey).toContain('aria-label="v2: version history of API_KEY in Production"');
+  });
+
+  it('shows and offers to change the type on each line, which can differ by environment', () => {
+    const port = row(render(), 'PORT');
+    expect(port).toContain('aria-label="Value type for PORT in Development: Integer"');
+    expect(port).toContain('aria-label="Value type for PORT in Production: String"');
+  });
+
+  it('offers to copy a value to the other environments on screen', () => {
+    const apiKey = row(render(), 'API_KEY');
+    expect(apiKey).toContain(
+      'aria-label="Copy the value of API_KEY from Development to another environment"',
+    );
+  });
+
+  it('marks a key one environment lacks, and offers to create it there, of the type it holds elsewhere', () => {
+    const port = row(render(), 'PORT');
+    expect(port).toContain('>Missing<');
+    expect(port).toContain('Stored in Development, Production. Not in every environment shown.');
+    expect(port).toMatch(/<button[^>]*type="button"[^>]*>[\s\S]*?Not set in Staging/);
+    expect(port).toContain('aria-label="Value type for PORT in Staging: Integer"');
+    expect(row(render(), 'API_KEY')).not.toContain('>Missing<');
+  });
+
+  it('ticks keys, with the row’s own actions in every environment behind its menu', () => {
+    const html = render();
+    expect(html).toContain('aria-label="Select API_KEY"');
+    expect(html).toContain('aria-label="Select PORT"');
+    expect(row(html, 'API_KEY')).toContain(
+      'aria-label="Actions for API_KEY in every environment shown"',
+    );
+  });
+
+  it('says production in words on its lines', () => {
+    const apiKey = row(render(), 'API_KEY');
+    expect(apiKey).toContain('<span class="sr-only">, production</span>');
+    expect(apiKey).toContain('text-production-text');
+  });
+
+  it('has no save bar until there is a new key to save', () => {
+    expect(render()).not.toContain('unsaved change');
+  });
+});
+
+describe('each environment’s locks, on its lines', () => {
+  it('says "No access" where this person may not read the environment', () => {
+    const columns = fixture();
+    columns[2] = column('production', 'Production', {
+      isProduction: true,
+      status: 'denied',
+      io: null,
+    });
+    const apiKey = row(render(columns), 'API_KEY');
+    expect(apiKey).toContain('No access');
+    expect(apiKey).not.toContain('Reveal the value of API_KEY in Production');
+  });
+
+  it('is locked, with the reason, where this browser does not hold the key', () => {
+    const columns = fixture();
+    columns[1] = column('staging', 'Staging', {
+      io: null,
+      lock: 'pending',
+      byName: byName(secret('API_KEY')),
+    });
+    const apiKey = row(render(columns), 'API_KEY');
+    expect(apiKey).toContain('Set, locked');
+    expect(apiKey).toContain('Waiting for key');
+    expect(apiKey).toContain(lockReason('pending', 'Staging').replace(/'/g, '&#x27;'));
+    expect(apiKey).not.toContain('Reveal the value of API_KEY in Staging');
+  });
+
+  it('marks an environment on server-side encryption on each of its lines', () => {
+    const columns = fixture();
+    columns[1] = column('staging', 'Staging', {
+      io: serverIo,
+      encryptionMode: 'server',
+      byName: byName(secret('API_KEY')),
+    });
+    const apiKey = row(render(columns), 'API_KEY');
+    expect(apiKey.match(/data-server-mode=""/g)).toHaveLength(1);
+    expect(apiKey).toContain(SERVER_MODE_LABEL);
+  });
+
+  it('is read-only for a role that may not write: reveal and copy, nothing else', () => {
+    const html = render(fixture(), {
+      permissions: { create: false, update: false, delete: false },
+    });
+    const apiKey = row(html, 'API_KEY');
+    expect(apiKey).toContain('aria-label="Reveal the value of API_KEY in Staging"');
+    expect(apiKey).not.toContain('aria-label="Delete API_KEY in Staging"');
+    expect(apiKey).not.toContain('Actions for API_KEY');
+    expect(apiKey).toMatch(
+      /<button[^>]*disabled=""[^>]*aria-label="Value type for API_KEY in Staging: String"|<button[^>]*aria-label="Value type for API_KEY in Staging: String"[^>]*disabled=""/,
+    );
+    expect(html).not.toContain('Add secret');
+  });
+
+  it('offers no create in an environment at the plan’s ceiling', () => {
+    const columns = fixture();
+    const full = Array.from({ length: 250 }, (_, index) => secret(`KEY_${index}`));
+    columns[1] = column('staging', 'Staging', { byName: byName(secret('API_KEY'), ...full) });
+    const html = render(columns, {
+      wrap: (element) => withPlan(planView({ entitlements: entitlementsFor('free') }), element),
+    });
+    const port = row(html, 'PORT');
+    expect(port).toContain('Not set in Staging');
+    expect(port).not.toMatch(/<button[^>]*type="button"[^>]*>[\s\S]{0,400}?Not set in Staging/);
+  });
+
+  it('admits a listing read only as far as its first page, on the line and above the table', () => {
+    const columns = fixture();
+    columns[1] = column('staging', 'Staging', {
+      truncated: true,
+      byName: byName(secret('API_KEY')),
+    });
+    const html = render(columns);
+    expect(row(html, 'PORT')).toContain('Not in the first 1 keys of Staging');
+    expect(row(html, 'PORT')).not.toContain('>Missing<');
+    expect(html).toContain('Only the first 200 keys of some environments are listed');
+  });
+});
+
+describe('the stacked table and the plan', () => {
+  /** Whether the button labelled `label` is drawn locked by the plan. */
+  function locked(html: string, label: string): boolean {
+    return new RegExp(
+      `<button[^>]*aria-disabled="true"[^>]*data-plan-locked=""[^>]*>(?:(?!</button>)[\\s\\S])*${label}`,
+    ).test(html);
+  }
+  const full = (slug: string, name: string) =>
+    column(slug, name, {
+      byName: byName(...Array.from({ length: 250 }, (_, index) => secret(`KEY_${index}`))),
+    });
+  const free = (element: ReactElement) =>
+    withPlan(planView({ entitlements: entitlementsFor('free') }), element);
+
+  it('locks Add secret once every environment shown holds as many as the plan allows', () => {
+    const html = render([full('development', 'Development'), full('staging', 'Staging')], {
+      wrap: free,
+    });
+    expect(locked(html, 'Add secret')).toBe(true);
+    expect(html).toContain('Your Free plan allows 250 secrets per environment.');
+  });
+
+  it('leaves it a plain button while any environment shown has room', () => {
+    const html = render([full('development', 'Development'), column('staging', 'Staging')], {
+      wrap: free,
+    });
+    expect(html).toContain('Add secret');
+    expect(locked(html, 'Add secret')).toBe(false);
+  });
+});

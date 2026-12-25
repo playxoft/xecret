@@ -343,10 +343,6 @@ export function DashboardChrome({ children }: { children: ReactNode }) {
             breadcrumbs={buildBreadcrumbs(location, {
               org: currentOrg?.name ?? null,
               project: trail.data?.project.name ?? null,
-              environment:
-                trail.data?.environments.find(
-                  (environment) => environment.slug === location.envSlug,
-                )?.name ?? null,
             })}
           >
             <AwaitingPlanBanner
@@ -443,33 +439,33 @@ export function trailCarry(
 export interface TrailNames {
   org: string | null;
   project: string | null;
-  environment: string | null;
 }
 
 /**
- * The trail down the tenancy chain.
+ * The trail down the tenancy chain: "Playxoft › Payments API", and no further.
  *
- * It stops at the deepest resource in the URL rather than naming the page: each
- * screen's `<h1>` already does that, and a crumb repeating it would say the same
- * word twice in a row.
+ * It stops at the project, on the project's own address and on each of its
+ * environments' alike. The environment is not a crumb: the switcher under the
+ * heading says which one is open (and is how another is reached), and the
+ * heading names it, so a third crumb would say the same word a third time.
+ * Nor does the trail name the page: each screen's `<h1>` already does that.
  *
- * Every crumb is labelled with its display name — "Payments API", not
- * `payments-api` — and links by the address the URL uses: the organisation and
- * the project by id, the environment by slug. The trail used to show the
- * project and environment by slug, so the line above every project page named
- * it by its identifier while the heading under it used its name. Until a name
- * is known — the first moment of a cold load, or a project the viewer cannot
- * read — the environment's slug stands in, and for the organisation and the
- * project, whose segments are ids that should never be shown to a person (or,
- * for a moment, a legacy slug that is no longer shown either), the words
- * "Organisation" and "Project" do. An old address's project slug is still a
- * Project ID, and fit to show.
+ * Every crumb is labelled with its display name ("Payments API", not
+ * `payments-api`) and links by the address the URL uses: the organisation and
+ * the project by id. The trail used to show the project by slug, so the line
+ * above every project page named it by its identifier while the heading under
+ * it used its name. Until a name is known (the first moment of a cold load, or
+ * a project the viewer cannot read), the organisation and the project, whose
+ * segments are ids that should never be shown to a person (or, for a moment, a
+ * legacy slug that is no longer shown either), read "Organisation" and
+ * "Project". An old address's project slug is still a Project ID, and fit to
+ * show.
  */
 export function buildBreadcrumbs(
   location: DashboardLocation,
   names: TrailNames,
 ): readonly BreadcrumbItem[] {
-  const { orgId, projectId, envSlug, isAccountArea, isAdminArea } = location;
+  const { orgId, projectId, isAccountArea, isAdminArea } = location;
 
   if (isAccountArea) return [{ label: 'Account' }];
   if (isAdminArea) return [{ label: 'Admin' }];
@@ -485,12 +481,6 @@ export function buildBreadcrumbs(
     // replaced, and a slug is fit to show; an id is not.
     label: names.project ?? (isUuid(projectId) ? 'Project' : projectId),
     href: appPath.project(orgId, projectId),
-  });
-  if (envSlug === null) return crumbs;
-
-  crumbs.push({
-    label: names.environment ?? envSlug,
-    href: appPath.environment(orgId, projectId, envSlug),
   });
   return crumbs;
 }

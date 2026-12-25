@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 
 import { api } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import {
+  Alert,
   Badge,
   Button,
   ChevronDownIcon,
@@ -40,9 +41,10 @@ import { CreateEnvironmentDialog } from '@/components/projects/create-environmen
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import { EnvironmentSwitcher } from '@/components/projects/environment-switcher';
 import {
+  environmentAddress,
   ENVS_PARAM,
   parseEnvsParam,
-  rememberEnvironment,
+  projectAddressEnvironment,
   resolveView,
   viewHref,
 } from '@/components/projects/environment-view';
@@ -53,8 +55,22 @@ import { ImportDialog } from '@/components/secrets/import-dialog';
 import { SecretTable, SecretTableSkeleton } from '@/components/secrets/secret-table';
 import type { SecretListResponse, SecretSummary } from '@/components/secrets/types';
 import { useOpenedNotes } from '@/components/secrets/use-opened-notes';
-import { askBeforeLeaving } from '@/components/ui/leave-guard';
-import { apiPath, appPath, withQuery } from '../_lib/paths';
+import {
+  askBeforeLeaving,
+  isLeaveGuardArmed,
+  subscribeLeaveGuard,
+} from '@/components/ui/leave-guard';
+import {
+  closeEnvironmentSettings,
+  leaveDeletedEnvironment,
+} from '../_lib/environment-settings-history';
+import {
+  apiPath,
+  appPath,
+  ENVIRONMENT_SETTINGS_ENV_PARAM,
+  ENVIRONMENT_SETTINGS_PARAM,
+  withQuery,
+} from '../_lib/paths';
 import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
@@ -66,6 +82,7 @@ import {
   useProductionMark,
 } from './environment-settings-screen';
 import type { EnvironmentSettingsChange } from './environment-settings-screen';
+import { EmptyProjectView } from './project-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization, useSession } from './session';
 
@@ -73,12 +90,23 @@ import { canAdminister, useOrganization, useSession } from './session';
 const PAGE_SIZE = 200;
 
 /**
- * A project's environments: one on its own, or several side by side.
+ * A project's environments: one on its own, or several together.
  *
  * `/app/{orgId}/{projectId}/{envSlug}` is that environment's table, and the
- * same address with `?envs=all` or `?envs=development,staging` is the
- * side-by-side editor (see `environment-view.ts` for the address, and why it is
- * a query). Opening a project lands here, on the environment it remembers.
+ * same address with `?envs=all` or `?envs=development,staging` is the rows of
+ * several (see `environment-view.ts` for the address, and why it is a query).
+ *
+ * ── The project's own address ──
+ * `/app/{orgId}/{projectId}` is drawn by this screen too, with `envSlug` as
+ * `null`: it is the default environment's table (`defaultEnvironment`:
+ * `development`, else the first in the project's order), drawn right there,
+ * with no move to another address and no second page load. Everything on it
+ * works as on the environment's own address: its settings open over it as
+ * `?settings=`, `?envs=` shows several, and changing what is on screen from
+ * there stays on the project's address (`environmentAddress`). Moving to
+ * another environment goes to that environment's own address. A project with
+ * no environment at all has nothing to show there but the way to create one
+ * (`EmptyProjectView`).
  *
  * ── What lives here for the whole project ──
  * A project has no page of its own any more, so its controls are on this one:
@@ -91,8 +119,9 @@ const PAGE_SIZE = 200;
  * Which environments are on screen is the address's query, written with the
  * browser's own history API when only the query changes, so a shift-click
  * needs no round trip and keeps this screen mounted. A change that takes work
- * off the screen (the single table and its staged edits, or a column holding
- * a typed value) goes through the unsaved-changes guard first.
+ * off the screen (the single table and its staged edits, or an environment
+ * whose lines hold a typed value) goes through the unsaved-changes guard
+ * first.
  */
 export function EnvironmentScreen({
   orgId,
@@ -101,7 +130,8 @@ export function EnvironmentScreen({
 }: {
   orgId: string;
   projectId: string;
-  envSlug: string;
+  /** The environment the address names, or `null` on the project's own address. */
+  envSlug: string | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -110,23 +140,66 @@ export function EnvironmentScreen({
   // One request answers two questions: what this environment is, and what its
   // siblings are for the switcher. Asking `…/environments/{envSlug}` instead
   // would give a secret count this screen can already see, and would still need
-  // a second call to populate the switcher.
+  // a second call to populate the switcher. On the project's own address it is
+  // also the one request that says which environment that address shows.
   const project = useApiResource<ProjectResponse>(apiPath.project(orgId, projectId));
   const environments = project.data?.environments ?? null;
   const [creating, setCreating] = useState(false);
 
+  const atProjectAddress = envSlug === null;
+
+  /**
+   * On the project's own address, the environment it shows: worked out once,
+   * then held, so a re-read of the project (a teammate adding `development`,
+   * a change of display order) never swaps it for another under an open page.
+   * Moved on from only once it has been deleted, and only once its settings
+   * are closed and no unsaved work is at stake. See `projectAddressEnvironment`.
+   *
+   * Adjusted during render, React's way to follow a value that changes, so
+   * the page is never painted on an environment it is about to leave.
+   */
+  const [addressShows, setAddressShows] = useState<string | null>(null);
+  const unsavedWork = useSyncExternalStore(subscribeLeaveGuard, isLeaveGuardArmed, () => false);
+  const settingsOpen = searchParams?.get(ENVIRONMENT_SETTINGS_PARAM) != null;
+  const fromProjectAddress =
+    atProjectAddress && environments !== null
+      ? projectAddressEnvironment({ environments, shown: addressShows, settingsOpen, unsavedWork })
+      : null;
+  if (fromProjectAddress !== null && fromProjectAddress.slug !== addressShows) {
+    setAddressShows(fromProjectAddress.slug);
+  }
+
+  /**
+   * The environment this page is about: the address's own, or on the
+   * project's address the one it shows.
+   */
+  const currentSlug =
+    envSlug ?? (fromProjectAddress !== null ? fromProjectAddress.slug : addressShows);
+  /** The environment shown on the project's address has been deleted, and is held. */
+  const shownIsGone = fromProjectAddress?.gone === true;
+
   const selection = parseEnvsParam(searchParams?.get(ENVS_PARAM));
-  const view = environments === null ? null : resolveView(environments, envSlug, selection);
+  const view =
+    environments === null || currentSlug === null
+      ? null
+      : resolveView(environments, currentSlug, selection);
   const shown = view?.mode === 'multi' ? new Set(view.slugs) : null;
 
+  const projectHref = appPath.project(orgId, projectId);
+  /** An environment's own address, always: where moving to it goes. */
   const environmentHref = useCallback(
     (slug: string) => appPath.environment(orgId, projectId, slug),
     [orgId, projectId],
   );
-  const hrefOf = useCallback(
-    (slugs: Iterable<string>) => viewHref(environmentHref, environments ?? [], envSlug, slugs),
-    [environmentHref, environments, envSlug],
-  );
+  /** An environment on its own, as this page links to it. See `environmentAddress`. */
+  const ownHref = environmentAddress(environmentHref, {
+    projectHref,
+    atProjectAddress,
+    anchorSlug: currentSlug ?? '',
+  });
+  /** A view of these environments, from here. */
+  const hrefOf = (slugs: Iterable<string>) =>
+    viewHref(ownHref, environments ?? [], currentSlug ?? '', slugs);
 
   // The address says what it means once: a set of one is that environment's
   // own address, a set of every one is `all`, and slugs the project does not
@@ -136,7 +209,7 @@ export function EnvironmentScreen({
     view === null || selection.kind === 'single'
       ? null
       : view.mode === 'single'
-        ? environmentHref(view.slug)
+        ? ownHref(view.slug)
         : hrefOf(view.slugs);
   useEffect(() => {
     if (canonical === null) return;
@@ -147,13 +220,6 @@ export function EnvironmentScreen({
     else router.replace(canonical);
   }, [canonical, router]);
 
-  // Remembered for the next time this project is opened, once the project
-  // confirms the environment exists. See `landingEnvironment`.
-  const exists = environments?.some((entry) => entry.slug === envSlug) ?? false;
-  useEffect(() => {
-    if (exists) rememberEnvironment(projectId, envSlug);
-  }, [exists, projectId, envSlug]);
-
   /**
    * Goes to a view of these environments: a shift-click, "All", or the
    * checkboxes in the switcher's menu.
@@ -162,8 +228,8 @@ export function EnvironmentScreen({
     if (environments === null) return;
     const href = hrefOf(slugs);
     // Leaving the single table unmounts it and every staged edit in it, and
-    // dropping a column unmounts that column's editors. Adding a column to a
-    // side-by-side view loses nothing and asks nothing.
+    // taking an environment off unmounts its lines' editors. Adding one to a
+    // view of several loses nothing and asks nothing.
     const drops = shown === null || [...shown].some((slug) => !slugs.has(slug));
     if (drops && askBeforeLeaving(href)) return;
     const target = new URL(href, window.location.origin);
@@ -171,18 +237,56 @@ export function EnvironmentScreen({
     else router.push(href);
   }
 
+  /**
+   * Once an environment is deleted from its settings, by slug.
+   *
+   * The environment on screen, from the single view: see
+   * `leaveDeletedEnvironment`. The project's address closes the settings and
+   * reads the project again, and an environment's own address goes to the
+   * project's. Any other environment (picked in the dialog's selector, or one
+   * of several on screen): the settings close and the project is read again,
+   * which takes it off the switcher and off the view; the page stays where
+   * it is, unless the address's own environment was the one deleted.
+   */
+  function environmentDeleted(slug: string) {
+    const multi = view?.mode === 'multi';
+    if (!multi && slug === currentSlug) {
+      leaveDeletedEnvironment(window, {
+        atProjectAddress,
+        projectHref,
+        replace: (href) => router.replace(href),
+        refresh: () => void project.refresh(),
+      });
+      return;
+    }
+    if (multi && slug === envSlug && !atProjectAddress) {
+      // The path names the environment that is gone: the view of the rest is
+      // kept, under the project's own address, in place of the entry the
+      // settings are open on, so Back does not reopen them.
+      const query = new URLSearchParams(window.location.search);
+      query.delete(ENVIRONMENT_SETTINGS_PARAM);
+      query.delete(ENVIRONMENT_SETTINGS_ENV_PARAM);
+      const rest = query.toString();
+      router.replace(`${projectHref}${rest.length > 0 ? `?${rest}` : ''}`);
+      return;
+    }
+    closeEnvironmentSettings(window);
+    void project.refresh();
+  }
+
   const canCreateEnvironment = canAdminister(organization, 'environment.create');
   const createLock = usePlanLimit('environmentsPerProject', environments?.length ?? null);
 
   const switcher =
-    environments !== null && environments.length > 0 ? (
+    environments !== null && environments.length > 0 && currentSlug !== null ? (
       // A strip of its own under the heading rather than a cluster in its
-      // actions, and only as wide as its contents.
+      // actions, and only as wide as its contents. It is what says which
+      // environment this is: the breadcrumb stops at the project.
       <EnvironmentSwitcher
         environments={environments}
-        currentSlug={envSlug}
+        currentSlug={currentSlug}
         shown={shown}
-        href={environmentHref}
+        href={ownHref}
         viewHref={hrefOf}
         onShow={show}
         {...(canCreateEnvironment ? { onCreate: () => setCreating(true) } : {})}
@@ -207,41 +311,107 @@ export function EnvironmentScreen({
     ) : null;
 
   let body: ReactNode;
-  if (view?.mode === 'multi' && environments !== null) {
+  if (atProjectAddress && project.error !== null && project.data === null) {
+    // Which environment the address shows is the project's answer, and there
+    // is none: the heading cannot name one, so it names the project.
+    body = (
+      <div className="flex flex-col gap-6">
+        <PageHeader title="Project" />
+        <ErrorState subject="this project" error={project.error} onRetry={project.reload} />
+      </div>
+    );
+  } else if (atProjectAddress && project.data === null) {
+    // The shape of the table that is about to be drawn, rather than a heading
+    // that changes a beat later.
+    body = (
+      <div className="flex flex-col gap-6">
+        <p role="status" className="sr-only">
+          Opening this project
+        </p>
+        <SecretTableSkeleton />
+      </div>
+    );
+  } else if (atProjectAddress && project.data !== null && currentSlug === null) {
+    body = (
+      <EmptyProjectView
+        project={project.data}
+        projectActions={projectActions}
+        canCreateEnvironment={canCreateEnvironment}
+        createLock={createLock}
+        onCreate={() => setCreating(true)}
+      />
+    );
+  } else if (view?.mode === 'multi' && environments !== null) {
     body = (
       <MultiEnvironmentView
         orgId={orgId}
         projectId={projectId}
+        project={project}
         environments={environments}
         shown={environments.filter((entry) => shown?.has(entry.slug) === true)}
         all={view.all}
         switcher={switcher}
         projectActions={projectActions}
+        onEnvironmentDeleted={environmentDeleted}
       />
     );
   } else if (
     (view === null && selection.kind !== 'single') ||
-    (view?.mode === 'single' && view.slug !== envSlug)
+    (view?.mode === 'single' && view.slug !== currentSlug)
   ) {
     // On the way to the view the address asked for: nothing of this
     // environment's is fetched for a table that is about to be replaced.
     body = <SecretTableSkeleton />;
-  } else {
+  } else if (currentSlug !== null) {
     body = (
       <SingleEnvironmentView
+        // Keyed on the environment, as the environment's own page is keyed on
+        // its address, so no state that describes one environment (a filter,
+        // a selection, a revealed value, an open dialog) survives into
+        // another. On the project's address the default can change under a
+        // mounted screen: the environment it showed deleted from its own
+        // settings, and the project read again.
+        key={currentSlug}
         orgId={orgId}
         projectId={projectId}
-        envSlug={envSlug}
+        envSlug={currentSlug}
         project={project}
         switcher={switcher}
         projectActions={projectActions}
+        onEnvironmentDeleted={environmentDeleted}
       />
+    );
+  }
+
+  if (shownIsGone && unsavedWork && currentSlug !== null) {
+    // Held, rather than swapped for the next default under the edits staged
+    // in it: they cannot be saved to an environment that no longer exists,
+    // but they may be the only copy of what was typed.
+    body = (
+      <div className="flex flex-col gap-6">
+        <Alert tone="warning" title="This environment has been deleted">
+          <p>
+            {`${currentSlug} no longer exists, so the changes below cannot be saved. Copy anything you need from them, then discard them to open the project's next environment.`}
+          </p>
+        </Alert>
+        {body}
+      </div>
     );
   }
 
   return (
     <>
       {body}
+      {/* How to show several environments together, said once at the foot of
+          the page in small print, rather than above the values it would push
+          down. The switcher's own menu and its capsules' hover hints say it
+          too. */}
+      {environments !== null && environments.length > 1 && currentSlug !== null ? (
+        <p data-hint="show-together" className="text-fg-subtle mt-6 text-xs">
+          To show environments together, Shift+click their capsules, or pick them under &ldquo;Show
+          together&rdquo; in the &hellip; menu beside them.
+        </p>
+      ) : null}
       {environments !== null ? (
         <CreateEnvironmentDialog
           orgId={orgId}
@@ -269,6 +439,7 @@ function SingleEnvironmentView({
   project,
   switcher,
   projectActions,
+  onEnvironmentDeleted,
 }: {
   orgId: string;
   projectId: string;
@@ -279,6 +450,8 @@ function SingleEnvironmentView({
   switcher: ReactNode;
   /** The project's Manage menu, at the end of the heading's actions. */
   projectActions: ReactNode;
+  /** Where to go once an environment is deleted from the settings, by slug. */
+  onEnvironmentDeleted: (slug: string) => void;
 }) {
   const environment = project.data?.environments.find((entry) => entry.slug === envSlug);
 
@@ -438,17 +611,19 @@ function SingleEnvironmentView({
   const { refresh: refreshProject } = project;
   const { refresh: refreshSecrets } = secrets;
   const settingsChanged = useCallback(
-    (change: EnvironmentSettingsChange) => {
+    (change: EnvironmentSettingsChange, slug: string) => {
       // Once more if it fails, and then said (`SettingsCatchUpNotice`).
       void refreshProject().then((landed) => {
         if (!landed) void refreshProject();
       });
-      if (change === 'key') {
+      // Another environment's key, changed from the dialog's selector, says
+      // nothing about the values this table holds open.
+      if (change === 'key' && slug === envSlug) {
         refreshSecrets();
         setExternalWrites((current) => current + 1);
       }
     },
-    [refreshProject, refreshSecrets, setExternalWrites],
+    [refreshProject, refreshSecrets, setExternalWrites, envSlug],
   );
 
   return (
@@ -544,8 +719,12 @@ function SingleEnvironmentView({
                 envSlug={envSlug}
                 environmentName={environment?.name ?? envSlug}
                 keys={keys}
+                // Every environment of the project, for the selector at the top
+                // of the dialog, which switches whose settings are edited.
+                environments={project.data?.environments ?? []}
                 onChanged={settingsChanged}
                 onEnvironmentRead={production.settingsRead}
+                onDeleted={onEnvironmentDeleted}
               >
                 <Button
                   variant="ghost"

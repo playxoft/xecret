@@ -65,6 +65,12 @@ export interface DraftRowProps {
      * about every environment before the row could be typed into.
      */
     writable: boolean;
+    /**
+     * Why the box is closed, where it is: said in it in place of the value, so
+     * a box closed for the plan's ceiling or a missing grant does not claim
+     * the key is the reason.
+     */
+    blocked?: string | null | undefined;
   }[];
   /** This environment, for the label beside its own box once there is more than one. */
   environment?: { name: string; isProduction: boolean } | undefined;
@@ -523,7 +529,7 @@ export function DraftRow({
                       placeholder={
                         other.writable
                           ? `Value for ${other.name}, or leave it empty`
-                          : `${other.name}'s key is not available here`
+                          : (other.blocked ?? `${other.name}'s key is not available here`)
                       }
                       aria-label={`Secret value for ${other.name}`}
                       aria-invalid={problem !== null ? true : undefined}

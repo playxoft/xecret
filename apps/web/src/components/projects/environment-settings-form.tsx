@@ -320,6 +320,13 @@ export interface DeleteEnvironmentCardProps {
   orgId: string;
   projectId: string;
   environment: EnvironmentDetail;
+  /**
+   * Where to go once the environment is deleted, for a page that knows better
+   * than this card: the project's own address shows the project's default
+   * environment, and has the settings to close first. Absent, the card moves
+   * to the project's address itself.
+   */
+  onDeleted?: (() => void) | undefined;
 }
 
 /**
@@ -331,6 +338,7 @@ export function DeleteEnvironmentCard({
   orgId,
   projectId,
   environment,
+  onDeleted,
 }: DeleteEnvironmentCardProps) {
   const router = useRouter();
   const { toast } = useToast();
@@ -345,6 +353,10 @@ export function DeleteEnvironmentCard({
       environment.isProduction ? { confirm: environment.slug } : undefined,
     );
     toast({ variant: 'success', title: `Deleted ${environment.name}` });
+    if (onDeleted !== undefined) {
+      onDeleted();
+      return;
+    }
     router.push(appPath.project(orgId, projectId));
   }
 

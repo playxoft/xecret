@@ -38,6 +38,7 @@ vi.mock('./session', async (importOriginal) => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
   usePathname: () => '/app/org-1',
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 /** What each API path answers, by a substring of the path. */
@@ -53,7 +54,7 @@ vi.mock('../_lib/use-api-resource', () => ({
 const { Toaster, TooltipProvider } = await import('@/components/ui');
 const { entitlementsFor, planView, withPlan } = await import('@/components/plans/plan-test-view');
 const { ProjectsScreen } = await import('./projects-screen');
-const { ProjectScreen } = await import('./project-screen');
+const { EnvironmentScreen } = await import('./environment-screen');
 const { TokensScreen } = await import('./tokens-screen');
 const { MembersScreen } = await import('./members-screen');
 const { OrganizationsScreen } = await import('./organizations-screen');
@@ -157,15 +158,16 @@ describe('A project: the environment ceiling', () => {
     }));
   }
 
-  // "New environment" itself sits beside the environment capsules now, on the
-  // environment page, and its lock is pinned in `environment-switcher.test.ts`.
-  // A project's own address draws only for a project with no environment.
+  // "New environment" itself sits beside the environment capsules, and its
+  // lock is pinned in `environment-switcher.test.ts`. A project's own address
+  // shows its default environment, and only a project with no environment
+  // draws "Create environment" there instead.
+  const projectAddress = () =>
+    createElement(EnvironmentScreen, { orgId: 'org-1', projectId: PROJECT.id, envSlug: null });
+
   it('offers Create environment on a project with none, a plain button below the ceiling', () => {
     answers.current = [['/projects/', { project: PROJECT, environments: environments(0) }]];
-    const html = render(
-      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
-      entitlementsFor('free'),
-    );
+    const html = render(projectAddress(), entitlementsFor('free'));
     expect(html).toContain('Create environment');
     expect(locked(html, 'Create environment')).toBe(false);
   });
@@ -173,21 +175,19 @@ describe('A project: the environment ceiling', () => {
   it('locks it while the organisation waits for a paid plan', () => {
     answers.current = [['/projects/', { project: PROJECT, environments: environments(0) }]];
     const html = render(
-      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
+      projectAddress(),
       entitlementsFor('free', { awaitingPaidPlan: true, controlPlaneActive: false }),
     );
     expect(locked(html, 'Create environment')).toBe(true);
   });
 
-  it('draws no list for a project with environments: opening it lands on its keys', () => {
+  it('draws no list for a project with environments: its address shows the first one’s keys', () => {
     answers.current = [['/projects/', { project: PROJECT, environments: environments(3) }]];
-    const html = render(
-      createElement(ProjectScreen, { orgId: 'org-1', projectId: PROJECT.id }),
-      entitlementsFor('free'),
-    );
-    expect(html).toContain('Opening this project');
-    expect(html).not.toContain('Env 0');
-    expect(html).not.toContain('New environment');
+    const html = render(projectAddress(), entitlementsFor('free'));
+    // No `development` here, so the first in the project's order.
+    expect(html).toMatch(/<h1[^>]*>Env 0<\/h1>/);
+    expect(html).not.toContain('Create environment');
+    expect(html).not.toContain('Opening this project');
   });
 });
 

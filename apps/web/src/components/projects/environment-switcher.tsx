@@ -12,7 +12,7 @@ import {
   ariaKeyShortcuts,
   Button,
   CheckIcon,
-  ColumnsIcon,
+  ListIcon,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -44,18 +44,19 @@ import type { Environment } from './types';
  * on this screen. A dropdown costs two clicks and hides the options until the
  * first of them; capsules cost one click and are legible without any.
  *
- * ── One, all, or a few side by side ──
+ * ── One, all, or a few together ──
  *  - A **plain click** on a capsule opens that environment on its own. It is a
  *    link, so the address bar is the truth, Back works, and Ctrl+click,
  *    Cmd+click and a middle click open it in a new tab as on any link.
- *  - **All** shows every environment of the project side by side.
+ *  - **All** shows every environment of the project together: the single
+ *    table, with every environment's value stacked under each key.
  *  - **Shift+click** adds an environment to what is on screen, or takes it off:
- *    from Development, Shift+click Staging and the two are side by side. The
+ *    from Development, Shift+click Staging and the two are shown together. The
  *    click is cancelled with `preventDefault`, so the browser's own Shift+click
  *    (a new window, on Windows and on a Mac alike) never happens. See
  *    `environment-view.ts` for the rule and its tests.
  *  - **Shift+Enter** on a focused capsule is the keyboard's Shift+click, and the
- *    `⋯` menu lists every environment as a checkbox under "Show side by side",
+ *    `⋯` menu lists every environment as a checkbox under "Show together",
  *    which is the way in for a screen reader, a touch screen, or anybody who
  *    would rather not hold a modifier.
  *
@@ -67,7 +68,7 @@ import type { Environment } from './types';
  * is production; one that is not is plain text on the strip. A screen reader
  * hears the same thing: `aria-current="page"` on the one environment of a
  * single view, or on "All" when that is the view, and "(shown)" on every
- * environment of a side-by-side one.
+ * environment of a view of several.
  *
  * ── Why an overflow menu rather than more capsules ──
  * Three environments is the shape of almost every project. A team with nine
@@ -87,7 +88,7 @@ export interface EnvironmentSwitcherProps {
   /** The environment the address names. */
   currentSlug: string;
   /**
-   * The environments on screen side by side, or `null` for the single view of
+   * The environments on screen together, or `null` for the single view of
    * `currentSlug`.
    */
   shown?: ReadonlySet<string> | null | undefined;
@@ -96,7 +97,7 @@ export interface EnvironmentSwitcherProps {
   /**
    * The address of a view of these environments, for the "All" link. Absent on
    * a screen with nowhere to show several, which then draws neither "All" nor
-   * the side-by-side controls.
+   * the controls for showing several together.
    */
   viewHref?: ((slugs: readonly string[]) => string) | undefined;
   /**
@@ -116,7 +117,7 @@ export type CapsuleState = 'shown' | 'plain';
 
 /**
  * Whether a capsule's environment is on screen: the single view's own
- * environment, or one of the side-by-side set.
+ * environment, or one of the set shown together.
  */
 export function capsuleState(
   slug: string,
@@ -170,7 +171,7 @@ export function EnvironmentSwitcher({
   const router = useRouter();
   const hintId = useId();
 
-  /** What is on screen now, as a set: the single view's environment, or the side-by-side set. */
+  /** What is on screen now, as a set: the single view's environment, or the set shown together. */
   const onScreen = useMemo<ReadonlySet<string>>(
     () => shown ?? new Set([currentSlug]),
     [shown, currentSlug],
@@ -285,13 +286,13 @@ export function EnvironmentSwitcher({
             aria-current={showsAll ? 'page' : undefined}
             data-state={showsAll ? 'shown' : 'plain'}
             data-capsule="all"
-            title="Every environment of this project, side by side"
+            title="Every environment of this project, together"
             className={capsuleClass(showsAll ? 'shown' : 'plain', false)}
           >
             {showsAll ? (
               <CheckIcon className="size-3.5 shrink-0" />
             ) : (
-              <ColumnsIcon className="size-3.5 shrink-0" />
+              <ListIcon className="size-3.5 shrink-0" />
             )}
             All
           </Link>
@@ -327,7 +328,7 @@ export function EnvironmentSwitcher({
               title={
                 sideBySide
                   ? `Open ${environment.name}. Shift+click to ${
-                      state === 'shown' ? 'take it off' : 'show it side by side'
+                      state === 'shown' ? 'take it off' : 'show it with the others'
                     }.`
                   : isPage
                     ? `You are viewing ${environment.name}`
@@ -389,8 +390,8 @@ export function EnvironmentSwitcher({
 
       {sideBySide ? (
         <span id={hintId} className="sr-only">
-          Shift+click or Shift+Enter shows it side by side with what is already on screen, or takes
-          it off.
+          Shift+click or Shift+Enter shows it together with what is already on screen, or takes it
+          off.
         </span>
       ) : null}
     </div>
@@ -430,8 +431,8 @@ function MoreEnvironmentsMenu({
         className="text-fg-subtle hover:text-fg hover:bg-surface data-[state=open]:bg-surface grid size-7 shrink-0 place-items-center rounded-md transition-colors"
         aria-label={
           overflow.length > 0
-            ? `${overflow.length} more environments, and side-by-side views`
-            : 'Pick environments to show side by side'
+            ? `${overflow.length} more environments, and views of several`
+            : 'Pick environments to show together'
         }
       >
         <MoreHorizontalIcon className="size-4" />
@@ -472,10 +473,9 @@ function MoreEnvironmentsMenu({
         {sideBySide ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="flex flex-col gap-0.5">
-              <span>Show side by side</span>
-              <span className="text-fg-subtle text-xs font-normal">Or Shift+click a capsule.</span>
-            </DropdownMenuLabel>
+            {/* The label alone: how Shift+click does the same is said once,
+                in small print at the foot of the page. */}
+            <DropdownMenuLabel>Show together</DropdownMenuLabel>
             {environments.map((environment) => {
               const checked = onScreen.has(environment.slug);
               return (

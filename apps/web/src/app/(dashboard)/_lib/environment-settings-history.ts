@@ -113,9 +113,19 @@ export function openEnvironmentSettings(
   {
     section = 'general',
     decoyExposed,
-  }: { section?: EnvironmentSettingsSection; decoyExposed: boolean },
+    environment = null,
+  }: {
+    section?: EnvironmentSettingsSection;
+    decoyExposed: boolean;
+    /**
+     * Whose settings, where it is not the page's own environment (the first
+     * shown, over several). `null`, the default, opens on the page's own and
+     * drops anything an older entry left in the address.
+     */
+    environment?: string | null;
+  },
 ): void {
-  const url = withEnvironmentSettings(bar.location, section);
+  const url = withEnvironmentSettings(bar.location, section, environment);
   if (decoyExposed) bar.history.replaceState(stateFor(bar.history.state, false), '', url);
   else bar.history.pushState(stateFor(null, true), '', url);
 }
@@ -133,6 +143,27 @@ export function showEnvironmentSettingsSection(
   );
 }
 
+/**
+ * Moves the open dialog to another environment's settings, on `section`, in
+ * the same history entry: the selector at the top of the dialog. `null` is
+ * the page's own environment, which the address then does not name.
+ *
+ * In the same entry, as a move between sections is, so Back closes the dialog
+ * rather than stepping through every environment looked at on the way.
+ */
+export function showEnvironmentSettingsFor(
+  bar: AddressBar,
+  environment: string | null,
+  section: EnvironmentSettingsSection,
+): void {
+  const state = bar.history.state;
+  bar.history.replaceState(
+    stateFor(state, openedByEnvironmentSettings(state)),
+    '',
+    withEnvironmentSettings(bar.location, section, environment),
+  );
+}
+
 /** Closes the settings, back to the environment page as it was before they opened. */
 export function closeEnvironmentSettings(bar: AddressBar): void {
   const state = bar.history.state;
@@ -141,4 +172,37 @@ export function closeEnvironmentSettings(bar: AddressBar): void {
     return;
   }
   bar.history.replaceState(stateFor(state, false), '', withEnvironmentSettings(bar.location, null));
+}
+
+/**
+ * Leaves the settings of an environment just deleted from them.
+ *
+ * On the project's own address the page stays where it is: the settings close
+ * as their close button closes them, off the entry they added or by replacing
+ * it, so no entry is left that would open them again, and Back never lands on
+ * the danger section of whichever environment the address shows next. Only
+ * then is the project read again (`refresh`); the address moves on to its next
+ * default once the deleted environment has left the listing and the settings
+ * are closed, whichever of the two happens first (see
+ * `projectAddressEnvironment`).
+ *
+ * From the deleted environment's own address the page goes to the project's,
+ * in place of the entry the settings are open on (`replace`), so Back does not
+ * reopen the settings of an environment that is gone.
+ */
+export function leaveDeletedEnvironment(
+  bar: AddressBar,
+  page: {
+    atProjectAddress: boolean;
+    projectHref: string;
+    replace: (href: string) => void;
+    refresh: () => void;
+  },
+): void {
+  if (page.atProjectAddress) {
+    closeEnvironmentSettings(bar);
+    page.refresh();
+    return;
+  }
+  page.replace(page.projectHref);
 }

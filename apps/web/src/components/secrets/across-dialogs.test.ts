@@ -1,0 +1,168 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+/**
+ * The confirmations of the stacked view's acts: deleting from one
+ * environment's line, renaming or deleting a key in every environment that
+ * holds it, and deleting the selected keys from the environments chosen in
+ * the selection bar.
+ *
+ * Rendered to static markup with the dialogs drawn in place rather than into
+ * Radix's portal, which a server render never reaches. What is pinned is what
+ * the person reads before anything happens: every environment the act
+ * reaches, the ones it cannot vouch for, and production's typed confirmation.
+ */
+
+type Props = Record<string, unknown> & { children?: ReactNode };
+
+const drawn = vi.hoisted(() => ({ confirms: [] as Props[] }));
+
+vi.mock('@/components/ui', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/components/ui')>();
+  const { createElement: h } = await import('react');
+  return {
+    ...real,
+    // The real root, so the title and description find it; the content in
+    // place rather than in a portal, so a server render draws it.
+    DialogContent: ({ children }: Props) => h('div', { 'data-dialog-content': '' }, children),
+    ConfirmDialog: (props: Props) => {
+      drawn.confirms.push(props);
+      return h('div', { 'data-confirm': String(props.title) });
+    },
+  };
+});
+
+const { AcrossDialog, BulkDeleteAcrossDialog, DeleteFromOneDialog } =
+  await import('./across-dialogs');
+
+/** Static markup, with the empty comments React puts between adjacent text nodes taken out. */
+function markup(element: Parameters<typeof renderToStaticMarkup>[0]): string {
+  return renderToStaticMarkup(element).replaceAll('<!-- -->', '');
+}
+
+/** The opening tag of the button labelled `label`. */
+function button(html: string, label: string): string {
+  const at = html.indexOf(`>${label}<`);
+  expect(at, `a button labelled ${label}`).toBeGreaterThan(-1);
+  const start = html.lastIndexOf('<button', at);
+  return html.slice(start, html.indexOf('>', start) + 1);
+}
+
+const development = { slug: 'development', name: 'Development', isProduction: false };
+const staging = { slug: 'staging', name: 'Staging', isProduction: false };
+const production = { slug: 'production', name: 'Production', isProduction: true };
+
+describe('deleting a key from one environment’s line', () => {
+  it('asks for the key’s name typed in production, as the single table does', () => {
+    drawn.confirms.length = 0;
+    renderToStaticMarkup(
+      createElement(DeleteFromOneDialog, {
+        name: 'API_KEY',
+        environment: production,
+        onOpenChange: () => {},
+        onConfirm: async () => {},
+      }),
+    );
+    expect(drawn.confirms[0]).toMatchObject({
+      strength: 'production',
+      confirmPhrase: 'API_KEY',
+      title: 'Delete API_KEY from Production?',
+      confirmLabel: 'Delete from Production',
+    });
+  });
+
+  it('asks plainly elsewhere, naming the environment that loses it', () => {
+    drawn.confirms.length = 0;
+    renderToStaticMarkup(
+      createElement(DeleteFromOneDialog, {
+        name: 'API_KEY',
+        environment: staging,
+        onOpenChange: () => {},
+        onConfirm: async () => {},
+      }),
+    );
+    expect(drawn.confirms[0]?.strength).toBeUndefined();
+    expect(drawn.confirms[0]?.confirmPhrase).toBeUndefined();
+    expect(String(drawn.confirms[0]?.description)).toMatch(/^Only Staging loses it\./);
+  });
+});
+
+describe('a key deleted or renamed in every environment that holds it', () => {
+  it('lists each environment, and those it cannot vouch for, before anything happens', () => {
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'delete',
+        name: 'API_KEY',
+        holders: [development, production],
+        uncertain: [staging],
+        problems: null,
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Delete API_KEY from 2 environments?');
+    expect(html).toContain('>Development<');
+    expect(html).toContain('>Production<');
+    expect(html).toContain('May also hold it, not included');
+    expect(html).toContain('Staging has more keys than were read here');
+    // Production asks for the key's name typed.
+    expect(html).toContain('Type <span class="text-fg font-mono font-semibold">API_KEY</span>');
+    expect(button(html, 'Delete from 2 environments')).toContain('disabled=""');
+  });
+
+  it('refuses the whole rename while any holder has a problem, saying which', () => {
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'rename',
+        name: 'OLD',
+        holders: [development, staging],
+        uncertain: [],
+        problems: () => ({ name: null, bySlug: { staging: 'Staging already has NEW.' } }),
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Stops the rename');
+    expect(html).toContain('Staging already has NEW.');
+    expect(html).toContain('Nothing is renamed while any of these has a problem');
+    expect(button(html, 'Rename in 2 environments')).toContain('disabled=""');
+  });
+});
+
+describe('the selected keys deleted from the environments chosen', () => {
+  it('lists each environment with the keys it holds, and asks for production’s slug typed', () => {
+    const html = markup(
+      createElement(BulkDeleteAcrossDialog, {
+        targets: [
+          { ...development, names: ['A', 'B'] },
+          { ...production, names: ['A'] },
+        ],
+        uncertain: [staging],
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Delete 3 secrets from 2 environments?');
+    expect(html).toContain('>A, B<');
+    expect(html).toContain('Staging has more keys than were read here');
+    expect(html).toContain(
+      'Type <span class="text-fg font-mono font-semibold">production</span> to confirm',
+    );
+    expect(button(html, 'Delete them')).toContain('disabled=""');
+  });
+
+  it('asks for nothing typed where production is not among them', () => {
+    const html = markup(
+      createElement(BulkDeleteAcrossDialog, {
+        targets: [{ ...development, names: ['A'] }],
+        uncertain: [],
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).not.toContain('to confirm');
+    expect(button(html, 'Delete them')).not.toContain('disabled=""');
+  });
+});

@@ -1,6 +1,6 @@
 /**
- * One act, several environments: what the side-by-side editor does when a
- * create, a rename or a delete names more than one column.
+ * One act, several environments: what the stacked view does when a create, a
+ * rename or a delete names more than one environment.
  *
  * ── One request per environment, each through its own door ──
  * Nothing here talks to the network itself. Each write is handed in by the
@@ -36,7 +36,11 @@ import type { SecretIo } from '@/components/envkeys';
 import { protectionCrossingWarning } from '@/components/environments/protection-crossing';
 import { policyProblem, policyRefusal } from '@/components/policies/policy-checks';
 import { CONFIRM_CROSSING_HINT, describeWriteFailure, lowerFirst } from './staged-changes';
-import { TEMPLATE_RENAME_REFUSAL } from './template-references';
+import {
+  crossesTemplateBoundary,
+  TEMPLATE_RENAME_REFUSAL,
+  TEMPLATE_RETYPE_NEEDS_VALUE,
+} from './template-references';
 import type { SecretSummary } from './types';
 
 /** An environment an act is aimed at, named the way the report names it. */
@@ -508,6 +512,10 @@ export function renameInEach(
  * server never sees the value it would test. `confirmCrossesProtection` is
  * sent only once the server's warning about linking production has been shown
  * and the person saved again.
+ *
+ * `valueType` is the type the write declares: the one a new key is created
+ * with, or a stored key's new one, picked on its line. Absent, a stored key
+ * keeps its type and a new one starts as `string`, which accepts anything.
  */
 export async function writeCellValue(input: {
   io: SecretIo | null;
@@ -517,31 +525,57 @@ export async function writeCellValue(input: {
   policy: SecretPolicy | null;
   isProduction: boolean;
   confirmCrossesProtection?: boolean | undefined;
+  valueType?: string | undefined;
 }): Promise<void> {
   const { io, secret, name, value } = input;
   if (io === null) throw refusal(KEY_UNAVAILABLE);
 
+  const valueType = input.valueType ?? secret?.valueType ?? 'string';
   const problem = policyProblem(input.policy, {
     name,
     newName: secret === null,
     value,
-    valueType: secret?.valueType ?? 'string',
+    valueType,
     isProduction: input.isProduction,
   });
   if (problem !== null) throw refusal(problem);
 
   const confirm = input.confirmCrossesProtection === true ? { confirmCrossesProtection: true } : {};
   if (secret === null) {
-    // `string`, the type every new secret starts as: it accepts anything, and
-    // can be declared narrower afterwards in the environment itself.
-    await io.create({ name, value, valueType: 'string', ...confirm });
+    await io.create({ name, value, valueType, ...confirm });
     return;
   }
   // The stored type travels with the write, so a template written from here
-  // still declares its references.
+  // still declares its references; a new type rides with the value, as the
+  // single table saves a type and a value together.
   await io.update(
     { id: secret.id, name, version: secret.version, valueType: secret.valueType },
-    { value, ...confirm },
+    { value, ...(valueType === secret.valueType ? {} : { valueType }), ...confirm },
+  );
+}
+
+/**
+ * Declares a stored key's type in one environment, without touching its
+ * value: the metadata route, which appends no version, as the single table
+ * saves a type-only change.
+ *
+ * Not for a change to or from a template, which rewrites what the stored text
+ * means and so has to be a value write (`writeCellValue` with the value in
+ * hand): refused here before any request, in the words the single table uses.
+ */
+export async function writeCellType(input: {
+  io: SecretIo | null;
+  secret: SecretSummary;
+  valueType: string;
+}): Promise<void> {
+  const { io, secret, valueType } = input;
+  if (io === null) throw refusal(KEY_UNAVAILABLE);
+  if (crossesTemplateBoundary(toSecretValueType(secret.valueType), valueType)) {
+    throw refusal(TEMPLATE_RETYPE_NEEDS_VALUE);
+  }
+  await io.patchMetadata(
+    { id: secret.id, name: secret.name, version: secret.version },
+    { valueType },
   );
 }
 
@@ -626,6 +660,123 @@ export async function copyValueBetween(input: {
     { value: plaintext, ...confirm },
   );
   return 'updated';
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+   Several keys, several environments: the bulk delete of the stacked view.
+
+   The keys ticked in the table, deleted from each environment chosen in the
+   selection bar that holds them: one request per key per environment, through
+   that environment's own door, one after another, and each outcome reported
+   by environment. A rate limit stops the rest, which are said to be not
+   attempted rather than failed.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+/** One environment's part of a bulk delete: the ticked keys its listing holds. */
+export interface BulkTarget extends AcrossTarget {
+  names: readonly string[];
+}
+
+/** What a bulk delete did in one environment. */
+export interface BulkOutcome {
+  slug: string;
+  name: string;
+  deleted: string[];
+  failed: { name: string; message: string }[];
+  /** Keys left alone because the server had begun refusing for volume. */
+  notAttempted: string[];
+}
+
+/** Deletes each target's keys, one request each, in order, and reports each environment. */
+export async function deleteEachAcross<T extends BulkTarget>(
+  targets: readonly T[],
+  remove: (target: T, name: string) => Promise<unknown>,
+): Promise<BulkOutcome[]> {
+  const outcomes: BulkOutcome[] = [];
+  let stopped = false;
+  for (const target of targets) {
+    const outcome: BulkOutcome = {
+      slug: target.slug,
+      name: target.name,
+      deleted: [],
+      failed: [],
+      notAttempted: [],
+    };
+    for (const name of target.names) {
+      if (stopped) {
+        outcome.notAttempted.push(name);
+        continue;
+      }
+      try {
+        await remove(target, name);
+        outcome.deleted.push(name);
+      } catch (cause) {
+        if (isApiError(cause) && cause.code === 'rate_limited') stopped = true;
+        outcome.failed.push({ name, message: describeFailure(cause, target) });
+      }
+    }
+    outcomes.push(outcome);
+  }
+  return outcomes;
+}
+
+/** Whether every environment deleted every key it was asked to. */
+export function bulkSucceeded(outcomes: readonly BulkOutcome[]): boolean {
+  return outcomes.every(
+    (outcome) => outcome.failed.length === 0 && outcome.notAttempted.length === 0,
+  );
+}
+
+/**
+ * The report of a bulk delete: success only when every environment deleted
+ * every key it held; otherwise the error tone, with what was and was not
+ * deleted in each environment. Environments read only as far as their first
+ * page are named as not checked, every time.
+ */
+export function summarizeBulkDelete(
+  outcomes: readonly BulkOutcome[],
+  unchecked: readonly string[] = [],
+): AcrossSummary {
+  const deleted = outcomes.reduce((sum, outcome) => sum + outcome.deleted.length, 0);
+  const asked = outcomes.reduce(
+    (sum, outcome) =>
+      sum + outcome.deleted.length + outcome.failed.length + outcome.notAttempted.length,
+    0,
+  );
+  const notChecked =
+    unchecked.length === 0
+      ? ''
+      : ` ${names(unchecked)} ${unchecked.length === 1 ? 'was' : 'were'} not checked: only ${
+          unchecked.length === 1 ? 'its' : 'their'
+        } first page of keys was read, and ${unchecked.length === 1 ? 'it' : 'they'} may also hold some of these.`;
+  const reached = outcomes.filter((outcome) => outcome.deleted.length > 0).map((o) => o.name);
+
+  if (bulkSucceeded(outcomes)) {
+    const title = `Deleted ${deleted} ${deleted === 1 ? 'secret' : 'secrets'} from ${names(reached)}`;
+    return notChecked === ''
+      ? { variant: 'success', title }
+      : { variant: 'success', title, description: notChecked.trim() };
+  }
+
+  const reasons = outcomes
+    .filter((outcome) => outcome.failed.length > 0 || outcome.notAttempted.length > 0)
+    .map((outcome) => {
+      const failed = outcome.failed
+        .map((entry) => `${entry.name} (${lowerFirst(entry.message).replace(/\.$/, '')})`)
+        .join(', ');
+      const skipped =
+        outcome.notAttempted.length === 0
+          ? ''
+          : `${failed === '' ? '' : ' '}Not attempted: ${outcome.notAttempted.join(', ')}.`;
+      return `${outcome.name}: ${failed === '' ? '' : `not deleted ${failed}.`}${skipped}`;
+    })
+    .join(' ');
+
+  return {
+    variant: 'error',
+    title: `Deleted ${deleted} of ${asked} ${asked === 1 ? 'secret' : 'secrets'}`,
+    description: `${reasons}${notChecked}`,
+  };
 }
 
 /** Whether a rename across environments may run: holders to rename, and no problem in any of them. */

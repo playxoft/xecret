@@ -182,8 +182,10 @@ describe('the capsules', () => {
     const described = /aria-describedby="([^"]+)"/.exec(tag);
     expect(described).not.toBeNull();
     expect(html).toContain(`id="${described![1]}"`);
-    expect(html).toContain('Shift+click or Shift+Enter shows it side by side');
-    expect(tag).toContain('title="Open Staging. Shift+click to show it side by side."');
+    expect(html).toContain(
+      'Shift+click or Shift+Enter shows it together with what is already on screen',
+    );
+    expect(tag).toContain('title="Open Staging. Shift+click to show it with the others."');
   });
 
   it('keep the navigation chord where there is no side-by-side view', () => {
@@ -259,7 +261,7 @@ describe('New environment', () => {
 
 describe('the overflow menu', () => {
   it('is drawn for the side-by-side checkboxes, and for environments past the fourth', () => {
-    expect(render()).toContain('aria-label="Pick environments to show side by side"');
+    expect(render()).toContain('aria-label="Pick environments to show together"');
     const many = [
       ...DEFAULTS,
       environment('QA', 'qa', 3),
@@ -267,7 +269,7 @@ describe('the overflow menu', () => {
       environment('Sandbox', 'sandbox', 5),
     ];
     expect(render({ environments: many })).toContain(
-      'aria-label="2 more environments, and side-by-side views"',
+      'aria-label="2 more environments, and views of several"',
     );
   });
 

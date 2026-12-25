@@ -494,3 +494,14 @@ export const ListIcon = (props: IconProps) => (
     <path d="M9.5 18H20" />
   </Icon>
 );
+
+/**
+ * Curly braces: a JSON value shown formatted. The two brackets alone, so it
+ * reads as structured text at 16px rather than as a code symbol.
+ */
+export const BracesIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M8 4H7a2 2 0 0 0-2 2v3.5a2.5 2.5 0 0 1-2 2.5 2.5 2.5 0 0 1 2 2.5V18a2 2 0 0 0 2 2h1" />
+    <path d="M16 4h1a2 2 0 0 1 2 2v3.5a2.5 2.5 0 0 0 2 2.5 2.5 2.5 0 0 0-2 2.5V18a2 2 0 0 1-2 2h-1" />
+  </Icon>
+);
