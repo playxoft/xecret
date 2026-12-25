@@ -1552,6 +1552,13 @@ describe('revoking and listing promo codes', () => {
   it('lists codes newest first, with whether this deployment takes payments', async () => {
     const older = await grantCode();
     const newer = await discountCode();
+    // A second earlier, so "newest first" has an order to find: two codes made
+    // in the same instant are ordered by their random ids, and the test would
+    // pass or fail on a coin toss.
+    await t.pg.query(
+      `update promo_codes set created_at = created_at - interval '1 second' where id = $1`,
+      [older.id],
+    );
 
     const answer = await listCodes();
 
