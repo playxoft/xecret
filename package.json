@@ -48,6 +48,8 @@
     "db:generate": "npm run db:generate --workspace @xecret/db",
     "db:migrate": "npm run db:migrate --workspace @xecret/db",
     "db:studio": "npm run db:studio --workspace @xecret/db",
+    "// db:dev-prune": "Trims the Neon dev branch (a copy of production) to the owner's own organisations and accounts, deletes every session, token, webhook and Dodo link, and unlinks the owner from WorkOS Production. Refuses unless the connection string's host is --expect-host and is not --production-host. --dry-run first, then --yes: phase run --env Development -- npm run db:dev-prune -- --keep-org <id> --keep-user-email <address> --unlink-email <address> --expect-host <dev host> --production-host <prod host> --dry-run. See docs/operations/dev-branch.md.",
+    "db:dev-prune": "tsx scripts/dev-db-prune.ts",
     "// cli:build": "Stamps the version the same way a release does, so a locally built binary says which commit it is instead of \"dev (commit none, built unknown)\". `git describe` names the last tag and how far past it this tree is; buildinfo reads the commit and its timestamp out of the binary's own VCS stamp, so those need no flag. A checkout with no tags falls back to dev. `--match=v*` because `--tags` also considers lightweight tags, and retired branches are kept as `archive/<branch>` tags: without it the nearest archive tag wins and the binary reports `archive/fix/some-branch-1-gaaebe31` as its version.",
     "cli:build": "node scripts/cli-build.mjs",
     "cli:test": "cd cli && go test ./...",
