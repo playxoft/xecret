@@ -1,39 +1,45 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { signInDestination } from '@/lib/session-hint';
-import { SIGN_IN_SHORTCUT_KEYS } from '@/lib/site';
-import { useGlobalShortcut } from './use-nav-shortcuts';
+import { SIGN_IN_SHORTCUTS } from '@/lib/site';
+import { useGlobalShortcuts } from './use-nav-shortcuts';
+import type { ShortcutChord } from './use-nav-shortcuts';
 
 /**
- * The chord, as `useGlobalShortcut` wants it: a `KeyboardEvent.code`.
+ * The chords, as `useGlobalShortcuts` wants them: one `KeyboardEvent.code`
+ * each, `KeyS` and `KeyO`.
  *
- * Derived from the cap `SiteHeader` prints rather than written out again, so the
- * key advertised and the key bound cannot come apart. `codeFor` in
- * `use-nav-shortcuts.ts` does the same translation for the sidebar's chords; one
- * letter needs no table.
+ * Derived from the list `SiteHeader` announces rather than written out again,
+ * so the keys announced and the keys bound cannot come apart. `codeFor` in
+ * `use-nav-shortcuts.ts` does the same translation for the sidebar's chords;
+ * one letter needs no table.
  */
-const SIGN_IN_CHORD = `Key${SIGN_IN_SHORTCUT_KEYS[0]}` as const;
+export const SIGN_IN_CHORDS: readonly ShortcutChord[] = SIGN_IN_SHORTCUTS.map(
+  ([key]) => `Key${key}` as const,
+);
 
 /**
- * Makes `S` on the landing page open the sign-in screen — or the dashboard, if
- * the visitor already has a session.
+ * Makes `S` on the landing page open the sign-in screen, or the dashboard if
+ * the visitor already has a session. `O` does exactly the same.
  *
  * Renders nothing. The visible half is the account button in `SiteHeader`
  * (`AccountLink`, in `account-link.tsx`), which says "Dashboard" wherever
- * this key would lead there. Splitting the listener out keeps it off every
- * page but the landing page, the one that advertises the key.
+ * these keys would lead there, and prints the `S` cap alone: `O` is bound but
+ * never drawn (`SIGN_IN_SHORTCUTS` says why). Splitting the listener out keeps
+ * it off every page but the landing page, the one that advertises the key.
  *
  * ── Why an unmodified letter is acceptable *here* ──
  * `useNavShortcuts` explains at length why bare letters are a hostile thing to
  * claim in this product: the dashboard is where people hand-edit secret values,
  * and a stolen `S` is indistinguishable from data loss. None of that applies to
  * a prerendered marketing page, which has no field worth losing a character
- * from — and `useGlobalShortcut` stands down on the ones it does have anyway,
- * inputs and overlays alike, because the guards are shared rather than
- * restated.
+ * from. `useGlobalShortcuts` stands down on the ones it does have anyway,
+ * inputs and overlays alike, and on any chord held with Ctrl, Cmd, Alt or
+ * Shift, because the guards are shared rather than restated. Both letters get
+ * every one of them: they are two entries in one binding, not two listeners.
  *
  * ── Where it sends people ──
  * Decided at the keypress rather than at render, so a visitor who signs in in
@@ -49,7 +55,12 @@ export function SignInShortcut() {
     router.push(signInDestination());
   }, [router]);
 
-  useGlobalShortcut(SIGN_IN_CHORD, go);
+  const bindings = useMemo(
+    () => Object.fromEntries(SIGN_IN_CHORDS.map((chord) => [chord, go])),
+    [go],
+  );
+
+  useGlobalShortcuts(bindings);
 
   return null;
 }

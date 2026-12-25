@@ -256,36 +256,67 @@ export function useGlobalShortcuts(
   useEffect(() => {
     if (!enabled || chords === '') return;
 
-    const parsed = chords
-      .split('|')
-      .map((chord) => ({ chord, ...parseChord(chord as ShortcutChord) }));
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return;
-      if (event.altKey) return;
-
-      const mod = event.metaKey || event.ctrlKey;
-      const match = parsed.find(
-        (candidate) =>
-          candidate.code === event.code &&
-          candidate.shift === event.shiftKey &&
-          candidate.mod === mod,
-      );
-      if (match === undefined) return;
-
-      if (isOverlayOpen()) return;
-      if (!match.mod && focusOwnsPlainKeys(event.target)) return;
-
-      const action = latest.current[match.chord as ShortcutChord];
-      if (action === undefined) return;
-
-      event.preventDefault();
-      action();
-    }
+    const onKeyDown = shortcutListener(
+      chords.split('|') as ShortcutChord[],
+      (chord) => latest.current[chord],
+    );
 
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [chords, enabled]);
+}
+
+/** The parts of a `KeyboardEvent` the listener reads, so a test can hand it one without a browser. */
+export type ShortcutKeyEvent = Pick<
+  KeyboardEvent,
+  | 'code'
+  | 'altKey'
+  | 'ctrlKey'
+  | 'metaKey'
+  | 'shiftKey'
+  | 'repeat'
+  | 'defaultPrevented'
+  | 'target'
+  | 'preventDefault'
+>;
+
+/**
+ * The keydown listener `useGlobalShortcuts` subscribes, for the chords it binds.
+ *
+ * Split out of the hook so the guards above can be driven with a plain object
+ * in a suite that has no DOM, and so a shortcut's test exercises the rules it
+ * really runs under rather than a restatement of them. `actionFor` is asked at
+ * the keypress, which is how the hook hands over the latest closures without
+ * subscribing again.
+ */
+export function shortcutListener(
+  chords: readonly ShortcutChord[],
+  actionFor: (chord: ShortcutChord) => (() => void) | undefined,
+): (event: ShortcutKeyEvent) => void {
+  const parsed = chords.map((chord) => ({ chord, ...parseChord(chord) }));
+
+  return function onKeyDown(event) {
+    if (event.defaultPrevented || event.repeat) return;
+    if (event.altKey) return;
+
+    const mod = event.metaKey || event.ctrlKey;
+    const match = parsed.find(
+      (candidate) =>
+        candidate.code === event.code &&
+        candidate.shift === event.shiftKey &&
+        candidate.mod === mod,
+    );
+    if (match === undefined) return;
+
+    if (isOverlayOpen()) return;
+    if (!match.mod && focusOwnsPlainKeys(event.target)) return;
+
+    const action = actionFor(match.chord);
+    if (action === undefined) return;
+
+    event.preventDefault();
+    action();
+  };
 }
 
 /** One chord, for the callers that only have one. */
