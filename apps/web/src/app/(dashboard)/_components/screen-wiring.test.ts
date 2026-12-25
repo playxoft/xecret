@@ -60,11 +60,19 @@ describe('a rename reaches the breadcrumb trail', () => {
   // name and the crumb above it on the old one.
   it('from the environment screen, which draws the project’s address and every environment’s', () => {
     const screen = source('./environment-screen.tsx');
-    const actions = screen.slice(screen.indexOf('<ProjectActions'));
-    expect(attribute(actions, 'onChanged')).toContain('refreshTrail()');
-    // The one Manage menu, handed to the project with no environment too.
+    const props = screen.slice(screen.indexOf('const projectActions: ProjectActionsProps | null'));
+    expect(props.slice(0, props.indexOf(': null;'))).toMatch(
+      /onChanged: \(\) => \{[\s\S]*?refreshTrail\(\);/,
+    );
+    // The one Manage menu: its items in each view's Settings menu, and its own
+    // button for the project with no environment.
     const empty = screen.slice(screen.indexOf('<EmptyProjectView'));
-    expect(attribute(empty, 'projectActions')).toBe('projectActions');
+    expect(attribute(empty, 'projectActions')).toBe(
+      'projectActions === null ? null : <ProjectActions {...projectActions} />',
+    );
+    for (const view of [screen, source('./multi-environment-screen.tsx')]) {
+      expect(view).toContain('<ProjectActions {...projectActions}>{settingsMenu}</ProjectActions>');
+    }
   });
 
   it('while an environment’s rename has nothing to tell it: the trail names no environment', () => {
@@ -90,16 +98,42 @@ describe('the environment’s settings open over its page', () => {
   // so the page under them stays mounted, and has to be told what changed.
   const screen = source('./environment-screen.tsx');
 
-  it('from the Settings button beside the heading, made the dialog’s trigger', () => {
-    const actions = attribute(screen, 'actions') ?? '';
-    expect(actions).toContain('<EnvironmentSettingsDialog');
-    const dialog = actions.slice(actions.indexOf('<EnvironmentSettingsDialog'));
-    expect(dialog.indexOf('<SettingsIcon')).toBeGreaterThan(-1);
-    expect(dialog.indexOf('<SettingsIcon')).toBeLessThan(
-      dialog.indexOf('</EnvironmentSettingsDialog>'),
+  it('from the Settings menu’s "Environment settings", with focus back on the menu’s button', () => {
+    expect(screen).toMatch(/onSettings=\{\(\) => \{\s*openSettings\(\);\s*setSettingsRequest\(/);
+    const dialog = screen.slice(screen.indexOf('<EnvironmentSettingsDialog'));
+    expect(attribute(dialog, 'openRequest')).toBe('settingsRequest');
+    expect(attribute(dialog, 'returnFocusTo')).toBe('menuButton');
+    expect(attribute(screen, 'triggerRef')).toBe('menuButton');
+    // The dialog has no trigger of its own now: the menu's item is it.
+    expect(dialog.slice(0, dialog.indexOf('/>'))).not.toContain('<Button');
+    const settings = source('./environment-settings-screen.tsx');
+    expect(settings).toMatch(
+      /export function openSettings\(environment: string \| null = null\): void \{\s*openEnvironmentSettings\(window, \{ decoyExposed: isLeaveGuardDecoyExposed\(\), environment \}\);/,
     );
     // No link to a settings page is left on it.
     expect(screen).not.toContain('appPath.environmentSettings(');
+  });
+
+  it('opening on General, on the environment asked for, the moment a new request arrives', () => {
+    const settings = source('./environment-settings-screen.tsx');
+    // Compared with the request last seen, so only a new one opens it: one
+    // already there when the dialog mounts was answered before.
+    expect(settings).toContain(
+      'const [seenRequest, setSeenRequest] = useState(openRequest ?? null);',
+    );
+    expect(settings).toMatch(
+      /if \(\(openRequest \?\? null\) !== seenRequest\) \{\s*setSeenRequest\(openRequest \?\? null\);\s*if \(openRequest !== null && openRequest !== undefined\) \{\s*setSection\('general'\);\s*setSelected\(openRequest\.environment \?\? envSlug\);/,
+    );
+    // Each request a new object, numbered, so asking twice opens it twice.
+    expect(screen).toMatch(
+      /setSettingsRequest\(\(current\) => \(\{ id: \(current\?\.id \?\? 0\) \+ 1, environment: null \}\)\)/,
+    );
+    const multi = source('./multi-environment-screen.tsx');
+    // Over several, on the environment chosen in the menu, which the address
+    // names unless it is the dialog's own (the first shown).
+    expect(multi).toMatch(
+      /const environment = slug === first\?\.slug \? null : slug;\s*openSettings\(environment\);\s*setSettingsRequest\(\(current\) => \(\{ id: \(current\?\.id \?\? 0\) \+ 1, environment \}\)\);/,
+    );
   });
 
   it('handing it the page’s own reader of the key, so the two never disagree', () => {
@@ -344,10 +378,9 @@ describe('the project’s Manage menu edits the description in place', () => {
   // group — no separator between them — and above Delete.
   it('directly below Rename project, in its group', () => {
     const text = source('../../../components/projects/project-actions.tsx');
-    const menu = text.slice(
-      text.indexOf('<DropdownMenuContent'),
-      text.indexOf('</DropdownMenuContent>'),
-    );
+    // The items, built once: for the Manage button, and for the environment
+    // page's Settings menu.
+    const menu = text.slice(text.indexOf('const items = hasItems ? ('), text.indexOf(') : null;'));
 
     const rename = menu.indexOf('Rename project…');
     const description = menu.indexOf('Edit description…');
@@ -362,6 +395,8 @@ describe('the project’s Manage menu edits the description in place', () => {
     expect(between).toMatch(
       /\{canEditDescription \? \(\s*<DropdownMenuItem onSelect=\{\(\) => setEditingDescription\(true\)\}>\s*Edit description…/,
     );
+    // And handed to a screen's own menu where it takes them.
+    expect(text).toMatch(/\{children !== undefined \? \(\s*children\(items\)/);
   });
 
   it('through a dialog that tells the screen, so the heading re-reads', () => {
@@ -392,10 +427,7 @@ describe('the project’s Manage menu edits the description in place', () => {
   // under the heading of a project with no environment yet.
   it('shown at the top of the Manage menu, and under an empty project’s heading', () => {
     const text = source('../../../components/projects/project-actions.tsx');
-    const menu = text.slice(
-      text.indexOf('<DropdownMenuContent'),
-      text.indexOf('</DropdownMenuContent>'),
-    );
+    const menu = text.slice(text.indexOf('const items = hasItems ? ('), text.indexOf(') : null;'));
     expect(menu.indexOf('{project.description}')).toBeGreaterThan(-1);
     expect(menu.indexOf('{project.description}')).toBeLessThan(menu.indexOf('Members…'));
     const screen = source('./project-screen.tsx');
@@ -413,7 +445,7 @@ describe('the environment switcher', () => {
     expect(attribute(single, 'actions')).not.toContain('switcher');
     expect(single.indexOf('{switcher}')).toBeGreaterThan(single.indexOf('<PageHeader'));
     const multi = source('./multi-environment-screen.tsx');
-    expect(attribute(multi, 'actions')).toContain('{projectActions}');
+    expect(attribute(multi, 'actions')).toContain('settingsMenu');
     expect(attribute(multi, 'actions')).not.toContain('switcher');
     expect(multi.indexOf('{switcher}')).toBeGreaterThan(multi.indexOf('<PageHeader'));
   });
@@ -559,18 +591,21 @@ describe('how to show several environments together', () => {
 
 describe('the first personal override is set from the environment’s menu', () => {
   // The card is drawn only once there is an override in it, so the way to the
-  // first one is the "Changes" menu, opening the dialog the card owns.
+  // first one is the Settings menu's Changes group, opening the dialog the
+  // card owns.
   const screen = source('./environment-screen.tsx');
+  const menus = source('./environment-menus.tsx');
 
   it('offered in every end-to-end encrypted environment', () => {
     expect(screen).toMatch(/const offersOverride = keyFacts\?\.encryptionMode === 'e2ee';/);
-    expect(screen).toMatch(/\{canChangeInBulk \|\| offersOverride \? \(/);
+    expect(attribute(screen, 'offersOverride')).toBe('offersOverride');
+    expect(attribute(screen, 'onOverride')).toBe("() => setOverrideFor('')");
     // Behind the plan's lock: a plan without personal overrides draws the item
     // locked rather than opening a dialog that ends in a refusal.
-    expect(screen).toMatch(
-      /\{offersOverride \? \([\s\S]*?<LockedMenuItem lock=\{overrideLock\} onSelect=\{\(\) => setOverrideFor\(''\)\}>[\s\S]*?Set a personal override…/,
+    expect(menus).toMatch(
+      /\{offersOverride \? \([\s\S]*?<LockedMenuItem lock=\{overrideLock\} onSelect=\{onOverride\}>[\s\S]*?Set a personal override…/,
     );
-    expect(screen).toMatch(/const overrideLock = usePlanFeature\('personalOverrides'\);/);
+    expect(menus).toMatch(/const overrideLock = usePlanFeature\('personalOverrides'\);/);
   });
 
   it('opening the set dialog the card owns', () => {
@@ -991,6 +1026,27 @@ describe('the stacked view, where a static render cannot see', () => {
     );
   });
 
+  it('renames a key typed into its own field by the rename-across rules, and no others', () => {
+    // One rule for the field and the confirmation: every holder checked, a
+    // locked one included, the production naming rule and templates with it.
+    expect(table).toMatch(
+      /function renameCheck\(from: string, to: string\) \{\s*const \{ holders \} = rowActTargets\(columns, from\);[\s\S]*?problems: renameProblems\(\{[\s\S]*?policy,\s*\}\),/,
+    );
+    expect(table).toContain(
+      'const check = draftName === name ? null : renameCheck(name, draftName);',
+    );
+    expect(table).toContain('inlineRenameProblem(check.problems, check.holders)');
+    // Enter opens the confirmation on the name typed, which lists the
+    // environments it cannot vouch for and refuses the whole rename on any
+    // problem; only a rename that reached every holder clears the field.
+    expect(table).toContain('onRename={() => setRenamingRow({ name, to: draftName })}');
+    const dialog = table.slice(table.indexOf('<AcrossDialog\n                key={`rename:'));
+    expect(attribute(dialog, 'initialTo')).toBe('renamingRow.to');
+    expect(attribute(dialog, 'uncertain')).toBe('uncertain');
+    expect(attribute(dialog, 'problems')).toBe('(to) => renameCheck(from, to).problems');
+    expect(dialog).toContain('if (allSucceeded(outcomes)) typeName(from, from);');
+  });
+
   it('draws the single table’s selection bar, save bar and toolbar, not copies of them', () => {
     const single = source('../../../components/secrets/secret-table.tsx');
     const selection =
@@ -1005,7 +1061,9 @@ describe('the stacked view, where a static render cannot see', () => {
   });
 
   it('arms the leave guard for a line or a new key holding typed work, so taking an environment off asks', () => {
-    expect(table).toMatch(/const unsaved = dirtyLines\.size \+ staged\.pendingCount;/);
+    expect(table).toMatch(
+      /const unsaved = dirtyLines\.size \+ renames\.size \+ staged\.pendingCount;/,
+    );
     expect(attribute(table.slice(table.indexOf('<UnsavedChangesGuard')), 'when')).toBe(
       'unsaved > 0',
     );
@@ -1025,7 +1083,13 @@ describe('the stacked view, where a static render cannot see', () => {
     expect(multi).toContain('<RestorePointDialog');
     expect(multi).toContain('<OverridesCard');
     // Promotion and restore, only where the key is open here.
-    expect(multi).toMatch(/const inBulk = canAct && ioMode\(environment\.slug\) === 'e2ee';/);
+    expect(source('./environment-menus.tsx')).toMatch(
+      /const inBulk = canAct && ioMode\(slug\) === 'e2ee';/,
+    );
+    // Import and export, each environment's own dialog with its key as the
+    // stacked view read it.
+    expect(multi).toMatch(/<ImportDialog[\s\S]*?io=\{column\.io\}/);
+    expect(multi).toMatch(/<ExportDialog[\s\S]*?io=\{column\.io\}/);
   });
 });
 

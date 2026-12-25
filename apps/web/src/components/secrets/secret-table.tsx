@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 
 import { toSecretValueType } from '@xecret/core/validation';
 import { api, errorMessage, isApiError } from '@/lib/api';
@@ -21,7 +21,6 @@ import {
   Checkbox,
   ChevronUpDownIcon,
   ConfirmDialog,
-  DownloadIcon,
   EmptyState,
   EyeIcon,
   EyeOffIcon,
@@ -40,17 +39,18 @@ import {
   TableHeader,
   TableRow,
   UnsavedChangesGuard,
-  UploadIcon,
   useModKey,
   useToast,
 } from '@/components/ui';
 import type { SecretIo } from '@/components/envkeys';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
-import { useControlPlaneLock, usePlanLimit } from '@/components/plans/plan-entitlements';
+import { usePlanLimit } from '@/components/plans/plan-entitlements';
 import { LockedAction } from '@/components/plans/plan-lock';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import type { EnvironmentTarget } from './environment-target';
 import { shownOnHover, withHovered } from './hover-reveal';
+import { useKeyColumnWidth } from './key-column';
+import { KeyColumnResizer } from './key-column-resizer';
 import { usePlaintextCache } from './use-plaintext-cache';
 import { REVEAL_DURATION_MS, useRevealAll } from './use-reveal-all';
 import { DraftRow } from './draft-row';
@@ -113,9 +113,6 @@ export interface SecretTableProps {
    * notes so the rows show them at once — `useOpenedNotes`'s `remember`.
    */
   onNotesWritten?: ((notes: readonly WrittenNote[]) => void) | undefined;
-  /** Opens the import and export dialogs, which the environment screen owns. */
-  onImport?: (() => void) | undefined;
-  onExport?: (() => void) | undefined;
 }
 
 type SortKey = 'name' | 'updatedAt';
@@ -160,8 +157,6 @@ export function SecretTable({
   loadMoreError,
   onChanged,
   onNotesWritten,
-  onImport,
-  onExport,
 }: SecretTableProps) {
   const { toast } = useToast();
 
@@ -221,13 +216,11 @@ export function SecretTable({
    * environment holds, so a lock drawn from it is never wrong, only sometimes
    * late, and the server's refusal is reported on the rows it stopped.
    *
-   * Import is locked only while the organisation's control plane is closed:
-   * an import can overwrite as well as add, and its preview, which is the
-   * server's dry run, is what says whether its additions fit.
+   * Import and export are in the page's Settings menu, not here: this table's
+   * toolbar keeps only what works on its rows.
    */
   const addLock = usePlanLimit('secretsPerEnvironment', secrets.length + staged.drafts.length);
   const saveLock = usePlanLimit('secretsPerEnvironment', secrets.length, staged.drafts.length);
-  const importLock = useControlPlaneLock();
 
   // Compared during render rather than in an effect: an effect runs after paint,
   // so the superseded value would be on screen for a frame — and could be
@@ -579,7 +572,6 @@ export function SecretTable({
         // made it is. The one under the last row appends instead.
         onAddDraft={() => staged.addDraft(undefined, 'start')}
         addLock={addLock}
-        importLock={importLock}
         disabled={staged.saving}
         revealLoading={revealAll.loading}
         onRevealAll={revealEverything}
@@ -590,8 +582,6 @@ export function SecretTable({
         hoverLoading={hoverReveal && revealAll.loading}
         onToggleHoverReveal={toggleHoverReveal}
         hasSecrets={secrets.length > 0}
-        {...(onImport === undefined ? {} : { onImport })}
-        {...(onExport === undefined ? {} : { onExport })}
       />
 
       {/* The visible count, and the same fact announced politely. Without this a
@@ -642,7 +632,7 @@ export function SecretTable({
         <EmptyState
           icon={<KeyIcon />}
           title="No secrets in this environment yet"
-          description="Add one here, or import an existing .env file and have every value in it here in a few seconds."
+          description="Add one here, or import an existing .env file from the Settings menu at the top of the page."
           action={
             <LockedAction lock={addLock}>
               <Button variant="primary" onClick={() => staged.addDraft()}>
@@ -651,18 +641,6 @@ export function SecretTable({
               </Button>
             </LockedAction>
           }
-          {...(onImport === undefined
-            ? {}
-            : {
-                secondaryAction: (
-                  <LockedAction lock={importLock}>
-                    <Button variant="secondary" onClick={onImport}>
-                      <UploadIcon className="size-4" />
-                      Import a file
-                    </Button>
-                  </LockedAction>
-                ),
-              })}
         />
       ) : !hasRows ? (
         <EmptyState
@@ -705,12 +683,10 @@ export function SecretTable({
                     />
                   </TableHead>
 
-                  <SortableHead
-                    label="Key"
+                  <KeyColumnHead
                     active={sortKey === 'name'}
                     direction={sortDirection}
                     onSort={() => toggleSort('name')}
-                    className="w-[30%] min-w-56"
                   />
 
                   {/* Two columns, so the value gets every pixel the table can
@@ -1018,7 +994,6 @@ export function Toolbar({
   filterRef,
   onAddDraft,
   addLock,
-  importLock,
   disabled,
   revealLoading,
   onRevealAll,
@@ -1028,10 +1003,6 @@ export function Toolbar({
   hoverLoading,
   onToggleHoverReveal,
   hasSecrets,
-  onImport,
-  onExport,
-  importControl,
-  exportControl,
   canAdd = true,
 }: {
   query: string;
@@ -1041,8 +1012,6 @@ export function Toolbar({
   onAddDraft: () => void;
   /** The plan's ceiling on secrets, reached: see `addLock` in the table. */
   addLock: PlanBlock | null;
-  /** Every write closed while the organisation waits for a paid plan. */
-  importLock: PlanBlock | null;
   disabled: boolean;
   /** Whether the decryption behind "Reveal all" is still arriving. */
   revealLoading: boolean;
@@ -1064,15 +1033,6 @@ export function Toolbar({
   hoverLoading: boolean;
   onToggleHoverReveal: () => void;
   hasSecrets: boolean;
-  onImport?: () => void;
-  onExport?: () => void;
-  /**
-   * In place of the Import button, for a screen that has to ask which
-   * environment: the stacked view's menu of environments.
-   */
-  importControl?: ReactNode;
-  /** In place of the Export button, likewise. */
-  exportControl?: ReactNode;
   /** Whether Add secret is offered at all: not to a role that may not create. */
   canAdd?: boolean;
 }) {
@@ -1106,13 +1066,12 @@ export function Toolbar({
 
       <span className="hidden flex-1 sm:block" />
 
-      {/* One group, because these four are one subject: what happens to this
-          environment's values as a set. Reveal them, reveal them under the
-          pointer, bring a file in, take a file out. Separately they read as
-          four unrelated buttons competing with "Add secret", which is the only
-          thing on this bar about a single key. */}
-      <div className="border-line bg-canvas-inset flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5">
-        {hasSecrets ? (
+      {/* One group, because these two are one subject: what is on screen of
+          this environment's values as a set. Reveal them, or reveal them
+          under the pointer. Bringing a file in and taking one out are in the
+          page's Settings menu: this bar keeps only what works on the rows. */}
+      {hasSecrets ? (
+        <div className="border-line bg-canvas-inset flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5">
           <>
             <Button
               variant={anythingShown ? 'secondary' : 'ghost'}
@@ -1146,25 +1105,8 @@ export function Toolbar({
               <Shortcut keys={['Shift', 'H']} className="hidden lg:inline-flex" />
             </Button>
           </>
-        ) : null}
-
-        {importControl ??
-          (onImport ? (
-            <LockedAction lock={importLock}>
-              <Button variant="ghost" size="sm" onClick={onImport}>
-                <UploadIcon className="size-4" />
-                Import
-              </Button>
-            </LockedAction>
-          ) : null)}
-        {exportControl ??
-          (onExport ? (
-            <Button variant="ghost" size="sm" onClick={onExport}>
-              <DownloadIcon className="size-4" />
-              Export
-            </Button>
-          ) : null)}
-      </div>
+        </div>
+      ) : null}
 
       {canAdd ? (
         <LockedAction lock={addLock}>
@@ -1267,12 +1209,18 @@ export function SortableHead({
   direction,
   onSort,
   className,
+  style,
+  children,
 }: {
   label: string;
   active: boolean;
   direction: SortDirection;
   onSort: () => void;
   className?: string;
+  /** The column's width, where the reader sets it: see `KeyColumnHead`. */
+  style?: CSSProperties;
+  /** Drawn after the sort control: the key column's resize handle. */
+  children?: ReactNode;
 }) {
   return (
     // `aria-sort` belongs on the header cell, not on the button inside it, and
@@ -1280,9 +1228,40 @@ export function SortableHead({
     <TableHead
       aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
       className={className}
+      style={style}
     >
       <SortButton label={label} active={active} direction={direction} onSort={onSort} />
+      {children}
     </TableHead>
+  );
+}
+
+/**
+ * The key column's header, in both views: sortable by name, as wide as the
+ * reader last left it (`key-column.ts`), with the handle on its edge that
+ * changes that. One width for the single table and the stacked view alike.
+ */
+export function KeyColumnHead({
+  active,
+  direction,
+  onSort,
+}: {
+  active: boolean;
+  direction: SortDirection;
+  onSort: () => void;
+}) {
+  const [width, setWidth] = useKeyColumnWidth();
+  return (
+    <SortableHead
+      label="Key"
+      active={active}
+      direction={direction}
+      onSort={onSort}
+      className="relative"
+      style={{ width }}
+    >
+      <KeyColumnResizer width={width} onWidthChange={setWidth} />
+    </SortableHead>
   );
 }
 

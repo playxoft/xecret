@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 
 import { toSecretValueType } from '@xecret/core/validation';
 import type { SecretValueType } from '@xecret/core/validation';
@@ -13,13 +12,6 @@ import {
   Alert,
   Button,
   Checkbox,
-  ChevronDownIcon,
-  DownloadIcon,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
   EmptyState,
   KeyIcon,
   Label,
@@ -33,17 +25,17 @@ import {
   TableHeader,
   TableRow,
   UnsavedChangesGuard,
-  UploadIcon,
   useToast,
 } from '@/components/ui';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
-import { useControlPlaneLock, usePlanView } from '@/components/plans/plan-entitlements';
+import { usePlanView } from '@/components/plans/plan-entitlements';
 import { limitBlock } from '@/components/plans/plan-gate';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import { LockedAction } from '@/components/plans/plan-lock';
 import type { Environment } from '@/components/projects/types';
 import { AcrossDialog, BulkDeleteAcrossDialog, DeleteFromOneDialog } from './across-dialogs';
 import {
+  allSucceeded,
   COPIED,
   copyValueBetween,
   createDisclosure,
@@ -68,6 +60,7 @@ import {
   createBlock,
   distinctKeyCount,
   inheritanceFor,
+  inlineRenameProblem,
   lineCreatable,
   lockReason,
   missingLabel,
@@ -78,7 +71,6 @@ import {
 } from './environment-stack-model';
 import type { SecretPermissions } from './environment-stack-model';
 import type { EnvironmentTarget } from './environment-target';
-import { ExportDialog } from './export-dialog';
 import {
   lineKey,
   msUntilMasked,
@@ -86,12 +78,11 @@ import {
   withHovered,
   withoutEnvironments,
 } from './hover-reveal';
-import { ImportDialog } from './import-dialog';
 import {
+  KeyColumnHead,
   SaveBar,
   saveSummary,
   SecretTableSkeleton,
-  SortableHead,
   SortButton,
   Toolbar,
 } from './secret-table';
@@ -111,10 +102,6 @@ type SortDirection = 'asc' | 'desc';
 export interface StackedSecretTableProps {
   orgId: string;
   projectId: string;
-  /** The project's slug, for an export's file name. */
-  projectSlug: string | null;
-  /** The environments on screen, in the project's order: one line each in every row. */
-  environments: readonly Environment[];
   /** Every environment of the project, for inheritance and for names. */
   allEnvironments: readonly Environment[];
   /** What the viewer's role allows: see `secretPermissions`. */
@@ -147,8 +134,9 @@ export interface StackedSecretTableProps {
  * under the one the page was about.
  *
  * ── The single table, with the environments stacked ──
- * The same toolbar (the filter, Reveal all, Reveal on hover, Import, Export,
- * Add secret), the same count under it, the same selection bar, the same
+ * The same toolbar (the filter, Reveal all, Reveal on hover, Add secret; import
+ * and export are in the page's Settings menu), the same count under it, the
+ * same selection bar, the same
  * three columns with the same sorting, the same rows for new keys, and the
  * same save bar. What differs is that each row holds a line per environment on
  * screen (`ComparedValue`), and that each line is a complete editor of its
@@ -187,8 +175,6 @@ export interface StackedSecretTableProps {
 export function StackedSecretTable({
   orgId,
   projectId,
-  projectSlug,
-  environments,
   allEnvironments,
   permissions,
   data,
@@ -199,7 +185,6 @@ export function StackedSecretTable({
   const policy = useSecretPolicy();
   const plan = usePlanView();
   const entitlements = plan?.entitlements ?? null;
-  const importLock = useControlPlaneLock();
   const { columns, forgetValues, loadValues, reload } = data;
 
   const [query, setQuery] = useState('');
@@ -228,7 +213,15 @@ export function StackedSecretTable({
   const [history, setHistory] = useState<{ slug: string; secret: SecretSummary } | null>(null);
   const [deletingLine, setDeletingLine] = useState<{ slug: string; name: string } | null>(null);
   const [deletingRow, setDeletingRow] = useState<string | null>(null);
-  const [renamingRow, setRenamingRow] = useState<string | null>(null);
+  /** The rename being confirmed: the key, and the new name the dialog opens on. */
+  const [renamingRow, setRenamingRow] = useState<{ name: string; to: string } | null>(null);
+  /**
+   * New names typed into keys' fields and not yet confirmed, stored name to
+   * typed. Held here rather than in the row, so a filter keystroke cannot
+   * unmount the field and the name with it, and so the unsaved-changes guard
+   * can speak for it.
+   */
+  const [renames, setRenames] = useState<ReadonlyMap<string, string>>(new Map());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [copying, setCopying] = useState<{
     fromSlug: string;
@@ -238,8 +231,6 @@ export function StackedSecretTable({
     confirmCrossing?: true;
   } | null>(null);
   const [confirmingSave, setConfirmingSave] = useState(false);
-  const [importing, setImporting] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<string | null>(null);
 
   const filterRef = useRef<HTMLInputElement>(null);
 
@@ -270,8 +261,12 @@ export function StackedSecretTable({
   );
 
   const dirtyNames = useMemo(
-    () => new Set([...dirtyLines].map((key) => key.slice(key.indexOf('\u0000') + 1))),
-    [dirtyLines],
+    () =>
+      new Set([
+        ...[...dirtyLines].map((key) => key.slice(key.indexOf('\u0000') + 1)),
+        ...renames.keys(),
+      ]),
+    [dirtyLines, renames],
   );
   const rows = useMemo(
     () => sortStackedRows(stackedRows(columns, query, dirtyNames), columns, sortKey, sortDirection),
@@ -568,6 +563,44 @@ export function StackedSecretTable({
     toast(summarizeAcross(COPIED, secret.name, [{ slug: to.slug, name: to.name, ok: true }]));
   }
 
+  /** A new name typed into a key's field: held, or dropped when it is the name again. */
+  function typeName(name: string, next: string) {
+    setRenames((current) => {
+      if ((current.get(name) ?? name) === next) return current;
+      const updated = new Map(current);
+      if (next === name) updated.delete(name);
+      else updated.set(name, next);
+      return updated;
+    });
+  }
+
+  /**
+   * What every environment holding `from` says about renaming it to `to`,
+   * a locked one included: a problem in any of them refuses the whole rename,
+   * as a create is refused, rather than renaming the rest and reporting green.
+   * The rule the confirmation goes by, and the key's field as it is typed.
+   */
+  function renameCheck(from: string, to: string) {
+    const { holders } = rowActTargets(columns, from);
+    return {
+      holders,
+      problems: renameProblems({
+        from,
+        to,
+        columns: holders.map((column) => ({
+          ...column,
+          blocked:
+            column.io === null
+              ? column.lock === null
+                ? `${column.name} is locked.`
+                : lockReason(column.lock, column.name)
+              : null,
+        })),
+        policy,
+      }),
+    };
+  }
+
   /** Where a stored value may be copied. See `copyTargets`. */
   function copyTargetsFor(column: EnvironmentColumn, name: string): EnvironmentTarget[] {
     return copyTargets(column, name, columns, permissions, planLockFor).map((other) => ({
@@ -611,15 +644,13 @@ export function StackedSecretTable({
     filterRef.current?.select();
   });
 
-  const unsaved = dirtyLines.size + staged.pendingCount;
+  const unsaved = dirtyLines.size + renames.size + staged.pendingCount;
   const anyReady = columns.some((column) => column.status === 'ready');
   const allLoading = columns.every((column) => column.status === 'loading');
   const truncated = columns.filter((column) => column.truncated);
   const hasRows = rows.length > 0 || staged.drafts.length > 0;
   const startDrafts = staged.drafts.filter((draft) => draft.placement === 'start');
   const endDrafts = staged.drafts.filter((draft) => draft.placement !== 'start');
-  const importable = columns.filter((column) => column.status === 'ready' && column.io !== null);
-  const exportable = importable;
 
   const draftRow = (draft: (typeof staged.drafts)[number]) =>
     home === null ? null : (
@@ -651,7 +682,6 @@ export function StackedSecretTable({
         filterRef={filterRef}
         onAddDraft={() => addDraft('start')}
         addLock={addLock}
-        importLock={importLock}
         disabled={staged.saving || draftCandidate === null}
         canAdd={permissions.create}
         revealLoading={data.loadingValues && revealedAll}
@@ -662,30 +692,6 @@ export function StackedSecretTable({
         hoverLoading={hoverLoading}
         onToggleHoverReveal={toggleHover}
         hasSecrets={totalKeys > 0}
-        importControl={
-          permissions.create && importable.length > 0 ? (
-            <LockedAction lock={importLock}>
-              <EnvironmentMenu
-                label="Import"
-                icon={<UploadIcon className="size-4" />}
-                heading="Import into"
-                environments={importable}
-                onPick={setImporting}
-              />
-            </LockedAction>
-          ) : null
-        }
-        exportControl={
-          exportable.length > 0 ? (
-            <EnvironmentMenu
-              label="Export"
-              icon={<DownloadIcon className="size-4" />}
-              heading="Export from"
-              environments={exportable}
-              onPick={setExporting}
-            />
-          ) : null
-        }
       />
 
       {/* The visible count, and the same fact announced politely: one number
@@ -773,7 +779,7 @@ export function StackedSecretTable({
         <EmptyState
           icon={<KeyIcon />}
           title="No secrets in these environments yet"
-          description="Add one here, with a value for each environment that should have it, or import a file into one of them."
+          description="Add one here, with a value for each environment that should have it, or import a file into one of them from the Settings menu at the top of the page."
           action={
             permissions.create ? (
               <LockedAction lock={addLock}>
@@ -821,12 +827,10 @@ export function StackedSecretTable({
                     disabled={rows.length === 0}
                   />
                 </TableHead>
-                <SortableHead
-                  label="Key"
+                <KeyColumnHead
                   active={sortKey === 'name'}
                   direction={sortDirection}
                   onSort={() => toggleSort('name')}
-                  className="w-[30%] min-w-56"
                 />
                 <TableHead>
                   <span className="flex items-center gap-3">
@@ -851,17 +855,26 @@ export function StackedSecretTable({
                 const holding = columns.filter(
                   (column) => column.status === 'ready' && column.byName.has(name),
                 );
+                const draftName = renames.get(name) ?? name;
+                const check = draftName === name ? null : renameCheck(name, draftName);
                 return (
                   <StackedRow
                     key={name}
                     name={name}
+                    draftName={draftName}
+                    renameProblem={
+                      check === null ? null : inlineRenameProblem(check.problems, check.holders)
+                    }
                     selected={selected.has(name)}
                     holders={where.holders}
                     missing={where.missing}
                     renamable={permissions.update && holding.some((column) => column.io !== null)}
                     deletable={permissions.delete && holding.length > 0}
                     onSelectedChange={(checked) => toggleOne(name, checked)}
-                    onRename={() => setRenamingRow(name)}
+                    onDraftNameChange={(next) => typeName(name, next)}
+                    // Enter in the key's field, or the row's menu: the
+                    // confirmation, on the name typed there.
+                    onRename={() => setRenamingRow({ name, to: draftName })}
                     onDelete={() => setDeletingRow(name)}
                   >
                     {columns.map((column) => {
@@ -953,13 +966,17 @@ export function StackedSecretTable({
         when={unsaved > 0}
         writing={staged.saving}
         description={
-          dirtyLines.size > 0
-            ? `${pluralize(dirtyLines.size, 'value or note', 'values or notes')} you typed ${
-                dirtyLines.size === 1 ? 'has' : 'have'
-              } not been saved.`
-            : `${pluralize(staged.pendingCount, 'new secret')} ${
-                staged.pendingCount === 1 ? 'has' : 'have'
-              } not been saved.`
+          renames.size > 0
+            ? `${pluralize(renames.size, 'new name')} you typed ${
+                renames.size === 1 ? 'has' : 'have'
+              } not been confirmed.`
+            : dirtyLines.size > 0
+              ? `${pluralize(dirtyLines.size, 'value or note', 'values or notes')} you typed ${
+                  dirtyLines.size === 1 ? 'has' : 'have'
+                } not been saved.`
+              : `${pluralize(staged.pendingCount, 'new secret')} ${
+                  staged.pendingCount === 1 ? 'has' : 'have'
+                } not been saved.`
         }
       />
 
@@ -1027,46 +1044,33 @@ export function StackedSecretTable({
 
       {renamingRow !== null
         ? (() => {
-            const { holders, uncertain } = rowActTargets(columns, renamingRow);
+            const from = renamingRow.name;
+            const { holders, uncertain } = rowActTargets(columns, from);
             return (
               <AcrossDialog
-                key={`rename:${renamingRow}`}
+                key={`rename:${from}`}
                 mode="rename"
-                name={renamingRow}
+                name={from}
+                initialTo={renamingRow.to}
                 holders={holders}
                 uncertain={uncertain}
-                // Every holder answers, a locked one included: a problem in
-                // any of them refuses the whole rename, as a create is
-                // refused, rather than renaming the rest and reporting green.
-                problems={(to) =>
-                  renameProblems({
-                    from: renamingRow,
-                    to,
-                    columns: holders.map((column) => ({
-                      ...column,
-                      blocked:
-                        column.io === null
-                          ? column.lock === null
-                            ? `${column.name} is locked.`
-                            : lockReason(column.lock, column.name)
-                          : null,
-                    })),
-                    policy,
-                  })
-                }
+                problems={(to) => renameCheck(from, to).problems}
                 onOpenChange={(open) => (open ? undefined : setRenamingRow(null))}
                 run={async (to) => {
                   const name = to.trim();
-                  const outcomes = await renameInEach(holders, renamingRow, name);
+                  const outcomes = await renameInEach(holders, from, name);
                   const done = outcomes.filter((outcome) => outcome.ok).map((o) => o.slug);
                   // Fresh, not a plain reload: a snapshot is keyed by name,
                   // and the name it was filed under now belongs to nothing,
                   // or soon to another secret.
                   if (done.length > 0) onWrote(done);
+                  // Renamed everywhere: the name typed into the field is the
+                  // key's name now. Anything less keeps it, to try again.
+                  if (allSucceeded(outcomes)) typeName(from, from);
                   toast(
                     summarizeAcross(
                       RENAMED,
-                      renamingRow,
+                      from,
                       outcomes,
                       uncertain.map((column) => column.name),
                     ),
@@ -1192,49 +1196,6 @@ export function StackedSecretTable({
           })()
         : null}
 
-      {importing !== null && bySlug.has(importing)
-        ? (() => {
-            const column = bySlug.get(importing)!;
-            return (
-              <ImportDialog
-                orgId={orgId}
-                projectId={projectId}
-                envSlug={column.slug}
-                isProduction={column.isProduction}
-                io={column.io}
-                open
-                onOpenChange={(open) => (open ? undefined : setImporting(null))}
-                onImported={() => onWrote([column.slug])}
-              />
-            );
-          })()
-        : null}
-
-      {exporting !== null && bySlug.has(exporting)
-        ? (() => {
-            const column = bySlug.get(exporting)!;
-            const environment = environments.find((entry) => entry.slug === column.slug);
-            return (
-              <ExportDialog
-                orgId={orgId}
-                projectId={projectId}
-                projectSlug={projectSlug}
-                envSlug={column.slug}
-                isProduction={column.isProduction}
-                io={column.io}
-                plaintextExport={environment?.plaintextExport ?? 'allowed'}
-                inheritsFrom={column.parent}
-                templateCount={
-                  [...column.byName.values()].filter((secret) => secret.valueType === 'template')
-                    .length
-                }
-                open
-                onOpenChange={(open) => (open ? undefined : setExporting(null))}
-              />
-            );
-          })()
-        : null}
-
       {/* A column that could not be read keeps its last listing; a retry is
           offered once, here, rather than on every line. */}
       {columns.some((column) => column.status === 'failed') ? (
@@ -1267,50 +1228,4 @@ export function StackedSecretTable({
 function listOf(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? '';
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-/**
- * Import or Export, asking which environment: a menu of the environments on
- * screen whose key this browser holds. The dialog it opens is that
- * environment's own, exactly as on its own page.
- */
-function EnvironmentMenu({
-  label,
-  icon,
-  heading,
-  environments,
-  onPick,
-}: {
-  label: string;
-  icon: ReactNode;
-  heading: string;
-  environments: readonly EnvironmentColumn[];
-  onPick: (slug: string) => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm">
-          {icon}
-          {label}
-          <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel>{heading}</DropdownMenuLabel>
-        {environments.map((column) => (
-          <DropdownMenuItem key={column.slug} onSelect={() => onPick(column.slug)}>
-            {column.isProduction ? (
-              <span
-                aria-hidden="true"
-                className="bg-production inline-block size-1.5 shrink-0 rounded-full"
-              />
-            ) : null}
-            {column.name}
-            {column.isProduction ? <span className="sr-only">, production</span> : null}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }

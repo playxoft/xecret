@@ -536,6 +536,11 @@ const SECTIONS: readonly LegalSection[] = [
           projects page shows a grid or a list.
         </>,
         <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.secrets.keyColumn.v1</code>: how
+          wide you last made the key column of an environment&rsquo;s secrets, in pixels, so the
+          table opens at that width again.
+        </>,
+        <>
           <code className="text-fg font-mono text-[0.9em]">xecret.nudge.unlock.v1</code>: when this
           browser last offered you a faster way to unlock your vault, as a timestamp, so that the
           offer is not made again for 30 days.

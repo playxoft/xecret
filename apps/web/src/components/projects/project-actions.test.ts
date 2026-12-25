@@ -131,6 +131,64 @@ describe('ProjectActions', () => {
   });
 });
 
+describe('the items, handed to a screen’s own menu', () => {
+  // The environment page puts them in its Settings menu, under "Manage",
+  // rather than drawing a Manage button beside it.
+  function renderInto(org: SessionOrganization, environments: readonly Environment[] = []) {
+    const handed: unknown[] = [];
+    // A render prop rather than elements, so it is a prop rather than
+    // `createElement`'s children.
+    const props: Parameters<typeof ProjectActions>[0] = {
+      orgId: 'acme',
+      project: {
+        id: '018f3f6a-0000-7000-8000-000000000a01',
+        name: 'API',
+        slug: 'api',
+        description: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      environments,
+      organization: org,
+      onChanged: () => {},
+    };
+    props.children = (items) => {
+      handed.push(items);
+      return createElement('span', { 'data-screen-menu': '' });
+    };
+    const html = renderToStaticMarkup(
+      createElement(Toaster, null, createElement(ProjectActions, props)),
+    );
+    return { html, handed };
+  }
+
+  it('are handed over in place of the Manage button, which is not drawn', () => {
+    const { html, handed } = renderInto(organization('admin'));
+    expect(html).toContain('data-screen-menu');
+    expect(html).not.toContain('aria-label="Manage API"');
+    expect(handed).toHaveLength(1);
+    expect(handed[0]).not.toBeNull();
+  });
+
+  it('are `null` for a role that may use none of them, and the screen’s menu is still drawn', () => {
+    for (const [org, environments] of [
+      [organization('developer'), []],
+      [organization('viewer'), [STAGING]],
+    ] as const) {
+      const { html, handed } = renderInto(org, environments);
+      expect(html).toContain('data-screen-menu');
+      expect(html).not.toContain('Manage API');
+      expect(handed).toEqual([null]);
+    }
+  });
+
+  it('are the same items the Manage menu holds, for the same roles', () => {
+    // A developer with an environment: Import archive alone, as in the menu.
+    expect(renderInto(organization('developer'), [STAGING]).handed[0]).not.toBeNull();
+    expect(render(organization('developer'), [STAGING])).toContain('aria-label="Manage API"');
+  });
+});
+
 describe('the Import archive item', () => {
   it('is offered to whoever may read, create and update secrets, administrator or not', () => {
     expect(projectMenuItems(organization('owner'), [STAGING]).canImportArchive).toBe(true);

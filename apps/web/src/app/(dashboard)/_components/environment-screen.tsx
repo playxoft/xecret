@@ -2,26 +2,12 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 
 import { api } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
-import {
-  Alert,
-  Badge,
-  Button,
-  ChevronDownIcon,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  HistoryIcon,
-  LayersIcon,
-  SettingsIcon,
-  UserIcon,
-} from '@/components/ui';
+import { Alert, Badge, LayersIcon } from '@/components/ui';
 import { PromoteDialog } from '@/components/changes/promote-dialog';
 import { RestorePointDialog } from '@/components/changes/restore-point-dialog';
 import {
@@ -33,8 +19,7 @@ import {
   useEnvironmentKeys,
 } from '@/components/envkeys';
 import { OverridesCard } from '@/components/overrides/overrides-card';
-import { usePlanFeature, usePlanLimit } from '@/components/plans/plan-entitlements';
-import { LockedMenuItem } from '@/components/plans/plan-lock';
+import { usePlanLimit } from '@/components/plans/plan-entitlements';
 import { secretPolicyFrom } from '@/components/policies/policy-checks';
 import { SecretPolicyProvider, useOrgPolicies } from '@/components/policies/secret-policy-context';
 import { CreateEnvironmentDialog } from '@/components/projects/create-environment-dialog';
@@ -49,6 +34,7 @@ import {
   viewHref,
 } from '@/components/projects/environment-view';
 import { ProjectActions } from '@/components/projects/project-actions';
+import type { ProjectActionsProps } from '@/components/projects/project-actions';
 import type { ProjectResponse } from '@/components/projects/types';
 import { ExportDialog } from '@/components/secrets/export-dialog';
 import { ImportDialog } from '@/components/secrets/import-dialog';
@@ -75,13 +61,15 @@ import { listingAfterFailure } from '../_lib/secret-listing';
 import type { SecretListState } from '../_lib/secret-listing';
 import { useApiResource } from '../_lib/use-api-resource';
 import type { ApiResource } from '../_lib/use-api-resource';
+import { SingleEnvironmentMenu } from './environment-menus';
 import { MultiEnvironmentView } from './multi-environment-screen';
 import {
   EnvironmentSettingsDialog,
+  openSettings,
   SettingsCatchUpNotice,
   useProductionMark,
 } from './environment-settings-screen';
-import type { EnvironmentSettingsChange } from './environment-settings-screen';
+import type { EnvironmentSettingsChange, SettingsOpenRequest } from './environment-settings-screen';
 import { EmptyProjectView } from './project-screen';
 import { ErrorState } from './resource-states';
 import { canAdminister, useOrganization, useSession } from './session';
@@ -294,21 +282,25 @@ export function EnvironmentScreen({
       />
     ) : null;
 
-  const projectActions =
-    organization !== null && project.data !== null ? (
-      <ProjectActions
-        orgId={orgId}
-        project={project.data.project}
-        environments={project.data.environments}
-        organization={organization}
-        onChanged={() => {
-          void project.reload();
-          // For a rename: the breadcrumb reads the name from the shell's own
-          // request, which this screen's reload does not touch.
-          refreshTrail();
-        }}
-      />
-    ) : null;
+  /**
+   * The project's Manage menu, as the views draw it: its items inside their
+   * Settings menu, and on a project with no environment its own button.
+   */
+  const projectActions: ProjectActionsProps | null =
+    organization !== null && project.data !== null
+      ? {
+          orgId,
+          project: project.data.project,
+          environments: project.data.environments,
+          organization,
+          onChanged: () => {
+            void project.reload();
+            // For a rename: the breadcrumb reads the name from the shell's own
+            // request, which this screen's reload does not touch.
+            refreshTrail();
+          },
+        }
+      : null;
 
   let body: ReactNode;
   if (atProjectAddress && project.error !== null && project.data === null) {
@@ -335,7 +327,7 @@ export function EnvironmentScreen({
     body = (
       <EmptyProjectView
         project={project.data}
-        projectActions={projectActions}
+        projectActions={projectActions === null ? null : <ProjectActions {...projectActions} />}
         canCreateEnvironment={canCreateEnvironment}
         createLock={createLock}
         onCreate={() => setCreating(true)}
@@ -407,7 +399,7 @@ export function EnvironmentScreen({
           down. The switcher's own menu and its capsules' hover hints say it
           too. */}
       {environments !== null && environments.length > 1 && currentSlug !== null ? (
-        <p data-hint="show-together" className="text-fg-subtle mt-6 text-xs">
+        <p data-hint="show-together" className="text-fg-subtle mt-6 text-sm">
           To show environments together, Shift+click their capsules, or pick them under &ldquo;Show
           together&rdquo; in the &hellip; menu beside them.
         </p>
@@ -448,8 +440,8 @@ function SingleEnvironmentView({
   project: ApiResource<ProjectResponse>;
   /** The environment capsules, drawn under the heading. */
   switcher: ReactNode;
-  /** The project's Manage menu, at the end of the heading's actions. */
-  projectActions: ReactNode;
+  /** The project's Manage menu, whose items go in the Settings menu; `null` until known. */
+  projectActions: ProjectActionsProps | null;
   /** Where to go once an environment is deleted from the settings, by slug. */
   onEnvironmentDeleted: (slug: string) => void;
 }) {
@@ -583,12 +575,33 @@ function SingleEnvironmentView({
    */
   const offersOverride = keyFacts?.encryptionMode === 'e2ee';
 
-  // The three acts in the "Changes" menu each need a feature of the plan. The
-  // items are drawn locked, with the plan that includes them, rather than
-  // opening a dialog whose last step is a refusal.
-  const promoteLock = usePlanFeature('environmentPromotion');
-  const restoreLock = usePlanFeature('pointInTimeRestore');
-  const overrideLock = usePlanFeature('personalOverrides');
+  /** The Settings menu's button, where focus returns when the settings dialog closes. */
+  const menuButton = useRef<HTMLButtonElement>(null);
+  /** The menu's "Environment settings" asked for the dialog. See `SettingsOpenRequest`. */
+  const [settingsRequest, setSettingsRequest] = useState<SettingsOpenRequest | null>(null);
+
+  /**
+   * The one menu at the top of the page, with the project's items in it.
+   * The plan's locks on its acts are drawn on the items themselves.
+   */
+  const settingsMenu = (projectItems: ReactNode) => (
+    <SingleEnvironmentMenu
+      environmentName={environment?.name ?? envSlug}
+      canChangeInBulk={canChangeInBulk}
+      offersOverride={offersOverride}
+      onPromote={() => setPromoting(true)}
+      onRestore={() => setRestoringPoint(true)}
+      onOverride={() => setOverrideFor('')}
+      onImport={() => setImporting(true)}
+      onExport={() => setExporting(true)}
+      onSettings={() => {
+        openSettings();
+        setSettingsRequest((current) => ({ id: (current?.id ?? 0) + 1, environment: null }));
+      }}
+      projectItems={projectItems}
+      triggerRef={menuButton}
+    />
+  );
 
   /** A write this table did not make — see `externalWrites`. */
   function wroteElsewhere() {
@@ -653,90 +666,42 @@ function SingleEnvironmentView({
               ) : null}
             </>
           }
+          // No standing sentence under the heading: the masking is on every
+          // value, production wears its badge, and its confirmations and locks
+          // say the rest where they apply. Only an inheritance is said, because
+          // nothing else on the page says the rows are not the whole story.
           description={
-            <>
-              {isProduction
-                ? 'Production is deny-by-default: only admins and members with an explicit grant can read these values.'
-                : 'Values are masked until you reveal them, and every reveal is recorded in the audit log.'}
-              {parentSlug !== null
-                ? ` It inherits from ${parentEnvironment?.name ?? parentSlug}: the rows below are its own values, and anything it does not set comes from there when it is read.`
-                : ''}
-            </>
+            parentSlug !== null
+              ? `It inherits from ${parentEnvironment?.name ?? parentSlug}: the rows below are its own values, and anything it does not set comes from there when it is read.`
+              : undefined
           }
+          // One button at the top: everything that acts on the environment
+          // as a whole, or on the project, in the Settings menu. See
+          // `environment-menus.tsx`.
           actions={
-            <>
-              {canChangeInBulk || offersOverride ? (
-                // Two acts on the whole environment, behind one control: both
-                // rewrite many secrets at once, both preview before they write,
-                // and neither is something a person reaches for every day. And
-                // one act on nobody's values but yours, set apart beneath them.
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="secondary" size="sm">
-                      <HistoryIcon className="size-4" />
-                      Changes
-                      <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    {canChangeInBulk ? (
-                      <>
-                        <LockedMenuItem lock={promoteLock} onSelect={() => setPromoting(true)}>
-                          <LayersIcon className="size-4" />
-                          Promote from another environment…
-                        </LockedMenuItem>
-                        <LockedMenuItem lock={restoreLock} onSelect={() => setRestoringPoint(true)}>
-                          <HistoryIcon className="size-4" />
-                          Restore to a point in time…
-                        </LockedMenuItem>
-                      </>
-                    ) : null}
-                    {/* Where the first override is set, now that the card it
-                        used to be set from is drawn only once one exists.
-                        Labelled, because everything above it changes what the
-                        whole team reads and this changes what nobody else does. */}
-                    {offersOverride ? (
-                      <>
-                        {canChangeInBulk ? <DropdownMenuSeparator /> : null}
-                        <DropdownMenuLabel>Only for you</DropdownMenuLabel>
-                        <LockedMenuItem lock={overrideLock} onSelect={() => setOverrideFor('')}>
-                          <UserIcon className="size-4" />
-                          Set a personal override…
-                        </LockedMenuItem>
-                      </>
-                    ) : null}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-
-              {/* Import and export moved into the table's own toolbar, beside the
-                controls that also act on this environment's secrets. What is
-                left here acts on the *environment*, which is what the page
-                heading is about. */}
-              <EnvironmentSettingsDialog
-                orgId={orgId}
-                projectId={projectId}
-                envSlug={envSlug}
-                environmentName={environment?.name ?? envSlug}
-                keys={keys}
-                // Every environment of the project, for the selector at the top
-                // of the dialog, which switches whose settings are edited.
-                environments={project.data?.environments ?? []}
-                onChanged={settingsChanged}
-                onEnvironmentRead={production.settingsRead}
-                onDeleted={onEnvironmentDeleted}
-              >
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Settings for ${environment?.name ?? envSlug}`}
-                >
-                  <SettingsIcon className="size-4" />
-                </Button>
-              </EnvironmentSettingsDialog>
-              {projectActions}
-            </>
+            projectActions === null ? (
+              settingsMenu(null)
+            ) : (
+              <ProjectActions {...projectActions}>{settingsMenu}</ProjectActions>
+            )
           }
+        />
+
+        {/* Opened from the menu's "Environment settings", over this page. */}
+        <EnvironmentSettingsDialog
+          orgId={orgId}
+          projectId={projectId}
+          envSlug={envSlug}
+          environmentName={environment?.name ?? envSlug}
+          keys={keys}
+          // Every environment of the project, for the selector at the top of
+          // the dialog, which switches whose settings are edited.
+          environments={project.data?.environments ?? []}
+          onChanged={settingsChanged}
+          onEnvironmentRead={production.settingsRead}
+          onDeleted={onEnvironmentDeleted}
+          openRequest={settingsRequest}
+          returnFocusTo={menuButton}
         />
 
         {/* The capsules, with "All" and "New environment". Built by the
@@ -812,8 +777,6 @@ function SingleEnvironmentView({
             loadMoreError={secrets.loadMoreError}
             onChanged={secrets.reload}
             onNotesWritten={rememberNotes}
-            onImport={() => setImporting(true)}
-            onExport={() => setExporting(true)}
           />
         )}
 

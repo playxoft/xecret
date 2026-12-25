@@ -182,9 +182,9 @@ function isOverlayOpen(): boolean {
  * key is what a printed cap refers to, and `Shift`+`1` does not report `"1"`.
  *
  * Every chord is exact about the modifiers it does *not* want, so `mod:KeyK`
- * never fires for ⌘⇧K. Two chords on one key that differ only by a modifier —
- * `⇧2` navigates, `⌘⇧2` compares — are therefore genuinely distinct, which is
- * the property the environment switcher is built on.
+ * never fires for ⌘⇧K. Two chords on one key that differ only by a modifier
+ * are therefore genuinely distinct: the environment switcher binds the bare
+ * digits, and `⇧2` held in the same place fires none of them.
  */
 export type ShortcutChord = `${'' | 'shift:' | 'mod:' | 'mod+shift:'}${string}`;
 
@@ -206,6 +206,49 @@ export function parseChord(chord: ShortcutChord): ParsedChord {
     shift: tokens.includes('shift'),
     mod: tokens.includes('mod'),
   };
+}
+
+/** The parts of a `keydown` the global shortcuts read: a seam, because the tests have no DOM. */
+export interface ShortcutKeyEvent {
+  code: string;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  repeat: boolean;
+  defaultPrevented: boolean;
+}
+
+/**
+ * Which of `chords` a keystroke fires, or `null` for none.
+ *
+ * None for a key held down (its repeats), one something else has already
+ * handled, or one with Alt; and none while an overlay is open, or, for a chord
+ * without `mod`, while the focused element owns plain keys (see
+ * `useGlobalShortcuts` for why the two kinds differ there). The modifiers
+ * must match the chord exactly, so a bare `Digit1` never fires for `⇧1`.
+ *
+ * The overlay and the focus are asked only once a chord matches, so a
+ * keystroke nobody bound never touches the DOM.
+ */
+export function matchShortcut(
+  chords: readonly ShortcutChord[],
+  event: ShortcutKeyEvent,
+  context: { overlayOpen: () => boolean; focusOwnsPlainKeys: () => boolean },
+): ShortcutChord | null {
+  if (event.defaultPrevented || event.repeat) return null;
+  if (event.altKey) return null;
+
+  const mod = event.metaKey || event.ctrlKey;
+  const match = chords.find((chord) => {
+    const parsed = parseChord(chord);
+    return parsed.code === event.code && parsed.shift === event.shiftKey && parsed.mod === mod;
+  });
+  if (match === undefined) return null;
+
+  if (context.overlayOpen()) return null;
+  if (!parseChord(match).mod && context.focusOwnsPlainKeys()) return null;
+  return match;
 }
 
 /**
@@ -256,27 +299,16 @@ export function useGlobalShortcuts(
   useEffect(() => {
     if (!enabled || chords === '') return;
 
-    const parsed = chords
-      .split('|')
-      .map((chord) => ({ chord, ...parseChord(chord as ShortcutChord) }));
+    const bound = chords.split('|') as ShortcutChord[];
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return;
-      if (event.altKey) return;
+      const match = matchShortcut(bound, event, {
+        overlayOpen: isOverlayOpen,
+        focusOwnsPlainKeys: () => focusOwnsPlainKeys(event.target),
+      });
+      if (match === null) return;
 
-      const mod = event.metaKey || event.ctrlKey;
-      const match = parsed.find(
-        (candidate) =>
-          candidate.code === event.code &&
-          candidate.shift === event.shiftKey &&
-          candidate.mod === mod,
-      );
-      if (match === undefined) return;
-
-      if (isOverlayOpen()) return;
-      if (!match.mod && focusOwnsPlainKeys(event.target)) return;
-
-      const action = latest.current[match.chord as ShortcutChord];
+      const action = latest.current[match];
       if (action === undefined) return;
 
       event.preventDefault();

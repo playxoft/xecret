@@ -19,9 +19,33 @@ import type { Environment } from './types';
  * menu renders into a portal, which static markup never draws.
  */
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }));
+const router = vi.hoisted(() => ({ pushed: [] as string[] }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: (href: string) => void router.pushed.push(href) }),
+}));
 
-const { capsuleState, EnvironmentSwitcher } = await import('./environment-switcher');
+/** The unsaved-changes guard: whether it stops a move, and where it was asked about. */
+const guard = vi.hoisted(() => ({ stops: false, asked: [] as string[] }));
+vi.mock('@/components/ui/leave-guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/leave-guard')>()),
+  askBeforeLeaving: (href: string) => {
+    guard.asked.push(href);
+    return guard.stops;
+  },
+}));
+
+/** The keys the switcher binds, kept from its last render to press by hand. */
+const keys = vi.hoisted(() => ({ bound: {} as Record<string, () => void> }));
+vi.mock('@/components/layout', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/layout')>()),
+  useGlobalShortcuts: (bindings: Record<string, () => void>) => {
+    keys.bound = bindings;
+  },
+}));
+
+const { capsuleLook, capsuleState, EnvironmentSwitcher, switcherChords } =
+  await import('./environment-switcher');
+const { matchShortcut } = await import('@/components/layout/use-nav-shortcuts');
 const { viewHref } = await import('./environment-view');
 const { Toaster, TooltipProvider } = await import('@/components/ui');
 const { entitlementsFor, planView, withPlan } = await import('@/components/plans/plan-test-view');
@@ -58,6 +82,7 @@ function render({
   sideBySide = true,
   environments = DEFAULTS as readonly Environment[],
   onCreate = undefined as (() => void) | undefined,
+  onShow = (() => {}) as (slugs: ReadonlySet<string>) => void,
 } = {}): string {
   return renderToStaticMarkup(
     createElement(EnvironmentSwitcher, {
@@ -69,7 +94,7 @@ function render({
         ? {
             viewHref: (slugs: readonly string[]) =>
               viewHref(href, environments, currentSlug, slugs),
-            onShow: () => {},
+            onShow,
           }
         : {}),
       ...(onCreate === undefined ? {} : { onCreate }),
@@ -131,6 +156,45 @@ describe('"All"', () => {
     expect(render({ sideBySide: false })).not.toContain('data-capsule="all"');
     expect(render({ environments: [DEVELOPMENT] })).not.toContain('data-capsule="all"');
   });
+
+  it('is the only capsule highlighted while it is selected', () => {
+    const html = render({ shown: ['development', 'staging', 'production'] });
+    expect(html.match(/data-state="shown"/g)).toHaveLength(1);
+    for (const slug of ['development', 'staging', 'production']) {
+      const tag = capsule(html, href(slug));
+      expect(tag, slug).toContain('data-state="plain"');
+      expect(tag, slug).not.toContain('aria-current');
+      // Drawn as any capsule not on screen: no fill, no tick.
+      expect(tag, slug).not.toContain('bg-accent');
+      expect(tag, slug).not.toContain('bg-production');
+      expect(capsuleBody(html, href(slug)), slug).not.toContain('M20 6 9 17l-5-5');
+    }
+    // Shift+click still takes each one off: it is on screen, only not drawn so.
+    expect(capsule(html, href('staging'))).toContain('Shift+click to take it off');
+  });
+
+  it('is not highlighted for a set that leaves one out, which are highlighted instead', () => {
+    const html = render({ shown: ['development', 'production'] });
+    const all = capsule(html, `${base}/development?envs=all`);
+    expect(all).toContain('data-state="plain"');
+    expect(all).not.toContain('aria-current');
+    expect(capsule(html, href('development'))).toContain('data-state="shown"');
+    expect(capsule(html, href('production'))).toContain('data-state="shown"');
+    expect(capsule(html, href('staging'))).toContain('data-state="plain"');
+    expect(capsule(html, href('staging'))).toContain('Shift+click to show it with the others');
+  });
+
+  it('decides each capsule’s look: plain for all while "All" is selected', () => {
+    const every = new Set(['development', 'staging', 'production']);
+    for (const slug of ['development', 'staging', 'production']) {
+      expect(capsuleLook(slug, 'development', every, true)).toBe('plain');
+      expect(capsuleLook(slug, 'development', every, false)).toBe('shown');
+    }
+    const some = new Set(['staging']);
+    expect(capsuleLook('staging', 'development', some, false)).toBe('shown');
+    expect(capsuleLook('development', 'development', some, false)).toBe('plain');
+    expect(capsuleLook('development', 'development', null, false)).toBe('shown');
+  });
 });
 
 describe('the capsules', () => {
@@ -178,7 +242,8 @@ describe('the capsules', () => {
   it('advertise Shift+Enter, and say what it and Shift+click do', () => {
     const html = render();
     const tag = capsule(html, `${base}/staging`);
-    expect(tag).toContain('aria-keyshortcuts="Shift+Enter"');
+    // Beside its own digit, which opens it from anywhere on the page.
+    expect(tag).toContain('aria-keyshortcuts="2 Shift+Enter"');
     const described = /aria-describedby="([^"]+)"/.exec(tag);
     expect(described).not.toBeNull();
     expect(html).toContain(`id="${described![1]}"`);
@@ -188,9 +253,9 @@ describe('the capsules', () => {
     expect(tag).toContain('title="Open Staging. Shift+click to show it with the others."');
   });
 
-  it('keep the navigation chord where there is no side-by-side view', () => {
+  it('keep their digit where there is no side-by-side view', () => {
     const html = render({ sideBySide: false });
-    expect(capsule(html, `${base}/staging`)).toContain('aria-keyshortcuts="Shift+2"');
+    expect(capsule(html, `${base}/staging`)).toContain('aria-keyshortcuts="2"');
     expect(capsuleBody(html, `${base}/staging`)).toContain('<kbd');
     expect(capsuleBody(html, `${base}/development`)).not.toContain('<kbd');
   });
@@ -199,6 +264,186 @@ describe('the capsules', () => {
     expect(render()).toContain('role="group" aria-label="Environments"');
   });
 });
+
+describe('the keyboard', () => {
+  const MANY = Array.from({ length: 12 }, (_, index) =>
+    environment(`Env ${index + 1}`, `env-${index + 1}`, index),
+  );
+
+  function reset() {
+    router.pushed = [];
+    guard.stops = false;
+    guard.asked = [];
+    keys.bound = {};
+  }
+
+  /** Presses a bound key as the hook would, once it decided the key is ours. */
+  function press(chord: string) {
+    const action = keys.bound[chord];
+    if (action !== undefined) action();
+  }
+
+  it('binds 1 to 9 to the environments in the project’s order, and the backtick to All', () => {
+    expect(switcherChords(DEFAULTS, true)).toEqual([
+      { chord: 'Digit1', target: { kind: 'environment', slug: 'development' } },
+      { chord: 'Digit2', target: { kind: 'environment', slug: 'staging' } },
+      { chord: 'Digit3', target: { kind: 'environment', slug: 'production' } },
+      { chord: 'Backquote', target: { kind: 'all' } },
+    ]);
+  });
+
+  it('binds no digit past the last environment, and none past the ninth', () => {
+    expect(switcherChords(DEFAULTS, true).map((entry) => entry.chord)).not.toContain('Digit4');
+    const many = switcherChords(MANY, true).map((entry) => entry.chord);
+    expect(many).toEqual([
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'Digit4',
+      'Digit5',
+      'Digit6',
+      'Digit7',
+      'Digit8',
+      'Digit9',
+      'Backquote',
+    ]);
+  });
+
+  it('binds no backtick where several cannot be shown together', () => {
+    expect(switcherChords(DEFAULTS, false).map((entry) => entry.chord)).toEqual([
+      'Digit1',
+      'Digit2',
+      'Digit3',
+    ]);
+  });
+
+  it('binds no Shift+digit any more', () => {
+    reset();
+    render();
+    expect(Object.keys(keys.bound).sort()).toEqual(['Backquote', 'Digit1', 'Digit2', 'Digit3']);
+    expect(Object.keys(keys.bound).some((chord) => chord.startsWith('shift:'))).toBe(false);
+  });
+
+  it('opens the environment a digit names, on its own, through the unsaved-changes guard', () => {
+    reset();
+    render();
+    press('Digit2');
+    expect(guard.asked).toEqual([href('staging')]);
+    expect(router.pushed).toEqual([href('staging')]);
+    press('Digit3');
+    expect(router.pushed).toEqual([href('staging'), href('production')]);
+  });
+
+  it('opens one environment on its own from a view of several, the one on screen included', () => {
+    reset();
+    render({ shown: ['development', 'staging'] });
+    press('Digit1');
+    expect(router.pushed).toEqual([href('development')]);
+  });
+
+  it('does nothing for the digit of the environment already open on its own', () => {
+    reset();
+    render({ currentSlug: 'staging' });
+    press('Digit2');
+    expect(router.pushed).toEqual([]);
+    expect(guard.asked).toEqual([]);
+  });
+
+  it('moves nowhere when the guard keeps the page for unsaved work', () => {
+    reset();
+    guard.stops = true;
+    render();
+    press('Digit2');
+    expect(guard.asked).toEqual([href('staging')]);
+    expect(router.pushed).toEqual([]);
+  });
+
+  it('shows every environment together on the backtick, as "All" does', () => {
+    reset();
+    const shows: string[][] = [];
+    render({ onShow: (slugs) => void shows.push([...slugs]) });
+    press('Backquote');
+    // The screen's `show` turns it into the address, through the same guard.
+    expect(shows).toEqual([['development', 'staging', 'production']]);
+    expect(router.pushed).toEqual([]);
+  });
+
+  it('does nothing on the backtick when every environment is already shown', () => {
+    reset();
+    const shows: string[][] = [];
+    render({
+      shown: ['development', 'staging', 'production'],
+      onShow: (slugs) => void shows.push([...slugs]),
+    });
+    press('Backquote');
+    expect(shows).toEqual([]);
+  });
+
+  it('does nothing for a digit past the last environment', () => {
+    reset();
+    render();
+    press('Digit4');
+    press('Digit9');
+    expect(router.pushed).toEqual([]);
+    // Unbound, so the hook leaves the key to the page: nothing matches it.
+    const chords = switcherChords(DEFAULTS, true).map((entry) => entry.chord);
+    const calm = { overlayOpen: () => false, focusOwnsPlainKeys: () => false };
+    expect(matchShortcut(chords, keystroke({ code: 'Digit4' }), calm)).toBeNull();
+  });
+
+  it('holds the guards: no Shift, no modifier, no repeat, not while typing, not under a menu', () => {
+    const chords = switcherChords(DEFAULTS, true).map((entry) => entry.chord);
+    const calm = { overlayOpen: () => false, focusOwnsPlainKeys: () => false };
+    expect(matchShortcut(chords, keystroke({ code: 'Digit1' }), calm)).toBe('Digit1');
+    expect(matchShortcut(chords, keystroke({ code: 'Backquote' }), calm)).toBe('Backquote');
+    for (const held of [
+      { shiftKey: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+    ]) {
+      expect(matchShortcut(chords, keystroke({ code: 'Digit1', ...held }), calm)).toBeNull();
+      expect(matchShortcut(chords, keystroke({ code: 'Backquote', ...held }), calm)).toBeNull();
+    }
+    expect(matchShortcut(chords, keystroke({ code: 'Digit1', repeat: true }), calm)).toBeNull();
+    const typing = { overlayOpen: () => false, focusOwnsPlainKeys: () => true };
+    expect(matchShortcut(chords, keystroke({ code: 'Digit1' }), typing)).toBeNull();
+    expect(matchShortcut(chords, keystroke({ code: 'Backquote' }), typing)).toBeNull();
+    const menu = { overlayOpen: () => true, focusOwnsPlainKeys: () => false };
+    expect(matchShortcut(chords, keystroke({ code: 'Digit1' }), menu)).toBeNull();
+    expect(matchShortcut(chords, keystroke({ code: 'Backquote' }), menu)).toBeNull();
+  });
+
+  it('shows each capsule its digit, and "All" the backtick, to the eye and to a screen reader', () => {
+    const html = render();
+    const all = capsule(html, `${base}/development?envs=all`);
+    expect(all).toContain('aria-keyshortcuts="`"');
+    expect(capsuleBody(html, `${base}/development?envs=all`)).toMatch(/<kbd[^>]*>`<\/kbd>/);
+    expect(capsuleBody(html, href('staging'))).toMatch(/<kbd[^>]*>2<\/kbd>/);
+    expect(capsuleBody(html, href('production'))).toMatch(/<kbd[^>]*>3<\/kbd>/);
+    // The page's own environment needs no cap to reach it, and no cap says
+    // Shift any more.
+    expect(capsuleBody(html, href('development'))).not.toContain('<kbd');
+    expect(html).not.toContain('⇧');
+    // "All", once it is the view, needs none either.
+    const showing = render({ shown: ['development', 'staging', 'production'] });
+    expect(capsuleBody(showing, `${base}/development?envs=all`)).not.toContain('<kbd');
+  });
+});
+
+/** A keystroke, with nothing held. */
+function keystroke(over: Partial<Parameters<typeof matchShortcut>[1]> = {}) {
+  return {
+    code: 'Digit1',
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    repeat: false,
+    defaultPrevented: false,
+    ...over,
+  };
+}
 
 describe('nothing called Compare is left', () => {
   it('in the single view or a side-by-side one', () => {

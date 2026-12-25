@@ -178,7 +178,7 @@ vi.mock('@/components/projects/environment-settings-form', async (importOriginal
 
 const { Toaster } = await import('@/components/ui');
 const { markLeaveGuardDecoyExposed } = await import('@/components/ui/leave-guard');
-const { EnvironmentSettingsDialog, SettingsCatchUpNotice, productionMark } =
+const { EnvironmentSettingsDialog, openSettings, SettingsCatchUpNotice, productionMark } =
   await import('./environment-settings-screen');
 const settingsPage =
   await import('../app/[orgId]/[projectId]/[envSlug]/settings/[[...section]]/page');
@@ -839,5 +839,115 @@ describe('the environment selector at the top of the dialog', () => {
     });
     (drawn.cards.get('general')?.onChanged as () => void)();
     expect(told).toEqual([['environment', 'staging']]);
+  });
+});
+
+describe('opened from the Settings menu’s item, with no trigger of its own', () => {
+  const ENVIRONMENTS = [
+    { slug: 'development', name: 'Development', isProduction: false },
+    { slug: 'staging', name: 'Staging', isProduction: false },
+    { slug: 'production', name: 'Production', isProduction: true },
+  ];
+
+  /** The dialog as the environment page mounts it now: no button inside it. */
+  function renderBare(
+    search: string,
+    extra: Partial<Omit<Parameters<typeof EnvironmentSettingsDialog>[0], 'children'>> = {},
+  ): string {
+    route.search = search;
+    return renderToStaticMarkup(
+      createElement(
+        Toaster,
+        null,
+        createElement(EnvironmentSettingsDialog, {
+          orgId: ORG_ID,
+          projectId: PROJECT_ID,
+          envSlug: 'production',
+          environmentName: 'Production',
+          keys: PAGE_KEYS,
+          onChanged: (change) => void changes.push(change),
+          onEnvironmentRead: () => {},
+          ...extra,
+        }),
+      ),
+    );
+  }
+
+  it('draws no button of its own, and stays closed until it is asked to open', () => {
+    const html = renderBare('');
+    // The content is drawn in place here whether open or not: what is pinned
+    // is that nothing is made its trigger.
+    expect(html).not.toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('aria-label="Settings for Production"');
+    expect(drawn.root?.open).toBe(false);
+  });
+
+  it('opens from the address, as it always has', () => {
+    const html = renderBare('?settings=general');
+    expect(drawn.root?.open).toBe(true);
+    expect(html).toMatch(/<h2 [^>]*>Production settings<\/h2>/);
+  });
+
+  it('opens from the address on the environment it names, over several', () => {
+    resource.environment = { ...PRODUCTION, name: 'Staging', slug: 'staging' };
+    const html = renderBare('?settings=general&settingsEnv=staging', {
+      environments: ENVIRONMENTS,
+    });
+    expect(drawn.root?.open).toBe(true);
+    expect(drawn.select?.value).toBe('staging');
+    expect(html).toMatch(/<h2 [^>]*>Staging settings<\/h2>/);
+  });
+
+  it('never reopens on a request it was mounted with, which is an old one', () => {
+    // A request opens it when it arrives (see `screen-wiring.test.ts`); one
+    // already there when the dialog mounts was answered by an earlier one.
+    renderBare('', { openRequest: { id: 1, environment: null } });
+    expect(drawn.root?.open).toBe(false);
+  });
+
+  it('writes the address the item opened, in an entry of its own', () => {
+    const calls = addressBar(ENVIRONMENT);
+    openSettings();
+    openSettings('staging');
+    expect(calls).toEqual([
+      {
+        kind: 'push',
+        url: `${ENVIRONMENT}?settings=general`,
+        state: { xecretEnvironmentSettings: true },
+      },
+      {
+        kind: 'push',
+        url: `${ENVIRONMENT}?settings=general&settingsEnv=staging`,
+        state: { xecretEnvironmentSettings: true },
+      },
+    ]);
+  });
+
+  it('puts focus back on the menu’s button when it closes', () => {
+    const focused: string[] = [];
+    const menuButton = { current: { focus: () => void focused.push('menu') } as HTMLElement };
+    renderBare('?settings=general', { returnFocusTo: menuButton });
+    let prevented = false;
+    (drawn.content?.onCloseAutoFocus as (event: { preventDefault: () => void }) => void)({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(focused).toEqual(['menu']);
+  });
+
+  it('leaves focus to Radix where it has a trigger of its own', () => {
+    const focused: string[] = [];
+    const elsewhere = { current: { focus: () => void focused.push('elsewhere') } as HTMLElement };
+    render('?settings=general', { returnFocusTo: elsewhere });
+    let prevented = false;
+    (drawn.content?.onCloseAutoFocus as (event: { preventDefault: () => void }) => void)({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(false);
+    expect(focused).toEqual([]);
   });
 });

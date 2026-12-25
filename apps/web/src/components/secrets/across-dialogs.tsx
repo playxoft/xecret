@@ -108,11 +108,18 @@ export function AcrossDialog({
   holders,
   uncertain,
   problems: check,
+  initialTo,
   onOpenChange,
   run,
 }: {
   mode: 'rename' | 'delete';
   name: string;
+  /**
+   * For a rename, the new name it opens on: what was typed into the key's own
+   * field in the table, so pressing Enter there lands here ready to confirm.
+   * The key's current name otherwise.
+   */
+  initialTo?: string | undefined;
   /** Environments whose listing holds the key: the ones the act reaches. */
   holders: readonly DialogEnvironment[];
   /** Environments that may hold it past the page read, which the act does not reach. */
@@ -122,7 +129,7 @@ export function AcrossDialog({
   onOpenChange: (open: boolean) => void;
   run: (to: string) => Promise<AcrossOutcome[]>;
 }) {
-  const [to, setTo] = useState(name);
+  const [to, setTo] = useState(initialTo ?? name);
   const [typed, setTyped] = useState('');
   const [running, setRunning] = useState(false);
   const [outcomes, setOutcomes] = useState<readonly AcrossOutcome[] | null>(null);

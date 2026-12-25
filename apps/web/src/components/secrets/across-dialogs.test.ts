@@ -131,6 +131,89 @@ describe('a key deleted or renamed in every environment that holds it', () => {
   });
 });
 
+describe('a rename typed into the key’s own field', () => {
+  // Enter in the stacked view's key field opens the same confirmation, on the
+  // name typed there, so it is checked and listed exactly as from the menu.
+  function renameFrom(
+    to: string,
+    problems: (to: string) => {
+      name: string | null;
+      bySlug: Readonly<Record<string, string>>;
+    },
+  ) {
+    const checked: string[] = [];
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'rename',
+        name: 'OLD',
+        initialTo: to,
+        holders: [development, production],
+        uncertain: [staging],
+        problems: (next: string) => {
+          checked.push(next);
+          return problems(next);
+        },
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    return { html, checked };
+  }
+
+  it('opens on the name typed, checked against every holder, ready to go', () => {
+    const { html, checked } = renameFrom('NEW_NAME', () => ({ name: null, bySlug: {} }));
+    expect(html).toMatch(/<input[^>]*value="NEW_NAME"/);
+    expect(checked).toContain('NEW_NAME');
+    expect(html).toContain('>Development<');
+    expect(html).toContain('>Production<');
+    expect(button(html, 'Rename in 2 environments')).not.toContain('disabled=""');
+  });
+
+  it('says it cannot vouch for an environment read only as far as its first page', () => {
+    const { html } = renameFrom('NEW_NAME', () => ({ name: null, bySlug: {} }));
+    expect(html).toContain('May also hold it, not included');
+    expect(html).toContain('Staging has more keys than were read here');
+  });
+
+  it('refuses the whole rename, with each reason, when any holder would refuse it', () => {
+    const { html } = renameFrom('NEW_NAME', () => ({
+      name: null,
+      bySlug: {
+        development: 'Development already has NEW_NAME.',
+        production: 'Production names keys in UPPER_SNAKE_CASE with a PROD_ prefix.',
+      },
+    }));
+    expect(html).toContain('Development already has NEW_NAME.');
+    expect(html).toContain('Production names keys in UPPER_SNAKE_CASE with a PROD_ prefix.');
+    expect(html).toContain('Nothing is renamed while any of these has a problem');
+    expect(button(html, 'Rename in 2 environments')).toContain('disabled=""');
+  });
+
+  it('says what is wrong with the name itself, and renames nothing', () => {
+    const { html } = renameFrom('bad name', () => ({
+      name: 'Use letters, digits and underscores.',
+      bySlug: {},
+    }));
+    expect(html).toContain('Use letters, digits and underscores.');
+    expect(button(html, 'Rename in 2 environments')).toContain('disabled=""');
+  });
+
+  it('opens on the key’s own name from the menu, where nothing was typed', () => {
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'rename',
+        name: 'OLD',
+        holders: [development],
+        uncertain: [],
+        problems: () => ({ name: null, bySlug: {} }),
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toMatch(/<input[^>]*value="OLD"/);
+  });
+});
+
 describe('the selected keys deleted from the environments chosen', () => {
   it('lists each environment with the keys it holds, and asks for production’s slug typed', () => {
     const html = markup(

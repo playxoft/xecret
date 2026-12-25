@@ -368,6 +368,24 @@ export function bulkDeletePhrase(
   return production.length === 0 ? null : production.join(', ');
 }
 
+/**
+ * What a key's own field says about a new name typed into it, as it is typed:
+ * the name's own problem, or the first environment that would stop the
+ * rename, by name. `null` when the rename can go ahead, and the confirmation
+ * then lists every environment it reaches.
+ */
+export function inlineRenameProblem(
+  problems: { name: string | null; bySlug: Readonly<Record<string, string>> },
+  holders: readonly { slug: string; name: string }[],
+): string | null {
+  if (problems.name !== null) return problems.name;
+  for (const holder of holders) {
+    const problem = problems.bySlug[holder.slug];
+    if (problem !== undefined) return `${holder.name}: ${problem}`;
+  }
+  return null;
+}
+
 /** A column as the copy rules read it. */
 export interface CopyColumn extends CreateColumn {
   slug: string;

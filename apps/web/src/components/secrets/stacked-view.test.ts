@@ -37,6 +37,7 @@ const {
   createBlock,
   distinctKeyCount,
   inheritanceFor,
+  inlineRenameProblem,
   isServerModeColumn,
   latestUpdate,
   lineCreatable,
@@ -56,6 +57,7 @@ const {
 const { StackedSecretTable } = await import('./stacked-secret-table');
 const { SecretTable } = await import('./secret-table');
 const { DraftRow } = await import('./draft-row');
+const { StackedRow } = await import('./stacked-row');
 const { acknowledgeServerWrite, forgetServerWriteAcknowledgements, needsServerDisclosure } =
   await import('./server-write-disclosure');
 const { Toaster, TooltipProvider } = await import('@/components/ui');
@@ -107,6 +109,27 @@ function byName(...secrets: SecretSummary[]): ReadonlyMap<string, SecretSummary>
 }
 
 const ALL = { create: true, update: true, delete: true };
+
+/**
+ * The toolbar's controls, by accessible name, in order: everything from the
+ * filter up to the count line under it.
+ */
+function toolbarControls(html: string): string[] {
+  const start = html.lastIndexOf('<div', html.indexOf('aria-label="Filter secrets by name"'));
+  const bar = html.slice(start, html.indexOf('role="status"', start));
+  return [...bar.matchAll(/<(input|button)([^>]*)>([\s\S]*?)(?=<input|<button|$)/g)].map(
+    (match) => {
+      const label = /aria-label="([^"]*)"/.exec(match[2] ?? '')?.[1];
+      if (label !== undefined) return label;
+      const text = (match[3] ?? '').split('</button>')[0] ?? '';
+      return text
+        .replace(/<kbd[\s\S]*?<\/kbd>/g, '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    },
+  );
+}
 
 /* ── The rules ─────────────────────────────────────────────────────────── */
 
@@ -432,10 +455,6 @@ function render(
   const table = createElement(StackedSecretTable, {
     orgId: 'acme',
     projectId: 'api',
-    projectSlug: 'api',
-    environments: columns.map((entry) =>
-      environment(entry.slug, entry.name, { isProduction: entry.isProduction }),
-    ),
     allEnvironments: columns.map((entry) =>
       environment(entry.slug, entry.name, { isProduction: entry.isProduction }),
     ),
@@ -463,10 +482,16 @@ function row(html: string, name: string): string {
 describe('the stacked table', () => {
   it('is the single table: its toolbar, its count, and its three columns', () => {
     const html = render();
-    for (const control of ['Reveal all', 'Reveal on hover', 'Import', 'Export', 'Add secret']) {
-      expect(html).toContain(control);
-    }
-    expect(html).toContain('aria-label="Filter secrets by name"');
+    // The toolbar is exactly the filter, Reveal all, Reveal on hover and Add
+    // secret: import, export and the rest are in the page's Settings menu.
+    expect(toolbarControls(html)).toEqual([
+      'Filter secrets by name',
+      'Reveal all',
+      'Reveal on hover',
+      'Add secret',
+    ]);
+    expect(html).not.toMatch(/>Import</);
+    expect(html).not.toMatch(/>Export</);
     expect(html).toMatch(/<p[^>]*role="status"[^>]*>2 secrets<\/p>/);
     const head = html.slice(html.indexOf('<thead'), html.indexOf('</thead>'));
     expect(head.match(/<th\s/g)).toHaveLength(3);
@@ -716,8 +741,6 @@ describe('the stacked table looks like the single table', () => {
             loadingMore: false,
             loadMoreError: null,
             onChanged: () => {},
-            onImport: () => {},
-            onExport: () => {},
           }),
         ),
       ),
@@ -754,18 +777,52 @@ describe('the stacked table looks like the single table', () => {
     );
   });
 
-  it('with the key in the same font, starting where the single table’s name field does', () => {
-    const stackedName = /<span class="([^"]*)" title="API_KEY"/.exec(row(stackedHtml(), 'API_KEY'));
-    const singleName = /<input[^>]*aria-label="Name of API_KEY"[^>]*>/.exec(
-      row(single(), 'API_KEY'),
-    );
-    const singleClasses = /class="([^"]*)"/.exec(singleName?.[0] ?? '')?.[1]?.split(' ') ?? [];
-    const stackedClasses = stackedName?.[1]?.split(' ') ?? [];
+  it('with the key a name field in the same font, where the single table’s is', () => {
+    const name = (html: string) =>
+      /<input[^>]*aria-label="Name of API_KEY"[^>]*>/.exec(row(html, 'API_KEY'))?.[0] ?? '';
+    const singleClasses = /class="([^"]*)"/.exec(name(single()))?.[1]?.split(' ') ?? [];
+    const stackedClasses = /class="([^"]*)"/.exec(name(stackedHtml()))?.[1]?.split(' ') ?? [];
     for (const token of ['px-2', 'font-mono', 'text-sm', 'font-medium', 'border', 'rounded-md']) {
       expect(singleClasses, `single: ${token}`).toContain(token);
       expect(stackedClasses, `stacked: ${token}`).toContain(token);
     }
-    expect(stackedClasses).toContain('border-transparent');
+    // Every class the single table's field has, the stacked one has too, but
+    // two: the room the single field keeps for the note's book on its trailing
+    // edge, which the stacked key has no use for (each line has its own note),
+    // and the greyed-out look of a disabled field, which a key this person may
+    // not rename would wear for no reason: it reads as text instead.
+    const shared = singleClasses.filter(
+      (token) => !/^pr-\d+$/.test(token) && !token.startsWith('disabled:'),
+    );
+    expect(stackedClasses).toEqual(expect.arrayContaining(shared));
+    expect(stackedClasses).toEqual(
+      expect.arrayContaining(['disabled:text-fg', 'disabled:cursor-default']),
+    );
+    expect(name(stackedHtml())).toContain('value="API_KEY"');
+  });
+
+  it('with the key column the same resizable width, and its handle, in both', () => {
+    for (const html of [single(), stackedHtml()]) {
+      const head = html.slice(html.indexOf('<thead'), html.indexOf('</thead>'));
+      expect(head).toMatch(/<th[^>]*style="width:256px"[^>]*>[\s\S]*?Key/);
+      const handle = /<div[^>]*role="separator"[^>]*>/.exec(head)?.[0] ?? '';
+      expect(handle).toContain('aria-label="Resize the key column"');
+      expect(handle).toContain('aria-orientation="vertical"');
+      expect(handle).toContain('aria-valuenow="256"');
+      expect(handle).toContain('aria-valuemin="160"');
+      expect(handle).toContain('aria-valuemax="640"');
+      expect(handle).toContain('tabindex="0"');
+    }
+  });
+
+  it('with the toolbar exactly as the single table’s: the filter, the two reveals and Add secret', () => {
+    expect(toolbarControls(stackedHtml())).toEqual(toolbarControls(single()));
+    expect(toolbarControls(single())).toEqual([
+      'Filter secrets by name',
+      'Reveal all',
+      'Reveal on hover',
+      'Add secret',
+    ]);
   });
 
   it('with the value box, its mask and its hover bar drawn exactly as the single table draws them', () => {
@@ -902,5 +959,175 @@ describe('a new key’s boxes line up with the stacked lines beside them', () =>
     const html = draftRow([]);
     expect(html).not.toContain('data-type-slot');
     expect(html).not.toContain('class="flex w-32 shrink-0 items-center gap-0.5"');
+  });
+});
+
+/* ── A key renamed from its own field ──────────────────────────────────── */
+
+describe('a key renamed from its own field', () => {
+  type RowProps = Parameters<typeof StackedRow>[0];
+
+  /** The element in a tree written as JSX whose `aria-label` is `label`. */
+  function findByLabel(node: unknown, label: string): Record<string, unknown> | null {
+    if (node === null || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findByLabel(child, label);
+        if (found !== null) return found;
+      }
+      return null;
+    }
+    const props = (node as { props?: Record<string, unknown> }).props;
+    if (props === undefined) return null;
+    if (props['aria-label'] === label) return props;
+    return findByLabel(props.children, label);
+  }
+
+  /** The row, rendered, and its key field's props, to drive by hand. */
+  function stackedRow(over: Partial<RowProps> = {}) {
+    const calls: string[] = [];
+    const props: RowProps = {
+      name: 'OLD',
+      draftName: 'OLD',
+      renameProblem: null,
+      selected: false,
+      holders: ['Development', 'Staging'],
+      missing: [],
+      renamable: true,
+      deletable: true,
+      onSelectedChange: () => {},
+      onDraftNameChange: (next) => void calls.push(`type:${next}`),
+      onRename: () => void calls.push('rename'),
+      onDelete: () => {},
+      children: null,
+      ...over,
+    };
+    let tree: unknown = null;
+    // Called as a function inside a component, so its hook is that
+    // component's, and the tree it returns can be searched.
+    function Probe() {
+      const element = StackedRow(props);
+      tree = element;
+      return element;
+    }
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement('table', null, createElement('tbody', null, createElement(Probe))),
+      ),
+    ).replaceAll('<!-- -->', '');
+    return { html, calls, field: findByLabel(tree, `Name of ${props.name}`) };
+  }
+
+  /** Presses `name` in the key's field; whether the field took the key. */
+  function key(field: Record<string, unknown> | null, name: string, isComposing = false) {
+    let prevented = false;
+    (field?.onKeyDown as (event: unknown) => void)({
+      key: name,
+      nativeEvent: { isComposing },
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    return prevented;
+  }
+
+  /** The key field's opening tag. */
+  function input(html: string): string {
+    return /<input[^>]*aria-label="Name of OLD"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('is a field holding the key’s name, styled as the name until it is used', () => {
+    const { html } = stackedRow();
+    expect(input(html)).toContain('value="OLD"');
+    expect(input(html)).not.toContain('disabled=""');
+    expect(html).not.toContain('Unsaved rename');
+    expect(html).not.toContain('aria-invalid');
+  });
+
+  it('is read-only for somebody who may not rename it, and reads as text', () => {
+    const { html } = stackedRow({ renamable: false });
+    expect(input(html)).toContain('disabled=""');
+    expect(input(html)).toContain('disabled:text-fg');
+  });
+
+  it('typed into, marks the row unsaved and says, in words, what Enter does', () => {
+    const { html } = stackedRow({ draftName: 'NEW' });
+    expect(html).toContain('<span class="sr-only">Unsaved rename</span>');
+    expect(html).toMatch(/<tr class="[^"]*bg-warning-tint/);
+    expect(html).toContain(
+      'Anything reading OLD by name stops finding it. Press Enter to rename it in 2 environments.',
+    );
+  });
+
+  it('says what stops the name typed under the field, marked invalid, with no promise of Enter', () => {
+    const { html } = stackedRow({
+      draftName: 'NEW',
+      renameProblem: 'Staging: Staging already has NEW.',
+    });
+    expect(html).toContain(
+      '<p class="text-danger-text px-2 text-sm leading-5">Staging: Staging already has NEW.</p>',
+    );
+    expect(input(html)).toContain('aria-invalid="true"');
+    expect(html).not.toContain('Press Enter to rename it');
+  });
+
+  it('opens the confirmation on Enter once the name has changed, and never before', () => {
+    const unchanged = stackedRow();
+    key(unchanged.field, 'Enter');
+    expect(unchanged.calls).toEqual([]);
+    const typed = stackedRow({ draftName: 'NEW' });
+    expect(key(typed.field, 'Enter')).toBe(true);
+    expect(typed.calls).toEqual(['rename']);
+  });
+
+  it('opens it with a problem too, so the confirmation lists every reason and refuses', () => {
+    const { field, calls } = stackedRow({ draftName: 'NEW', renameProblem: 'Staging: taken.' });
+    key(field, 'Enter');
+    expect(calls).toEqual(['rename']);
+  });
+
+  it('puts the name back on Escape, and leaves an Enter choosing an IME candidate alone', () => {
+    const escaped = stackedRow({ draftName: 'NEW' });
+    expect(key(escaped.field, 'Escape')).toBe(true);
+    expect(escaped.calls).toEqual(['type:OLD']);
+    const composing = stackedRow({ draftName: 'NEW' });
+    expect(key(composing.field, 'Enter', true)).toBe(false);
+    expect(composing.calls).toEqual([]);
+  });
+
+  it('keeps the row menu, whose rename opens the same confirmation', () => {
+    const { html } = stackedRow();
+    expect(html).toContain('aria-label="Actions for OLD in every environment shown"');
+  });
+
+  describe('what the field says about the name typed', () => {
+    const holders = [
+      { slug: 'development', name: 'Development' },
+      { slug: 'staging', name: 'Staging' },
+    ];
+
+    it('is the name’s own problem first', () => {
+      expect(
+        inlineRenameProblem(
+          { name: 'Use letters, digits and underscores.', bySlug: { staging: 'taken' } },
+          holders,
+        ),
+      ).toBe('Use letters, digits and underscores.');
+    });
+
+    it('is otherwise the first environment, in order, that would stop it, named', () => {
+      expect(
+        inlineRenameProblem(
+          { name: null, bySlug: { staging: 'Staging already has NEW.', development: 'Locked.' } },
+          holders,
+        ),
+      ).toBe('Development: Locked.');
+    });
+
+    it('is nothing when every holder would take it', () => {
+      expect(inlineRenameProblem({ name: null, bySlug: {} }, holders)).toBeNull();
+    });
   });
 });

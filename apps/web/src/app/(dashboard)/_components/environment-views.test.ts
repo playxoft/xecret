@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { authoritySummary } from '@xecret/core/authz';
+import type { OrgRole } from '@xecret/core/authz';
 import type { ProjectResponse } from '@/components/projects/types';
 import type { SessionOrganization } from './session';
 
@@ -14,10 +16,13 @@ import type { SessionOrganization } from './session';
  *    that address, and moving to another environment goes to its own.
  *  - `?envs=all` and a picked set, on either address, open the stacked view:
  *    the single environment's table with every environment's value stacked
- *    under each key, under the single page's heading (the Changes menu, the
- *    Settings button and the Manage menu), with the switcher saying which are
- *    on screen; a query naming one environment is on its way to that
- *    environment's page.
+ *    under each key, under the single page's heading (its one Settings menu),
+ *    with the switcher saying which are on screen; a query naming one
+ *    environment is on its way to that environment's page.
+ *  - Both views carry one Settings menu at the top, holding the changes,
+ *    import and export, the environment's settings and the project's Manage
+ *    items, and a toolbar of the filter, Reveal all, Reveal on hover and Add
+ *    secret: no other button on the page.
  *  - How to show several together is said once, in small print at the foot of
  *    the page, on every page that has a switcher.
  *
@@ -25,6 +30,10 @@ import type { SessionOrganization } from './session';
  * A server render runs no effects, so nothing is fetched and nothing moves:
  * the table is still the shape of the table, which is enough to see what is
  * around it. The table's own rows are pinned in `stacked-view.test.ts`.
+ *
+ * Radix draws an open dialog and an open menu into a portal, which a server
+ * render never reaches: an open dialog's content is drawn in place here, and a
+ * menu's content too where a test asks for it, so what they hold can be read.
  */
 
 const ORG_ID = vi.hoisted(() => '0193f2a1-0000-7000-8000-00000000a001');
@@ -74,13 +83,16 @@ vi.mock('../_lib/use-api-resource', () => ({
   }),
 }));
 
+const viewer = vi.hoisted(() => ({ role: 'owner' as OrgRole }));
+
 function organization(): SessionOrganization {
+  const role = viewer.role;
   return {
     id: ORG_ID,
     name: 'Acme',
     slug: 'acme',
-    role: 'owner',
-    authority: { role: 'owner', customRole: null, ...authoritySummary({ role: 'owner' }) },
+    role,
+    authority: { role, customRole: null, ...authoritySummary({ role }) },
   };
 }
 
@@ -90,10 +102,67 @@ vi.mock('./session', async (importOriginal) => ({
   useSession: () => ({ refreshTrail: () => {} }),
 }));
 
+/** Whether a test reads what the menus hold: their content drawn in place. */
+const menus = vi.hoisted(() => ({ drawn: false }));
+
+vi.mock('@/components/ui', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/components/ui')>();
+  const { createContext, createElement: h, Fragment, useContext } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const Open = createContext(false);
+  const Checked = createContext<unknown>(undefined);
+  /** Radix's own, unless the test reads the menus: then a plain element in place. */
+  const menu =
+    (name: keyof typeof real, drawn: (props: Props) => ReactNode) =>
+    (props: Props): ReactNode =>
+      menus.drawn ? drawn(props) : h(real[name] as never, props as never);
+  const named = (props: Props) => ({
+    id: props.id,
+    'aria-labelledby': props['aria-labelledby'],
+  });
+  return {
+    ...real,
+    Dialog: (props: Props) =>
+      h(Open.Provider, { value: props.open === true }, h(real.Dialog, props as never)),
+    // In place, and only while its dialog is open, as Radix would draw it.
+    DialogContent: ({ children }: Props) =>
+      useContext(Open) ? h('div', { 'data-dialog-content': '' }, children) : null,
+    DropdownMenu: menu('DropdownMenu', ({ children }) => h(Fragment, null, children)),
+    DropdownMenuTrigger: menu('DropdownMenuTrigger', ({ children }) => h(Fragment, null, children)),
+    DropdownMenuContent: menu('DropdownMenuContent', ({ children }) =>
+      h('div', { role: 'menu', 'data-menu-content': '' }, children),
+    ),
+    DropdownMenuGroup: menu('DropdownMenuGroup', (props) =>
+      h('div', { role: 'group', ...named(props) }, props.children),
+    ),
+    DropdownMenuLabel: menu('DropdownMenuLabel', (props) => h('div', named(props), props.children)),
+    DropdownMenuItem: menu('DropdownMenuItem', (props) =>
+      h(
+        'div',
+        { role: 'menuitem', 'aria-disabled': props.disabled === true ? 'true' : undefined },
+        props.children,
+      ),
+    ),
+    DropdownMenuRadioGroup: menu('DropdownMenuRadioGroup', (props) =>
+      h(
+        Checked.Provider,
+        { value: props.value },
+        h('div', { role: 'group', ...named(props) }, props.children),
+      ),
+    ),
+    DropdownMenuRadioItem: menu('DropdownMenuRadioItem', function RadioItem(props) {
+      const checked = useContext(Checked) === props.value;
+      return h('div', { role: 'menuitemradio', 'aria-checked': String(checked) }, props.children);
+    }),
+    DropdownMenuCheckboxItem: menu('DropdownMenuCheckboxItem', (props) =>
+      h('div', { role: 'menuitemcheckbox' }, props.children),
+    ),
+    DropdownMenuSeparator: menu('DropdownMenuSeparator', () => h('hr')),
+  };
+});
+
 const { Toaster, TooltipProvider } = await import('@/components/ui');
 const { EnvironmentScreen } = await import('./environment-screen');
-const { MULTI_ENVIRONMENT_DESCRIPTION, MULTI_ENVIRONMENT_PRODUCTION } =
-  await import('./multi-environment-screen');
 
 function render(query: string, envSlug: string | null = 'development'): string {
   address.query = query;
@@ -135,7 +204,44 @@ function heading(html: string): string {
   return /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html)?.[1] ?? '';
 }
 
+/** Every button on the page, by its accessible name: its label, else its text. */
+function buttons(html: string): string[] {
+  return [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)].map((match) => {
+    const label = /aria-label="([^"]*)"/.exec(match[1] ?? '')?.[1];
+    if (label !== undefined) return label;
+    const hidden = (match[2] ?? '').replace(/<span class="sr-only">([^<]*)<\/span>/g, ' $1 ');
+    return hidden
+      .replace(/<kbd[\s\S]*?<\/kbd>/g, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  });
+}
+
+/** What the open dialog holds. */
+function dialog(html: string): string {
+  const at = html.indexOf('data-dialog-content=""');
+  expect(at, 'an open dialog').toBeGreaterThan(-1);
+  return html.slice(at);
+}
+
+/** What the page's Settings menu holds, drawn in place. */
+function settingsMenu(query: string, envSlug: string | null = 'development'): string {
+  menus.drawn = true;
+  try {
+    const html = render(query, envSlug);
+    // The heading's menu is the page's first; the switcher's comes after it.
+    const start = html.indexOf('data-menu-content=""');
+    expect(start, 'the Settings menu').toBeGreaterThan(-1);
+    expect(start).toBeLessThan(html.indexOf('data-capsule="all"'));
+    return html.slice(start, html.indexOf('data-capsule="all"'));
+  } finally {
+    menus.drawn = false;
+  }
+}
+
 beforeEach(() => {
+  menus.drawn = false;
   address.query = '';
   answer.project = PROJECT;
   navigation.replace.mockClear();
@@ -177,10 +283,9 @@ describe('the project’s own address', () => {
   });
 
   it('opens the settings over it from `?settings=`, as the environment’s own address does', () => {
+    expect(render('', null)).not.toContain('data-dialog-content');
     const html = render('settings=general', null);
-    expect(html).toMatch(
-      /aria-label="Settings for Development"[^>]*data-state="open"|data-state="open"[^>]*aria-label="Settings for Development"/,
-    );
+    expect(dialog(html)).toContain('Development settings');
   });
 
   it('shows a project with no environment the way to create one', () => {
@@ -217,15 +322,18 @@ describe('?envs=all', () => {
     expect(html).toContain('aria-label="Loading secrets"');
   });
 
-  it('keeps the single page’s Changes menu and Settings button in the heading', () => {
+  it('keeps one Settings menu in the heading, as the single page does', () => {
     const html = render('envs=all');
-    expect(html).toMatch(/<button[^>]*>[\s\S]{0,400}?Changes/);
-    expect(labelled(html, 'Settings for these environments')).toContain('aria-haspopup="dialog"');
+    const trigger = labelled(html, 'Settings for these environments');
+    expect(trigger).toContain('aria-haspopup="menu"');
+    // Before the switcher: in the heading.
+    expect(html.indexOf(trigger)).toBeLessThan(html.indexOf('data-capsule="all"'));
   });
 
   it('opens the settings from `?settings=` on the first environment shown', () => {
+    expect(render('envs=all')).not.toContain('data-dialog-content');
     const html = render('envs=all&settings=general');
-    expect(labelled(html, 'Settings for these environments')).toContain('data-state="open"');
+    expect(dialog(html)).toContain('Development settings');
   });
 
   it('draws no list of the environments and their counts above the table', () => {
@@ -235,21 +343,23 @@ describe('?envs=all', () => {
     expect(html).not.toContain('One column per environment');
   });
 
-  it('says that values are masked, and production’s rule, with production’s badge', () => {
-    expect(MULTI_ENVIRONMENT_DESCRIPTION).toBe(
-      'Values are masked until you reveal them, and every reveal is recorded in the audit log.',
+  it('draws no description under the heading, and keeps production’s badge beside it', () => {
+    for (const query of ['envs=all', 'envs=development,staging']) {
+      const html = render(query);
+      expect(html).not.toContain('Values are masked');
+      expect(html).not.toContain('deny-by-default');
+      expect(html).not.toContain('every reveal is recorded');
+    }
+    // The badge every production environment wears, beside the heading, and
+    // only where production is among them.
+    const all = render('envs=all');
+    expect(all.slice(all.indexOf('<h1'), all.indexOf('data-capsule="all"'))).toMatch(
+      />Production<\/span>/,
     );
-    const html = render('envs=all');
-    expect(html).toContain(`${MULTI_ENVIRONMENT_DESCRIPTION} ${MULTI_ENVIRONMENT_PRODUCTION}`);
-    // The badge every production environment wears, beside the heading.
-    const header = html.slice(html.indexOf('<h1'), html.indexOf(MULTI_ENVIRONMENT_DESCRIPTION));
-    expect(header).toMatch(/>Production<\/span>/);
-  });
-
-  it('says only that values are masked where production is not among them', () => {
-    const html = render('envs=development,staging');
-    expect(html).toContain(MULTI_ENVIRONMENT_DESCRIPTION);
-    expect(html).not.toContain(MULTI_ENVIRONMENT_PRODUCTION);
+    const neither = render('envs=development,staging');
+    expect(
+      neither.slice(neither.indexOf('<h1'), neither.indexOf('data-capsule="all"')),
+    ).not.toMatch(/>Production<\/span>/);
   });
 
   it('marks "All" as the page in the switcher', () => {
@@ -257,8 +367,86 @@ describe('?envs=all', () => {
     expect(capsule(html, `${base}/development?envs=all`)).toContain('aria-current="page"');
   });
 
-  it('keeps the project’s Manage menu in the heading', () => {
-    expect(render('envs=all')).toContain('aria-label="Manage Payments API"');
+  it('keeps the project’s Manage items, in the Settings menu rather than a button of their own', () => {
+    expect(render('envs=all')).not.toContain('aria-label="Manage Payments API"');
+    const menu = settingsMenu('envs=all');
+    expect(menu).toContain('>Manage<');
+    expect(menu).toContain('Rename project…');
+  });
+});
+
+describe('the Settings menu at the top', () => {
+  it('holds, on one environment’s page, its changes, import and export, its settings and Manage', () => {
+    const menu = settingsMenu('');
+    // The changes wait for the environment's key to be read, which a server
+    // render never does: see `environment-menus.test.ts` for them.
+    expect(menu).toContain('>Import and export<');
+    expect(menu).toContain('Import…');
+    expect(menu).toContain('Export…');
+    expect(menu).toContain('Environment settings…');
+    expect(menu).toContain('>Manage<');
+    expect(menu).toContain('Rename project…');
+    expect(menu).toContain('Edit description…');
+    // In that order: the environment's acts, then the project's.
+    expect(menu.indexOf('Import…')).toBeLessThan(menu.indexOf('Environment settings…'));
+    expect(menu.indexOf('Environment settings…')).toBeLessThan(menu.indexOf('>Manage<'));
+  });
+
+  it('asks which environment over several, and offers that one’s acts', () => {
+    const menu = settingsMenu('envs=all');
+    expect(menu).toContain('>Environment<');
+    expect(menu).toMatch(/role="menuitemradio"[^>]*aria-checked="true"[^>]*>[\s\S]*?Development/);
+    expect(menu).toContain('Import into Development…');
+    expect(menu).toContain('Export from Development…');
+    expect(menu).toContain('Settings for Development…');
+    expect(menu).toContain('>Manage<');
+    // Production, said in words in the list of environments.
+    expect(menu).toContain('<span class="sr-only">, production</span>');
+  });
+
+  it('is a menu to a screen reader, with its groups named by their labels', () => {
+    for (const [query, count] of [
+      ['', 2],
+      ['envs=all', 4],
+    ] as const) {
+      const menu = settingsMenu(query);
+      const groups = [...menu.matchAll(/role="group"[^>]*aria-labelledby="([^"]+)"/g)];
+      expect(groups).toHaveLength(count);
+      for (const [, id] of groups) expect(menu).toContain(`id="${id}"`);
+    }
+    expect(labelled(render(''), 'Settings for Development')).toContain('aria-haspopup="menu"');
+  });
+
+  it('shows no Manage group to somebody who may use none of its items', () => {
+    viewer.role = 'viewer';
+    try {
+      const menu = settingsMenu('');
+      expect(menu).not.toContain('>Manage<');
+      expect(menu).not.toContain('Rename project…');
+      // The environment's own acts are still there.
+      expect(menu).toContain('Environment settings…');
+    } finally {
+      viewer.role = 'owner';
+    }
+  });
+});
+
+describe('the buttons on the page', () => {
+  it('are the Settings menu, the switcher’s, and the toolbar’s, and no others', () => {
+    const around = ['Pick environments to show together', 'New environment'];
+    // One environment's table is its skeleton until its key is read, with no
+    // toolbar yet: see `secret-table-plan.test.ts` for the toolbar itself.
+    for (const slug of ['development', null] as const) {
+      expect(buttons(render('', slug))).toEqual(['Settings for Development', ...around]);
+    }
+    // The stacked table draws its toolbar at once: with no value read yet, the
+    // filter and Add secret, with Reveal all and Reveal on hover once there is
+    // a value (see `stacked-view.test.ts`).
+    for (const query of ['envs=all', 'envs=development,production']) {
+      const html = render(query);
+      expect(buttons(html)).toEqual(['Settings for these environments', ...around, 'Add secret']);
+      expect(html).toContain('aria-label="Filter secrets by name"');
+    }
   });
 });
 
@@ -296,7 +484,7 @@ describe('the address of an environment called `all`', () => {
 describe('how to show several environments together', () => {
   const hint = 'data-hint="show-together"';
 
-  it('is said once, at the foot of the page, in small muted print', () => {
+  it('is said once, at the foot of the page, in muted print', () => {
     for (const html of [render(''), render('envs=all'), render('', null)]) {
       expect(html.split(hint)).toHaveLength(2);
       const tag = html.slice(
@@ -304,7 +492,8 @@ describe('how to show several environments together', () => {
         html.indexOf('>', html.indexOf(hint)),
       );
       expect(tag).toContain('text-fg-subtle');
-      expect(tag).toContain('text-xs');
+      expect(tag).toContain('text-sm');
+      expect(tag).not.toContain('text-xs');
       // After the heading and the table: nothing of the page comes below it
       // but the dialogs, which are not drawn until opened.
       expect(html.indexOf(hint)).toBeGreaterThan(html.indexOf('aria-label="Loading secrets"'));

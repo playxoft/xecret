@@ -77,10 +77,15 @@ import type { Environment } from './types';
  * `visibleSet`.
  *
  * ── The keyboard ──
- * `⇧1` `⇧2` `⇧3` open the first three environments in the project's order,
- * and `⇧4` steps to the next one, wrapping. Shift-chords rather than bare
- * digits, because this screen is full of fields people paste into, and
- * `useGlobalShortcuts` stands down inside any text field regardless.
+ * `1` to `9` open the first nine environments in the project's order, each on
+ * its own, and the backtick, the key left of `1`, shows them all together, as
+ * "All" does. Bare keys, which is what makes them quick, and safe for the same
+ * reason the sidebar's bare letters are: `useGlobalShortcuts` stands down
+ * while a field, a select or any widget with keys of its own has the focus,
+ * under an open dialog or menu, with any modifier held, and for a key held
+ * down. So a digit typed into a value is a digit, and `⇧1` (a `!` typed
+ * anywhere) opens nothing. Each goes through the unsaved-changes guard, as a
+ * click on the capsule does.
  */
 
 export interface EnvironmentSwitcherProps {
@@ -129,6 +134,22 @@ export function capsuleState(
 }
 
 /**
+ * How a capsule is drawn: highlighted when it is what is selected. With every
+ * environment on screen, "All" is what is selected, and it alone is
+ * highlighted: the environments' capsules stay plain, so the strip never
+ * shows two selections at once. A picked set marks each pick, and the single
+ * view its own environment, as `capsuleState` says.
+ */
+export function capsuleLook(
+  slug: string,
+  currentSlug: string,
+  shown: ReadonlySet<string> | null | undefined,
+  showsAll: boolean,
+): CapsuleState {
+  return showsAll ? 'plain' : capsuleState(slug, currentSlug, shown);
+}
+
+/**
  * How many capsules stay on the row before the rest collapse.
  *
  * Four rather than three: the common project has exactly three environments,
@@ -136,8 +157,37 @@ export function capsuleState(
  */
 const MAX_VISIBLE = 4;
 
-/** How many capsules carry a numbered cap. `⇧4` is "the next one" instead. */
-const DIRECT_SHORTCUTS = 3;
+/** How many environments a digit opens: `1` to `9`, in the project's order. */
+const DIRECT_SHORTCUTS = 9;
+
+/** What one of the switcher's keys does. */
+export type SwitcherTarget = { kind: 'all' } | { kind: 'environment'; slug: string };
+
+/**
+ * The switcher's keys: `Digit1` to `Digit9` for the first nine environments in
+ * the project's order, as many as there are, and `Backquote` for "All" where
+ * several can be shown together. A digit past the last environment is bound
+ * to nothing, so it does nothing, and leaves the key to the page.
+ */
+export function switcherChords(
+  environments: readonly Environment[],
+  sideBySide: boolean,
+): readonly { chord: ShortcutChord; target: SwitcherTarget }[] {
+  const chords: { chord: ShortcutChord; target: SwitcherTarget }[] = environments
+    .slice(0, DIRECT_SHORTCUTS)
+    .map((environment, index) => ({
+      chord: `Digit${index + 1}`,
+      target: { kind: 'environment', slug: environment.slug },
+    }));
+  if (sideBySide) chords.push({ chord: 'Backquote', target: { kind: 'all' } });
+  return chords;
+}
+
+/** The digit that opens an environment, or `null` past the ninth. */
+function digitFor(environments: readonly Environment[], environment: Environment): string | null {
+  const rank = environments.indexOf(environment);
+  return rank >= 0 && rank < DIRECT_SHORTCUTS ? `${rank + 1}` : null;
+}
 
 /**
  * Each state's look. Every capsule carries a border, transparent where it is
@@ -202,21 +252,22 @@ export function EnvironmentSwitcher({
     [onScreen, onShow],
   );
 
+  /** "All": every environment together, unless that is already the view. */
+  const showAll = useCallback(() => {
+    if (onShow === undefined || showsAll) return;
+    onShow(new Set(environments.map((entry) => entry.slug)));
+  }, [environments, onShow, showsAll]);
+
   const bindings = useMemo(() => {
-    const map: Partial<Record<ShortcutChord, () => void>> = {
-      'shift:Digit1': () => go(environments[0]),
-      'shift:Digit2': () => go(environments[1]),
-      'shift:Digit3': () => go(environments[2]),
-      'shift:Digit4': () => {
-        // "The next one", wrapping: the only navigation chord that reaches an
-        // environment past the third, however many there are.
-        const index = environments.findIndex((entry) => entry.slug === currentSlug);
-        if (index === -1) return;
-        go(environments[(index + 1) % environments.length]);
-      },
-    };
+    const map: Partial<Record<ShortcutChord, () => void>> = {};
+    for (const { chord, target } of switcherChords(environments, sideBySide)) {
+      map[chord] =
+        target.kind === 'all'
+          ? showAll
+          : () => go(environments.find((entry) => entry.slug === target.slug));
+    }
     return map;
-  }, [go, environments, currentSlug]);
+  }, [go, showAll, environments, sideBySide]);
 
   useGlobalShortcuts(bindings);
 
@@ -260,8 +311,7 @@ export function EnvironmentSwitcher({
     // here rather than by the link, so the view changes without a round trip
     // and a shift-click opens no window.
     event.preventDefault();
-    if (showsAll) return;
-    onShow(new Set(environments.map((entry) => entry.slug)));
+    showAll();
   }
 
   const allSlugs = environments.map((entry) => entry.slug);
@@ -284,6 +334,7 @@ export function EnvironmentSwitcher({
             href={viewHref(allSlugs)}
             onClick={allClick}
             aria-current={showsAll ? 'page' : undefined}
+            aria-keyshortcuts="`"
             data-state={showsAll ? 'shown' : 'plain'}
             data-capsule="all"
             title="Every environment of this project, together"
@@ -295,18 +346,21 @@ export function EnvironmentSwitcher({
               <ListIcon className="size-3.5 shrink-0" />
             )}
             All
+            {showsAll ? null : <Shortcut keys={['`']} className="hidden sm:inline-flex" />}
           </Link>
         ) : null}
 
         {sideBySide ? <span aria-hidden="true" className="bg-line mx-0.5 h-5 w-px" /> : null}
 
         {visible.map((environment) => {
-          const state = capsuleState(environment.slug, currentSlug, shown);
-          // The cap belongs to the environment's position in the *project's*
+          // On screen, which decides what Shift+click does to it; and drawn,
+          // which is plain for every environment while "All" is selected.
+          const onScreenHere = capsuleState(environment.slug, currentSlug, shown) === 'shown';
+          const state = capsuleLook(environment.slug, currentSlug, shown, showsAll);
+          // The digit belongs to the environment's position in the *project's*
           // order, not its position in this row: the row can drop an
-          // environment into the overflow menu, and the chord follows it.
-          const rank = environments.indexOf(environment);
-          const chord = rank >= 0 && rank < DIRECT_SHORTCUTS ? `${rank + 1}` : null;
+          // environment into the overflow menu, and the digit follows it.
+          const chord = digitFor(environments, environment);
           const isPage = shown === null && environment.slug === currentSlug;
 
           return (
@@ -317,18 +371,17 @@ export function EnvironmentSwitcher({
               onKeyDown={(event) => capsuleKeyDown(event, environment.slug)}
               aria-current={isPage ? 'page' : undefined}
               aria-keyshortcuts={
-                sideBySide
-                  ? ariaKeyShortcuts(['Shift', 'Enter'])
-                  : chord === null
-                    ? undefined
-                    : ariaKeyShortcuts(['Shift', chord])
+                [
+                  ...(chord === null ? [] : [ariaKeyShortcuts([chord])]),
+                  ...(sideBySide ? [ariaKeyShortcuts(['Shift', 'Enter'])] : []),
+                ].join(' ') || undefined
               }
               aria-describedby={sideBySide ? hintId : undefined}
               data-state={state}
               title={
                 sideBySide
                   ? `Open ${environment.name}. Shift+click to ${
-                      state === 'shown' ? 'take it off' : 'show it with the others'
+                      onScreenHere ? 'take it off' : 'show it with the others'
                     }.`
                   : isPage
                     ? `You are viewing ${environment.name}`
@@ -349,10 +402,10 @@ export function EnvironmentSwitcher({
               {shown !== null && state === 'shown' ? (
                 <span className="sr-only"> (shown)</span>
               ) : null}
-              {/* Only on the capsules a chord would move to, and hidden on
+              {/* Only on the capsules a digit would move to, and hidden on
                   narrow screens, where there is usually no keyboard. */}
               {chord !== null && !isPage ? (
-                <Shortcut keys={['Shift', chord]} className="hidden sm:inline-flex" />
+                <Shortcut keys={[chord]} className="hidden sm:inline-flex" />
               ) : null}
             </Link>
           );
@@ -438,41 +491,40 @@ function MoreEnvironmentsMenu({
         <MoreHorizontalIcon className="size-4" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
-        {/* Where `⇧4` is advertised: it has no capsule of its own, because
-            what it goes to changes with where you are. */}
-        <DropdownMenuLabel className="flex items-center justify-between gap-3 font-normal">
-          <span>Next environment</span>
-          <Shortcut keys={['Shift', '4']} />
-        </DropdownMenuLabel>
-
         {overflow.length > 0 ? (
           <>
-            <DropdownMenuSeparator />
             <DropdownMenuLabel>More environments</DropdownMenuLabel>
-            {overflow.map((environment) => (
-              <DropdownMenuItem key={environment.slug} asChild>
-                <Link
-                  href={href(environment.slug)}
-                  // The same Shift rule as a capsule: these are links too, and
-                  // a shifted click on one would otherwise open a window.
-                  onClick={(event) => onCapsuleClick(event, environment.slug)}
-                >
-                  {environment.isProduction ? (
-                    <span
-                      aria-hidden="true"
-                      className="bg-production inline-block size-1.5 shrink-0 rounded-full"
-                    />
-                  ) : null}
-                  {environment.name}
-                </Link>
-              </DropdownMenuItem>
-            ))}
+            {overflow.map((environment) => {
+              // Its digit, where it is among the first nine: the same key
+              // opens it from anywhere on the page.
+              const chord = digitFor(environments, environment);
+              return (
+                <DropdownMenuItem key={environment.slug} asChild>
+                  <Link
+                    href={href(environment.slug)}
+                    // The same Shift rule as a capsule: these are links too, and
+                    // a shifted click on one would otherwise open a window.
+                    onClick={(event) => onCapsuleClick(event, environment.slug)}
+                    aria-keyshortcuts={chord === null ? undefined : ariaKeyShortcuts([chord])}
+                  >
+                    {environment.isProduction ? (
+                      <span
+                        aria-hidden="true"
+                        className="bg-production inline-block size-1.5 shrink-0 rounded-full"
+                      />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate">{environment.name}</span>
+                    {chord === null ? null : <Shortcut keys={[chord]} />}
+                  </Link>
+                </DropdownMenuItem>
+              );
+            })}
           </>
         ) : null}
 
         {sideBySide ? (
           <>
-            <DropdownMenuSeparator />
+            {overflow.length > 0 ? <DropdownMenuSeparator /> : null}
             {/* The label alone: how Shift+click does the same is said once,
                 in small print at the foot of the page. */}
             <DropdownMenuLabel>Show together</DropdownMenuLabel>
@@ -505,7 +557,7 @@ function MoreEnvironmentsMenu({
 
         {onCreate ? (
           <>
-            <DropdownMenuSeparator />
+            {overflow.length > 0 || sideBySide ? <DropdownMenuSeparator /> : null}
             <LockedMenuItem lock={createLock} onSelect={onCreate}>
               <PlusIcon className="size-4" />
               New environment

@@ -12,7 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ComponentType, ReactElement, ReactNode } from 'react';
+import type { ComponentType, ReactElement, ReactNode, RefObject } from 'react';
 
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import {
@@ -152,12 +152,31 @@ function useEnvironmentSettings(): EnvironmentSettingsValue {
 }
 
 /**
- * The Settings button and the dialog it opens.
+ * Opens an environment's settings over the page, from a control that is not
+ * the dialog's trigger: an item of the environment page's Settings menu.
+ * `null` is the page's own environment (the first shown, over several).
+ */
+export function openSettings(environment: string | null = null): void {
+  openEnvironmentSettings(window, { decoyExposed: isLeaveGuardDecoyExposed(), environment });
+}
+
+/**
+ * The page's word that it opened the dialog from somewhere other than its
+ * trigger (see `openSettings`): a new `id` each time, and whose settings.
+ * The dialog follows the address too; this makes it answer in the same frame.
+ */
+export interface SettingsOpenRequest {
+  id: number;
+  environment: string | null;
+}
+
+/**
+ * The environment's settings dialog, and its trigger where it has one.
  *
- * `children` is the button, drawn by the environment page beside its other
- * actions and made the dialog's trigger here: that is what announces it as
- * opening a dialog, and what focus returns to when the dialog closes, however
- * it was opened, a link straight to a section included.
+ * `children` is the button, where the page draws one, made the dialog's
+ * trigger here: that is what announces it as opening a dialog, and what focus
+ * returns to when the dialog closes, however it was opened, a link straight to
+ * a section included.
  *
  * Open whenever the address says so. The section is held here as well, so a
  * click answers in the same frame rather than when the router has caught up
@@ -172,6 +191,13 @@ function useEnvironmentSettings(): EnvironmentSettingsValue {
  * on the same environment's section. The key reader handed in (`keys`) is the
  * page's own, used only for that page's environment; another environment's
  * key is read by the dialog itself, through the same hook.
+ *
+ * ── Opened from a menu ──
+ * The environment page opens it from an item of its Settings menu rather than
+ * from a button of its own: with no `children` the dialog has no trigger, and
+ * `openSettings` (above) is what the item calls, with `openRequest`. Focus
+ * returns to `returnFocusTo` when it closes, since the item that opened it has
+ * gone.
  */
 export function EnvironmentSettingsDialog({
   orgId,
@@ -184,6 +210,8 @@ export function EnvironmentSettingsDialog({
   onEnvironmentRead,
   onDeleted,
   children,
+  openRequest,
+  returnFocusTo,
 }: {
   orgId: string;
   projectId: string;
@@ -220,8 +248,12 @@ export function EnvironmentSettingsDialog({
    * `EnvironmentScreen`). Absent, the card moves to the project's address.
    */
   onDeleted?: ((slug: string) => void) | undefined;
-  /** The Settings button. */
-  children: ReactElement;
+  /** The Settings button, made the dialog's trigger. Absent where a menu item opens it. */
+  children?: ReactElement | undefined;
+  /** See `SettingsOpenRequest`. */
+  openRequest?: SettingsOpenRequest | null | undefined;
+  /** Where focus goes when the dialog closes, when it has no trigger of its own. */
+  returnFocusTo?: RefObject<HTMLElement | null> | undefined;
 }) {
   const params = useSearchParams();
   const fromAddress = environmentSettingsSectionFromQuery(params?.get(ENVIRONMENT_SETTINGS_PARAM));
@@ -246,6 +278,17 @@ export function EnvironmentSettingsDialog({
     setSeenEnvironment(environmentFromAddress);
     setSelected(environmentFromAddress);
   }
+  // Opened from a menu item: the section and the environment answer now,
+  // rather than when the router has caught up with the address.
+  const [seenRequest, setSeenRequest] = useState(openRequest ?? null);
+  if ((openRequest ?? null) !== seenRequest) {
+    setSeenRequest(openRequest ?? null);
+    if (openRequest !== null && openRequest !== undefined) {
+      setSection('general');
+      setSelected(openRequest.environment ?? envSlug);
+    }
+  }
+
   /** Whose settings are drawn: the one chosen, where it is still on offer. */
   const current =
     selected === envSlug || environments.some((entry) => entry.slug === selected)
@@ -329,8 +372,15 @@ export function EnvironmentSettingsDialog({
 
   return (
     <Dialog open={section !== null} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children !== undefined ? <DialogTrigger asChild>{children}</DialogTrigger> : null}
       <DialogContent
+        onCloseAutoFocus={(event) => {
+          // The menu item that opened it is gone: focus goes back to the
+          // menu's own button, not to the top of the page.
+          if (children !== undefined || returnFocusTo?.current == null) return;
+          event.preventDefault();
+          returnFocusTo.current.focus();
+        }}
         className={cn(
           // A sheet on a narrow screen: the whole viewport, edge to edge, with
           // no frame. The primitive is a small centred box by default, so each

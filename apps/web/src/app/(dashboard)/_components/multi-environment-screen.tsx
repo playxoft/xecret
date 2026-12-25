@@ -1,53 +1,38 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { PageHeader } from '@/components/layout';
-import {
-  Button,
-  ChevronDownIcon,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  HistoryIcon,
-  LayersIcon,
-  SettingsIcon,
-  UserIcon,
-} from '@/components/ui';
 import { PromoteDialog } from '@/components/changes/promote-dialog';
 import { RestorePointDialog } from '@/components/changes/restore-point-dialog';
 import { useEnvironmentKeys } from '@/components/envkeys';
 import { OverridesCard } from '@/components/overrides/overrides-card';
-import { usePlanFeature } from '@/components/plans/plan-entitlements';
-import { LockedMenuItem } from '@/components/plans/plan-lock';
 import { secretPolicyFrom } from '@/components/policies/policy-checks';
 import { SecretPolicyProvider, useOrgPolicies } from '@/components/policies/secret-policy-context';
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import { listNames } from '@/components/projects/environment-view';
+import { ProjectActions } from '@/components/projects/project-actions';
+import type { ProjectActionsProps } from '@/components/projects/project-actions';
 import type { Environment, ProjectResponse } from '@/components/projects/types';
 import { secretPermissions } from '@/components/secrets/environment-stack-model';
+import { ExportDialog } from '@/components/secrets/export-dialog';
+import { ImportDialog } from '@/components/secrets/import-dialog';
 import { StackedSecretTable } from '@/components/secrets/stacked-secret-table';
 import { useEnvironmentColumns } from '@/components/secrets/use-environment-columns';
 import type { ApiResource } from '../_lib/use-api-resource';
-import { EnvironmentSettingsDialog, SettingsCatchUpNotice } from './environment-settings-screen';
-import type { EnvironmentSettingsChange } from './environment-settings-screen';
+import { StackedEnvironmentMenu } from './environment-menus';
+import type { StackedAct } from './environment-menus';
+import {
+  EnvironmentSettingsDialog,
+  openSettings,
+  SettingsCatchUpNotice,
+} from './environment-settings-screen';
+import type { EnvironmentSettingsChange, SettingsOpenRequest } from './environment-settings-screen';
 import { useOrganization } from './session';
 
-/** What the heading says under the title, the same sentence as an environment's own page. */
-export const MULTI_ENVIRONMENT_DESCRIPTION =
-  'Values are masked until you reveal them, and every reveal is recorded in the audit log.';
-
-/** Said after it where production is among the environments shown, as its own page says it. */
-export const MULTI_ENVIRONMENT_PRODUCTION =
-  'Production is deny-by-default: only admins and members with an explicit grant can read its values.';
-
-/** One of the Changes menu's acts, on one environment. */
-type ChangeAct = { kind: 'promote' | 'restore' | 'override'; slug: string };
+/** The acts of the Settings menu that open a dialog of the environment's own. */
+type ChangeKind = 'promote' | 'restore' | 'override';
 
 /**
  * Several environments of a project together: `?envs=all`, or a set picked
@@ -57,18 +42,14 @@ type ChangeAct = { kind: 'promote' | 'restore' | 'override'; slug: string };
  *
  * ── The single page's heading, for several ──
  * The heading names what is on screen rather than one environment, and badges
- * production where it is among them. Its actions are the single page's: the
- * Changes menu, the Settings button and the project's Manage menu.
- *
- *  - **Changes** asks first which environment, at the top of the menu, then
- *    offers that environment's acts: promote into it, restore it to a point in
- *    time, and a personal override in it. Each opens that environment's own
- *    dialog, as on its own page, with its key read through the same door.
- *  - **Settings** opens the settings dialog on the first environment shown,
- *    with the selector at its top to move to any other.
- *
- * Import and Export are in the table's toolbar, as on a single page, each
- * asking which environment.
+ * production where it is among them, with no standing sentence under it. Its
+ * one button is the single page's Settings menu (`environment-menus.tsx`),
+ * which asks first which environment, at its top, then offers that
+ * environment's acts: promote into it, restore it to a point in time, a
+ * personal override in it, import a file into it, export it, and its
+ * settings, with the project's Manage items after them. Each opens that
+ * environment's own dialog, as on its own page, with its key read through the
+ * same door.
  */
 export function MultiEnvironmentView({
   orgId,
@@ -92,7 +73,8 @@ export function MultiEnvironmentView({
   /** Whether every environment is on screen, as `?envs=all`. */
   all: boolean;
   switcher: ReactNode;
-  projectActions: ReactNode;
+  /** The project's Manage menu, whose items go in the Settings menu; `null` until known. */
+  projectActions: ProjectActionsProps | null;
   /** Where to go once an environment is deleted from the settings, by slug. */
   onEnvironmentDeleted: (slug: string) => void;
 }) {
@@ -149,8 +131,48 @@ export function MultiEnvironmentView({
   /** The single page's production mark has no counterpart here: each line reads its own. */
   const settingsRead = useCallback(() => {}, []);
 
-  const [act, setAct] = useState<ChangeAct | null>(null);
+  /** The menu's act on one environment, while its dialog is open. */
+  const [act, setAct] = useState<{ kind: ChangeKind; slug: string } | null>(null);
+  const [importing, setImporting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
+  /** The Settings menu's button, where focus returns when the settings dialog closes. */
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const [settingsRequest, setSettingsRequest] = useState<SettingsOpenRequest | null>(null);
   const first = shown[0];
+
+  const columnOf = (slug: string) => data.columns.find((column) => column.slug === slug);
+
+  function pick({ kind, slug }: StackedAct) {
+    if (kind === 'import') setImporting(slug);
+    else if (kind === 'export') setExporting(slug);
+    else if (kind === 'settings') {
+      // On the environment chosen in the menu: the first shown is the
+      // dialog's own, which the address then does not name.
+      const environment = slug === first?.slug ? null : slug;
+      openSettings(environment);
+      setSettingsRequest((current) => ({ id: (current?.id ?? 0) + 1, environment }));
+    } else setAct({ kind, slug });
+  }
+
+  /** The one menu at the top of the page, with the project's items in it. */
+  const settingsMenu = (projectItems: ReactNode) => (
+    <StackedEnvironmentMenu
+      shown={shown}
+      ioMode={(slug) => columnOf(slug)?.io?.mode ?? null}
+      canAct={organization !== null}
+      canImport={(slug) => {
+        const column = columnOf(slug);
+        return permissions.create && column?.status === 'ready' && column.io !== null;
+      }}
+      canExport={(slug) => {
+        const column = columnOf(slug);
+        return column?.status === 'ready' && column.io !== null;
+      }}
+      onPick={pick}
+      projectItems={projectItems}
+      triggerRef={menuButton}
+    />
+  );
 
   return (
     <SecretPolicyProvider policy={secretPolicy}>
@@ -158,41 +180,31 @@ export function MultiEnvironmentView({
         <PageHeader
           title={all ? 'All environments' : listNames(shown.map((environment) => environment.name))}
           badge={<EnvironmentBadge isProduction={production} />}
-          description={
-            production
-              ? `${MULTI_ENVIRONMENT_DESCRIPTION} ${MULTI_ENVIRONMENT_PRODUCTION}`
-              : MULTI_ENVIRONMENT_DESCRIPTION
-          }
           actions={
-            <>
-              <ChangesMenu
-                shown={shown}
-                ioMode={(slug) =>
-                  data.columns.find((column) => column.slug === slug)?.io?.mode ?? null
-                }
-                canAct={organization !== null}
-                onPick={setAct}
-              />
-              {first !== undefined ? (
-                <EnvironmentSettingsDialog
-                  orgId={orgId}
-                  projectId={projectId}
-                  envSlug={first.slug}
-                  environmentName={first.name}
-                  environments={environments}
-                  onChanged={settingsChanged}
-                  onEnvironmentRead={settingsRead}
-                  onDeleted={onEnvironmentDeleted}
-                >
-                  <Button variant="ghost" size="icon" aria-label="Settings for these environments">
-                    <SettingsIcon className="size-4" />
-                  </Button>
-                </EnvironmentSettingsDialog>
-              ) : null}
-              {projectActions}
-            </>
+            projectActions === null ? (
+              settingsMenu(null)
+            ) : (
+              <ProjectActions {...projectActions}>{settingsMenu}</ProjectActions>
+            )
           }
         />
+
+        {/* Opened from the menu's settings item, on the first environment shown
+            or the one chosen in the menu, with the selector at its top. */}
+        {first !== undefined ? (
+          <EnvironmentSettingsDialog
+            orgId={orgId}
+            projectId={projectId}
+            envSlug={first.slug}
+            environmentName={first.name}
+            environments={environments}
+            onChanged={settingsChanged}
+            onEnvironmentRead={settingsRead}
+            onDeleted={onEnvironmentDeleted}
+            openRequest={settingsRequest}
+            returnFocusTo={menuButton}
+          />
+        ) : null}
 
         {switcher}
 
@@ -201,8 +213,6 @@ export function MultiEnvironmentView({
         <StackedSecretTable
           orgId={orgId}
           projectId={projectId}
-          projectSlug={project.data?.project.slug ?? null}
-          environments={shown}
           allEnvironments={environments}
           permissions={permissions}
           data={data}
@@ -227,114 +237,58 @@ export function MultiEnvironmentView({
               );
             })()
           : null}
+
+        {/* Each environment's own import and export, with its key as the
+            stacked view read it, exactly as on its own page. */}
+        {importing !== null
+          ? (() => {
+              const column = columnOf(importing);
+              return column === undefined ? null : (
+                <ImportDialog
+                  orgId={orgId}
+                  projectId={projectId}
+                  envSlug={column.slug}
+                  isProduction={column.isProduction}
+                  io={column.io}
+                  open
+                  onOpenChange={(open) => (open ? undefined : setImporting(null))}
+                  onImported={() => wrote([column.slug])}
+                />
+              );
+            })()
+          : null}
+
+        {exporting !== null
+          ? (() => {
+              const column = columnOf(exporting);
+              const environment = shown.find((entry) => entry.slug === exporting);
+              return column === undefined ? null : (
+                <ExportDialog
+                  orgId={orgId}
+                  projectId={projectId}
+                  projectSlug={project.data?.project.slug ?? null}
+                  envSlug={column.slug}
+                  isProduction={column.isProduction}
+                  io={column.io}
+                  plaintextExport={environment?.plaintextExport ?? 'allowed'}
+                  inheritsFrom={column.parent}
+                  templateCount={
+                    [...column.byName.values()].filter((secret) => secret.valueType === 'template')
+                      .length
+                  }
+                  open
+                  onOpenChange={(open) => (open ? undefined : setExporting(null))}
+                />
+              );
+            })()
+          : null}
       </div>
     </SecretPolicyProvider>
   );
 }
 
 /**
- * The single page's Changes menu, for several environments: which
- * environment first, at the top, then that environment's acts.
- *
- * Promotion and point-in-time restore are re-encryptions made in this browser
- * under the environment's key, so they are offered where that key is open
- * here (an end-to-end encrypted environment this browser can read); a
- * personal override, in any end-to-end encrypted environment, whose own
- * dialog explains what stands in the way. Who may apply them is the server's
- * to decide. Each is drawn locked, with the plan that includes it, where the
- * plan lacks it.
- */
-function ChangesMenu({
-  shown,
-  ioMode,
-  canAct,
-  onPick,
-}: {
-  shown: readonly Environment[];
-  /** How the environment's values are written here, once its key is read: `null` while it cannot be. */
-  ioMode: (slug: string) => 'server' | 'e2ee' | null;
-  canAct: boolean;
-  onPick: (act: ChangeAct) => void;
-}) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const promoteLock = usePlanFeature('environmentPromotion');
-  const restoreLock = usePlanFeature('pointInTimeRestore');
-  const overrideLock = usePlanFeature('personalOverrides');
-
-  const environment = shown.find((entry) => entry.slug === chosen) ?? shown[0];
-  if (environment === undefined) return null;
-  const inBulk = canAct && ioMode(environment.slug) === 'e2ee';
-  const override = environment.encryptionMode === 'e2ee';
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="sm">
-          <HistoryIcon className="size-4" />
-          Changes
-          <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-72">
-        <DropdownMenuLabel>Environment</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={environment.slug} onValueChange={setChosen}>
-          {shown.map((entry) => (
-            <DropdownMenuRadioItem
-              key={entry.slug}
-              value={entry.slug}
-              // Choosing the environment is the first of two steps, so the
-              // menu stays open on the acts for it.
-              onSelect={(event) => event.preventDefault()}
-            >
-              {entry.name}
-              {entry.isProduction ? <span className="sr-only">, production</span> : null}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        {inBulk ? (
-          <>
-            <LockedMenuItem
-              lock={promoteLock}
-              onSelect={() => onPick({ kind: 'promote', slug: environment.slug })}
-            >
-              <LayersIcon className="size-4" />
-              Promote into {environment.name}…
-            </LockedMenuItem>
-            <LockedMenuItem
-              lock={restoreLock}
-              onSelect={() => onPick({ kind: 'restore', slug: environment.slug })}
-            >
-              <HistoryIcon className="size-4" />
-              Restore {environment.name} to a point in time…
-            </LockedMenuItem>
-          </>
-        ) : null}
-        {override ? (
-          <>
-            {inBulk ? <DropdownMenuSeparator /> : null}
-            <DropdownMenuLabel>Only for you</DropdownMenuLabel>
-            <LockedMenuItem
-              lock={overrideLock}
-              onSelect={() => onPick({ kind: 'override', slug: environment.slug })}
-            >
-              <UserIcon className="size-4" />
-              Set a personal override in {environment.name}…
-            </LockedMenuItem>
-          </>
-        ) : null}
-        {!inBulk && !override ? (
-          <p className="text-fg-subtle px-2 py-1.5 text-sm leading-5">
-            {`Nothing here changes ${environment.name} in bulk: promotion and restore need its key open in this browser, and it uses server-side encryption.`}
-          </p>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
- * One environment's act from the Changes menu: its own dialog, exactly as on
+ * One environment's act from the Settings menu's Changes: its own dialog, exactly as on
  * its own page, with its key read through the same hook that page reads it
  * with (`useEnvironmentKeys`, and so `readEnvironmentKeyState`).
  */
@@ -351,7 +305,7 @@ function EnvironmentChange({
   projectId: string;
   environment: Environment;
   environments: readonly Environment[];
-  kind: ChangeAct['kind'];
+  kind: ChangeKind;
   onClose: () => void;
   onWrote: () => void;
 }) {
