@@ -1353,6 +1353,20 @@ export function EnvironmentLabel({
 }
 
 /**
+ * Where a stacked line's type sits: a fixed width between the environment's
+ * label and the value, so the values of every line in a row (a stored key's,
+ * a missing key's, and a new key's boxes alike) start on one vertical line,
+ * whether or not a line has a type control to show.
+ */
+export function TypeSlot({ children }: { children?: ReactNode }) {
+  return (
+    <span data-type-slot="" className="flex w-32 shrink-0 items-center">
+      {children}
+    </span>
+  );
+}
+
+/**
  * What the ⓘ says on hover: everything the panel says, minus what it lets you
  * *do*.
  *

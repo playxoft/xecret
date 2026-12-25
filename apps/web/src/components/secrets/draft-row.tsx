@@ -7,6 +7,7 @@ import {
   checkSecretName,
   checkSecretValue,
   SECRET_NAME_MAX_LENGTH,
+  SECRET_VALUE_TYPE_DESCRIPTORS,
   toSecretValueType,
 } from '@xecret/core/validation';
 import type { SecretValueType } from '@xecret/core/validation';
@@ -26,7 +27,7 @@ import {
 import { policyProblem } from '@/components/policies/policy-checks';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
 import { TemplateReferenceList } from './template-reference-list';
-import { EnvironmentLabel } from './value-field';
+import { EnvironmentLabel, TypeSlot } from './value-field';
 import { ValueTypeMenu } from './value-type-menu';
 import { looksLikeAssignments, parsePastedSecrets } from './paste-secrets';
 import { draftNameProblem, isBlankDraft, lowerFirst } from './staged-changes';
@@ -460,7 +461,10 @@ export function DraftRow({
                   in this cell; on its own it would repeat the page heading. Same
                   rule, same component, as the stored rows above. */}
               {multiple && environment !== undefined ? (
-                <EnvironmentLabel environment={environment} />
+                <>
+                  <EnvironmentLabel environment={environment} />
+                  <DraftTypeSlot valueType={valueType} />
+                </>
               ) : null}
 
               {/* No live byte counter: measuring the value on every keystroke would
@@ -520,6 +524,7 @@ export function DraftRow({
                 <div key={other.slug} className="flex min-w-0 flex-col gap-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <EnvironmentLabel environment={other} />
+                    <DraftTypeSlot valueType={valueType} />
                     <Textarea
                       value={value}
                       onChange={(event) => onPatchValueIn?.(other.slug, event.target.value)}
@@ -591,5 +596,29 @@ export function DraftRow({
         )}
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * The type a new key is created with, in the slot a stacked line keeps for its
+ * type, so the boxes of a new row start on the same vertical line as the
+ * values of the rows beside it.
+ *
+ * Said, not offered: a new key is created with one type in every environment
+ * it lands in, chosen once beside its name, as the old Compare's new row chose
+ * it. Hidden from a screen reader, which hears the type from that control.
+ */
+function DraftTypeSlot({ valueType }: { valueType: SecretValueType }) {
+  const label = SECRET_VALUE_TYPE_DESCRIPTORS[valueType].label;
+  return (
+    <TypeSlot>
+      <span
+        aria-hidden="true"
+        title={`Created as ${label} in every environment with a value. Change the type beside the name.`}
+        className="text-fg-subtle truncate px-2 text-sm font-medium"
+      >
+        {label}
+      </span>
+    </TypeSlot>
   );
 }

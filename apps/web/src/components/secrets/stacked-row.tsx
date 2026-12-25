@@ -103,7 +103,10 @@ export function StackedRow({
       <TableCell className="align-top">
         <div className="flex h-9 min-w-0 items-center gap-1.5">
           <span
-            className="text-fg min-w-0 truncate px-2 font-mono text-sm font-medium"
+            // The single table's name field at rest, to the pixel: its
+            // padding inside a transparent one-pixel border, so a key here
+            // starts where a key there does.
+            className="text-fg min-w-0 truncate rounded-md border border-transparent px-2 font-mono text-sm font-medium"
             title={name}
             id={`stacked-${name}`}
           >

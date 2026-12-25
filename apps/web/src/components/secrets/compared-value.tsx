@@ -40,7 +40,7 @@ import { acknowledgeServerWrite, needsServerDisclosure } from './server-write-di
 import { crossesTemplateBoundary } from './template-references';
 import type { SecretSummary } from './types';
 import type { EnvironmentColumn } from './use-environment-columns';
-import { EnvironmentLabel, ValueField } from './value-field';
+import { EnvironmentLabel, TypeSlot, ValueField } from './value-field';
 import { ValueTypeMenu } from './value-type-menu';
 import { WriteConfirmDialog } from './write-confirm-dialog';
 
@@ -710,15 +710,6 @@ export function ComparedValue({
   );
 }
 
-/**
- * Where a line's type sits: a fixed width between the environment's name and
- * the value, so the values of every line in a row start on one vertical line
- * whether or not a line has a type to show.
- */
-function TypeSlot({ children }: { children: ReactNode }) {
-  return <span className="flex w-32 shrink-0 items-center">{children}</span>;
-}
-
 /** A line with nothing to edit in it, saying why, in the line's own layout. */
 function Placeholder({
   label,
@@ -736,7 +727,7 @@ function Placeholder({
   return (
     <div className="flex min-w-0 items-center gap-2">
       <EnvironmentLabel environment={label} adornment={adornment} />
-      <TypeSlot>{null}</TypeSlot>
+      <TypeSlot />
       <div
         title={title}
         className={cn(

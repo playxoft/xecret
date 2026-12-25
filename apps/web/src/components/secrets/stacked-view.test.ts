@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { SecretIo } from '@/components/envkeys';
 import type { Environment } from '@/components/projects/types';
+import type { Draft } from './staged-changes';
 import type { SecretSummary } from './types';
 import type { EnvironmentColumn, EnvironmentColumns } from './use-environment-columns';
 
@@ -53,6 +54,8 @@ const {
   stackedRows,
 } = await import('./environment-stack-model');
 const { StackedSecretTable } = await import('./stacked-secret-table');
+const { SecretTable } = await import('./secret-table');
+const { DraftRow } = await import('./draft-row');
 const { acknowledgeServerWrite, forgetServerWriteAcknowledgements, needsServerDisclosure } =
   await import('./server-write-disclosure');
 const { Toaster, TooltipProvider } = await import('@/components/ui');
@@ -681,5 +684,223 @@ describe('the stacked table and the plan', () => {
     });
     expect(html).toContain('Add secret');
     expect(locked(html, 'Add secret')).toBe(false);
+  });
+});
+
+/*
+ * The same look in both views: the stacked table is the single table with the
+ * environments stacked, so what the two draw for the same key has to match,
+ * class for class, wherever the two are the same thing.
+ */
+describe('the stacked table looks like the single table', () => {
+  const API_KEY = secret('API_KEY');
+
+  function single(): string {
+    return renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          Toaster,
+          null,
+          createElement(SecretTable, {
+            orgId: 'acme',
+            projectId: 'api',
+            envSlug: 'development',
+            isProduction: false,
+            io: null,
+            environments: [],
+            externalWrites: 0,
+            secrets: [API_KEY],
+            onLoadMore: null,
+            loadingMore: false,
+            loadMoreError: null,
+            onChanged: () => {},
+            onImport: () => {},
+            onExport: () => {},
+          }),
+        ),
+      ),
+    );
+  }
+
+  const stackedHtml = () =>
+    render([
+      column('development', 'Development', { byName: byName(API_KEY) }),
+      column('staging', 'Staging', { byName: byName(API_KEY) }),
+    ]);
+
+  /** Every class attribute of the opening tags matching `tag` in `html`, in order. */
+  function classes(html: string, tag: RegExp): string[] {
+    return [...html.matchAll(tag)].map((match) => /class="([^"]*)"/.exec(match[0])?.[1] ?? '');
+  }
+
+  it('with the same columns, at the same widths', () => {
+    const head = (html: string) => html.slice(html.indexOf('<thead'), html.indexOf('</thead>'));
+    expect(classes(head(stackedHtml()), /<th\s[^>]*>/g)).toEqual(
+      classes(head(single()), /<th\s[^>]*>/g),
+    );
+    expect(stackedHtml()).toContain('<table class="w-full caption-bottom text-sm table-fixed">');
+    expect(single()).toContain('<table class="w-full caption-bottom text-sm table-fixed">');
+  });
+
+  it('with the same cells, paddings and row height for a key', () => {
+    expect(classes(row(stackedHtml(), 'API_KEY'), /<td\s[^>]*>/g)).toEqual(
+      classes(row(single(), 'API_KEY'), /<td\s[^>]*>/g),
+    );
+    const rowClass = (html: string) => /<tr class="([^"]*)"/.exec(row(html, 'API_KEY'))?.[1] ?? '';
+    expect(rowClass(stackedHtml()).split(' ')).toEqual(
+      expect.arrayContaining(rowClass(single()).split(' ')),
+    );
+  });
+
+  it('with the key in the same font, starting where the single table’s name field does', () => {
+    const stackedName = /<span class="([^"]*)" title="API_KEY"/.exec(row(stackedHtml(), 'API_KEY'));
+    const singleName = /<input[^>]*aria-label="Name of API_KEY"[^>]*>/.exec(
+      row(single(), 'API_KEY'),
+    );
+    const singleClasses = /class="([^"]*)"/.exec(singleName?.[0] ?? '')?.[1]?.split(' ') ?? [];
+    const stackedClasses = stackedName?.[1]?.split(' ') ?? [];
+    for (const token of ['px-2', 'font-mono', 'text-sm', 'font-medium', 'border', 'rounded-md']) {
+      expect(singleClasses, `single: ${token}`).toContain(token);
+      expect(stackedClasses, `stacked: ${token}`).toContain(token);
+    }
+    expect(stackedClasses).toContain('border-transparent');
+  });
+
+  it('with the value box, its mask and its hover bar drawn exactly as the single table draws them', () => {
+    const box =
+      /<button[^>]*class="(border-line-control bg-canvas-inset hover:border-fg-subtle flex min-h-9[^"]*)"/;
+    const bar = /class="(absolute bottom-full left-0 z-20[^"]*)"/;
+    const mask = /<span aria-hidden="true" class="([^"]*tracking-\[0\.14em\][^"]*)"/;
+    const bars = /<div class="(border-line-strong bg-surface shadow-overlay[^"]*)"/;
+    for (const pattern of [box, bar, mask, bars]) {
+      const ofSingle = pattern.exec(row(single(), 'API_KEY'))?.[1];
+      const ofStacked = pattern.exec(row(stackedHtml(), 'API_KEY'))?.[1];
+      expect(ofSingle, String(pattern)).toBeDefined();
+      expect(ofStacked, String(pattern)).toBe(ofSingle);
+    }
+    // And the bar sits over the value it acts on: inside the same positioned
+    // box as the field, never at the end of the row.
+    for (const html of [single(), stackedHtml()]) {
+      const markup = row(html, 'API_KEY');
+      const field = markup.indexOf('<div class="relative min-w-0 flex-1">');
+      expect(field).toBeGreaterThan(-1);
+      expect(markup.indexOf('absolute bottom-full left-0 z-20', field)).toBeGreaterThan(field);
+    }
+  });
+
+  it('with the same toolbar, count line and the row that adds a secret', () => {
+    const toolbar = (html: string) =>
+      /<div class="(flex flex-wrap items-center gap-2)">/.exec(html)?.[1];
+    expect(toolbar(stackedHtml())).toBe(toolbar(single()));
+    const status = (html: string) =>
+      /<p role="status" aria-live="polite" class="([^"]*)"/.exec(html)?.[1];
+    expect(status(stackedHtml())).toBe(status(single()));
+    const adder = (html: string) =>
+      /<td colSpan="3" class="([^"]*)"[^>]*>[\s\S]{0,600}?Add a secret/.exec(html)?.[1];
+    expect(adder(stackedHtml())).toBe(adder(single()));
+  });
+});
+
+describe('a new key’s boxes line up with the stacked lines beside them', () => {
+  function draft(over: Partial<Draft> = {}): Draft {
+    return {
+      id: 'draft-1',
+      placement: 'start',
+      name: 'NEW_KEY',
+      value: '',
+      note: '',
+      valueType: 'int',
+      extraValues: {},
+      error: null,
+      ...over,
+    };
+  }
+
+  function draftRow(
+    otherEnvironments: NonNullable<Parameters<typeof DraftRow>[0]['otherEnvironments']>,
+  ) {
+    return renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          Toaster,
+          null,
+          createElement(
+            'table',
+            null,
+            createElement(
+              'tbody',
+              null,
+              createElement(DraftRow, {
+                draft: draft(),
+                drafts: [draft()],
+                existingNames: new Set<string>(),
+                disabled: false,
+                otherEnvironments,
+                environment: { name: 'Development', isProduction: false },
+                isProduction: false,
+                onPatch: () => {},
+                onPatchValueIn: () => {},
+                onExpand: () => {},
+                onRemove: () => {},
+                onAddNext: () => {},
+                onCommit: () => {},
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const others = [
+    { slug: 'staging', name: 'Staging', isProduction: false, writable: true },
+    { slug: 'production', name: 'Production', isProduction: true, writable: true },
+  ];
+
+  /** The opening tags of one box's line: the label, then what follows it up to the value. */
+  function lineBefore(html: string, valueLabel: string): string {
+    const at = html.indexOf(`aria-label="${valueLabel}"`);
+    expect(at, valueLabel).toBeGreaterThan(-1);
+    const start = html.lastIndexOf('class="flex w-32 shrink-0 items-center gap-0.5"', at);
+    return html.slice(start, at);
+  }
+
+  it('each box keeps the type slot a stacked line keeps, at the same width, after the same label', () => {
+    const html = draftRow(others);
+    const stacked = row(
+      render([
+        column('development', 'Development', { byName: byName(secret('NEW_KEY')) }),
+        column('staging', 'Staging', { byName: byName(secret('NEW_KEY')) }),
+      ]),
+      'NEW_KEY',
+    );
+    const slot = /<span data-type-slot="" class="([^"]*)"/;
+    const stackedSlot = slot.exec(stacked)?.[1];
+    expect(stackedSlot).toBe('flex w-32 shrink-0 items-center');
+    for (const label of [
+      'Secret value for Development',
+      'Secret value for Staging',
+      'Secret value for Production',
+    ]) {
+      const line = lineBefore(html, label);
+      expect(slot.exec(line)?.[1], label).toBe(stackedSlot);
+    }
+    expect(html.match(/data-type-slot=""/g)).toHaveLength(3);
+  });
+
+  it('says in each slot the type the key is created with, chosen once beside its name', () => {
+    const html = draftRow(others);
+    expect(lineBefore(html, 'Secret value for Staging')).toContain('>Integer</span>');
+    expect(html).toContain('aria-label="Value type for NEW_KEY: Integer"');
+  });
+
+  it('and the single table’s new row is as it was: no label, no slot', () => {
+    const html = draftRow([]);
+    expect(html).not.toContain('data-type-slot');
+    expect(html).not.toContain('class="flex w-32 shrink-0 items-center gap-0.5"');
   });
 });

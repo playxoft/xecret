@@ -991,6 +991,19 @@ describe('the stacked view, where a static render cannot see', () => {
     );
   });
 
+  it('draws the single table’s selection bar, save bar and toolbar, not copies of them', () => {
+    const single = source('../../../components/secrets/secret-table.tsx');
+    const selection =
+      'border-line bg-canvas-inset flex flex-wrap items-center gap-3 rounded-lg border px-3.5 py-2.5';
+    expect(single).toContain(selection);
+    expect(table).toContain(selection);
+    // The same components, exported from the single table.
+    expect(single).toMatch(/export function SaveBar\(/);
+    expect(single).toMatch(/export function Toolbar\(/);
+    expect(table).toContain('<SaveBar');
+    expect(table).toContain('<Toolbar');
+  });
+
   it('arms the leave guard for a line or a new key holding typed work, so taking an environment off asks', () => {
     expect(table).toMatch(/const unsaved = dirtyLines\.size \+ staged\.pendingCount;/);
     expect(attribute(table.slice(table.indexOf('<UnsavedChangesGuard')), 'when')).toBe(
