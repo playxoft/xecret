@@ -225,19 +225,25 @@ simple = { limit = 3, period = 60 }
 #
 # No longer the stub it shipped as. The billing rehearsal (billing.md §3) made
 # it a real deployment on 2026-11-04: the custom domain the Dodo webhook and
-# XECRET_PUBLIC_URL already named, the same Hyperdrive path as production —
-# staging runs against the SHARED database, which is why its root key binding
-# and XECRET_ROOT_KEY_VERSION match production's — and the rate-limit
-# bindings the middleware expects, in production's shape but under 2xxx
-# namespace ids so the two deployments never spend each other's budgets.
+# XECRET_PUBLIC_URL already named, and the rate-limit bindings the middleware
+# expects, in production's shape but under 2xxx namespace ids so the two
+# deployments never spend each other's budgets.
 #
-# Deliberately still absent: Cron Triggers. The scheduled jobs run against
-# the shared database from production's Worker; staging running them too
-# would double every dated reminder.
+# Its own database since 2026-12-25: the Neon `dev` branch, which local
+# development uses too (Phase "Development"), reached through its own
+# Hyperdrive config, `xecret-dev`. The branch began as a copy of production
+# trimmed to the owner's workspaces and accounts (docs/operations/dev-branch.md),
+# so its root key binding and XECRET_ROOT_KEY_VERSION still match production's:
+# the copied rows were wrapped under that key map. Staging signs in through
+# WorkOS Staging, which shares no users with WorkOS Production; on a database of
+# its own an address can be an account here and in production at once.
+#
+# Deliberately still absent: Cron Triggers. Nothing on the dev branch needs
+# dated reminders or billing jobs, and every run would wake its compute.
 [env.staging]
 name = "xecret-staging"
 routes = [{ pattern = "xecret-staging.playxoft.com", custom_domain = true }]
-hyperdrive = [{ binding = "HYPERDRIVE", id = "c9733ac7b6104546ac59ec53df58a948" }]
+hyperdrive = [{ binding = "HYPERDRIVE", id = "50067acb926d4dcdb485bf64b484389b" }]
 
 [[env.staging.ratelimits]]
 name = "RL_LOGIN"
@@ -282,8 +288,8 @@ XECRET_PUBLIC_URL = "https://xecret-staging.playxoft.com"
 # `scripts/deploy-web.sh` now refuses to build any environment that does not
 # name one.
 WORKOS_CLIENT_ID = "client_01M36CECEQ1FY9TA1F952FY958"
-# Same key map as production: staging shares the database, so it must wrap
-# with a version the shared XECRET_ROOT_KEYS can open.
+# Same key map as production: the dev branch's rows were copied from
+# production, so staging must wrap with a version those XECRET_ROOT_KEYS open.
 XECRET_ROOT_KEY_VERSION = "1"
 # Payments: Dodo TEST mode — the rehearsal environment for P12
 # (docs/operations/billing.md §2–3). These name the test-mode catalogue
