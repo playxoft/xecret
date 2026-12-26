@@ -24,6 +24,7 @@ import {
 import {
   crossingMessage,
   KEY_UNAVAILABLE,
+  lineWriteRefusal,
   refusal,
   writeCellType,
   writeCellValue,
@@ -165,6 +166,13 @@ export function ComparedValue({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [baseline, setBaseline] = useState('');
+  /**
+   * Whether the open editor holds the stored value: read through the audited
+   * reveal, or handed over from one already made. `false` where the seed
+   * failed, so an empty box is known to mean "nothing was read" rather than
+   * "the value is empty". See `lineWriteRefusal`.
+   */
+  const [seeded, setSeeded] = useState(false);
   const [prefilling, setPrefilling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -260,6 +268,7 @@ export function ComparedValue({
     setEditing(true);
     setDraft(known ?? '');
     setBaseline(known ?? '');
+    setSeeded(known !== undefined);
     // Nothing stored here, so nothing to seed from: the editor opens empty and
     // its first save creates the key.
     if (known !== undefined || secret === null) return;
@@ -270,6 +279,7 @@ export function ComparedValue({
       if (seedGeneration.current !== generation) return;
       setDraft(plaintext);
       setBaseline(plaintext);
+      setSeeded(true);
     } catch (cause) {
       if (seedGeneration.current !== generation) return;
       setError(errorMessage(cause));
@@ -284,6 +294,7 @@ export function ComparedValue({
     setPrefilling(false);
     setDraft('');
     setBaseline('');
+    setSeeded(false);
     setError(null);
     setConfirmCrossing(false);
     // A template change rides with the value, and the value is what was just
@@ -354,6 +365,15 @@ export function ComparedValue({
     }
   }
 
+  /**
+   * Why the editor's contents must not be written, or `null`: an emptied
+   * value, or a template retype with nothing read. Said under the field, and
+   * asked again at every write. See `lineWriteRefusal`.
+   */
+  function refusalNow(): string | null {
+    return lineWriteRefusal({ stored: secret, seeded, draft, baseline, pendingType });
+  }
+
   function commit() {
     // Nothing typed and no type picked is not a write: opening a value to read
     // it and pressing Save would otherwise append a version recording no
@@ -362,6 +382,9 @@ export function ComparedValue({
       cancel();
       return;
     }
+    // The field already says why, live, and holds Save and Enter back; this is
+    // any other route here, refused the same way before any dialog opens.
+    if (refusalNow() !== null) return;
     if (column.isProduction || needsServerDisclosure(serverMode, disclosureKey)) {
       setConfirming(true);
       return;
@@ -372,6 +395,13 @@ export function ComparedValue({
   }
 
   async function write() {
+    // Asked again here: a confirmation can be pressed after the editor's
+    // contents changed under it, and an empty string written over a
+    // credential is the one outcome this must never reach.
+    // Thrown, not set as the field's error: the field says it live, and an
+    // open confirmation shows it beside its button.
+    const refused = refusalNow();
+    if (refused !== null) throw refusal(refused);
     setSaving(true);
     setError(null);
     try {
@@ -404,6 +434,7 @@ export function ComparedValue({
       setEditing(false);
       setDraft('');
       setBaseline('');
+      setSeeded(false);
       setPendingType(null);
       setForgetToken((token) => token + 1);
       onSaved();
@@ -553,6 +584,17 @@ export function ComparedValue({
     );
   }
 
+  /**
+   * What the field says while the editor holds something that must not be
+   * written. A failed seed's own reason comes first where there is one, so a
+   * retype refused for want of the value also says why it was not read.
+   */
+  const lineRefusal = editing && !prefilling ? refusalNow() : null;
+  const shownRefusal =
+    lineRefusal !== null && error !== null && error !== lineRefusal
+      ? `${error} ${lineRefusal}`
+      : lineRefusal;
+
   const offerCopy = secret !== null && copyTargets.length > 0;
   // The type can be changed by a role that may change the value, and picked
   // for a new key wherever one may be created here.
@@ -599,6 +641,7 @@ export function ComparedValue({
         dirty={draft !== baseline || (pendingType !== null && secret !== null)}
         prefilling={prefilling}
         error={error}
+        refusal={shownRefusal}
         onEditOpen={beginEdit}
         onDraftChange={changeDraft}
         onEditCancel={cancel}

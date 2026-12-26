@@ -11,6 +11,7 @@ import {
   Badge,
   Button,
   Checkbox,
+  CloseIcon,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -99,7 +100,16 @@ export function StackedRow({
   children: ReactNode;
 }) {
   const renaming = draftName !== name;
-  const ready = renaming && renameProblem === null && draftName.trim().length > 0;
+  /**
+   * A new name typed while the key could be renamed, and that no longer can
+   * be: every holder this browser could write to has gone (the key deleted,
+   * its environment taken off the page or locked). Nothing can confirm it, so
+   * the field stays focusable and read-only, and Escape or the button beside
+   * it puts the name back; a disabled field would trap it there, holding the
+   * row on screen and the unsaved-changes guard armed.
+   */
+  const stranded = renaming && !renamable;
+  const ready = renaming && renamable && renameProblem === null && draftName.trim().length > 0;
   /** Hover only, as the single table's warning beside a name is: never over a field being typed in. */
   const [tip, setTip] = useState(false);
   const reach = `Anything reading ${name} by name stops finding it. Press Enter to rename it in ${pluralize(
@@ -112,7 +122,7 @@ export function StackedRow({
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (renaming) onRename();
+      if (renaming && renamable) onRename();
       return;
     }
     if (event.key === 'Escape' && renaming) {
@@ -159,10 +169,11 @@ export function StackedRow({
                 value={draftName}
                 onChange={(event) => onDraftNameChange(event.target.value)}
                 onKeyDown={handleKeyDown}
-                disabled={!renamable}
+                disabled={!renamable && !renaming}
+                readOnly={stranded}
                 title={draftName}
                 aria-label={`Name of ${name}`}
-                aria-invalid={renameProblem !== null ? true : undefined}
+                aria-invalid={renameProblem !== null || stranded ? true : undefined}
                 maxLength={SECRET_NAME_MAX_LENGTH}
                 autoComplete="off"
                 autoCorrect="off"
@@ -178,8 +189,8 @@ export function StackedRow({
                   // Read-only for a role that may not rename: the name reads as
                   // text, not as a greyed-out field.
                   'disabled:text-fg disabled:cursor-default disabled:bg-transparent',
-                  renameProblem !== null && 'border-danger bg-canvas-inset',
-                  ready && 'pr-8',
+                  (renameProblem !== null || stranded) && 'border-danger bg-canvas-inset',
+                  (ready || stranded) && 'pr-8',
                 )}
               />
 
@@ -198,6 +209,22 @@ export function StackedRow({
                       <AlertTriangleIcon aria-hidden="true" className="size-4" />
                       <span className="sr-only">{reach}</span>
                     </span>
+                  </Tooltip>
+                </span>
+              ) : null}
+
+              {stranded ? (
+                <span className="absolute right-1 flex items-center">
+                  <Tooltip content="Put the name back">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      onClick={() => onDraftNameChange(name)}
+                      aria-label={`Put back the name ${name}`}
+                    >
+                      <CloseIcon className="size-3.5" />
+                    </Button>
                   </Tooltip>
                 </span>
               ) : null}
@@ -250,7 +277,11 @@ export function StackedRow({
             ) : null}
           </div>
 
-          {renameProblem !== null ? (
+          {stranded ? (
+            <p className="text-danger-text px-2 text-sm leading-5">
+              {`${name} can no longer be renamed from here. Press Escape, or the button beside the name, to put it back.`}
+            </p>
+          ) : renameProblem !== null ? (
             <p className="text-danger-text px-2 text-sm leading-5">{renameProblem}</p>
           ) : null}
         </div>

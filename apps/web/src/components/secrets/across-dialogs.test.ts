@@ -129,6 +129,51 @@ describe('a key deleted or renamed in every environment that holds it', () => {
     expect(html).toContain('Nothing is renamed while any of these has a problem');
     expect(button(html, 'Rename in 2 environments')).toContain('disabled=""');
   });
+
+  it('names the environments it could not read as left out, before anything happens', () => {
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'delete',
+        name: 'API_KEY',
+        holders: [development],
+        uncertain: [],
+        unread: [production],
+        problems: null,
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Not included, could not be read');
+    expect(html).toContain(
+      'Production could not be read here, so nothing is deleted from it. Open it on its own, or try again once it has been read.',
+    );
+    // Production is not reached, so its name is not asked for.
+    expect(html).not.toContain('to confirm');
+    expect(button(html, 'Delete from 1 environment')).not.toContain('disabled=""');
+  });
+
+  it('refuses a rename while an environment it could not read holds the key', () => {
+    const html = markup(
+      createElement(AcrossDialog, {
+        mode: 'rename',
+        name: 'OLD',
+        initialTo: 'NEW',
+        holders: [development],
+        uncertain: [],
+        unread: [production, staging],
+        problems: () => ({ name: null, bySlug: { production: 'Could not be read just now.' } }),
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Nothing is renamed while an environment holding it is unread');
+    expect(html).toContain(
+      'Production could not be read just now, and holds OLD. Renaming the rest would leave the key under its old name there.',
+    );
+    // Staging is unread too, but holds nothing known: left out, and said.
+    expect(html).toContain('Staging could not be read here, so nothing is renamed in it.');
+    expect(button(html, 'Rename in 1 environment')).toContain('disabled=""');
+  });
 });
 
 describe('a rename typed into the key’s own field', () => {
@@ -234,6 +279,24 @@ describe('the selected keys deleted from the environments chosen', () => {
       'Type <span class="text-fg font-mono font-semibold">production</span> to confirm',
     );
     expect(button(html, 'Delete them')).toContain('disabled=""');
+  });
+
+  it('names a chosen environment it could not read as not deleted from', () => {
+    const html = markup(
+      createElement(BulkDeleteAcrossDialog, {
+        targets: [{ ...development, names: ['A'] }],
+        uncertain: [],
+        unread: [production, staging],
+        onOpenChange: () => {},
+        run: async () => [],
+      }),
+    );
+    expect(html).toContain('Not included, could not be read');
+    expect(html).toContain(
+      'Production and Staging could not be read here, so nothing is deleted from them.',
+    );
+    // Production is not reached, so its slug is not asked for.
+    expect(html).not.toContain('to confirm');
   });
 
   it('asks for nothing typed where production is not among them', () => {

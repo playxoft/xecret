@@ -45,6 +45,7 @@ const {
   lockReason,
   missingHint,
   missingLabel,
+  namesNoLongerHeld,
   presence,
   rowActTargets,
   secretPermissions,
@@ -53,11 +54,16 @@ const {
   serverReadableNotice,
   sortStackedRows,
   stackedRows,
+  UNREAD_RENAME_BLOCK,
+  unreadHolders,
+  withoutRenames,
 } = await import('./environment-stack-model');
 const { StackedSecretTable } = await import('./stacked-secret-table');
 const { SecretTable } = await import('./secret-table');
 const { DraftRow } = await import('./draft-row');
 const { StackedRow } = await import('./stacked-row');
+const { ValueField } = await import('./value-field');
+const { EMPTY_VALUE_REFUSAL } = await import('./across-environments');
 const { acknowledgeServerWrite, forgetServerWriteAcknowledgements, needsServerDisclosure } =
   await import('./server-write-disclosure');
 const { Toaster, TooltipProvider } = await import('@/components/ui');
@@ -335,6 +341,27 @@ describe('a bulk delete across environments', () => {
     expect(bulkDeletePhrase([development, production])).toBe('production');
     expect(bulkDeletePhrase([development, staging])).toBeNull();
   });
+
+  it('names the chosen environments it could not read, whatever their kept listing says', () => {
+    // Production's last read failed, and the listing kept from before still
+    // holds A: it is not reached, and it is said, never silently skipped.
+    const failed = column('production', 'Production', {
+      isProduction: true,
+      status: 'failed',
+      byName: byName(secret('A')),
+    });
+    const loading = column('qa', 'QA', { status: 'loading', io: null });
+    const denied = column('preview', 'Preview', { status: 'denied', io: null });
+    const plan = bulkDeletePlan(
+      [development, failed, loading, denied],
+      ['A'],
+      new Set(['development', 'production', 'qa']),
+    );
+    expect(plan.targets.map(({ column: target }) => target.slug)).toEqual(['development']);
+    expect(plan.unread.map((entry) => entry.slug)).toEqual(['production', 'qa']);
+    // Preview was left out in the bar, so it is neither reached nor named.
+    expect(plan.unread.some((entry) => entry.slug === 'preview')).toBe(false);
+  });
 });
 
 describe('a server-encrypted environment', () => {
@@ -402,6 +429,76 @@ describe('a row-wide act past the first page', () => {
     const { holders, uncertain } = rowActTargets([development, big, denied], 'OLD');
     expect(holders.map((entry) => entry.slug)).toEqual(['development']);
     expect(uncertain.map((entry) => entry.slug)).toEqual(['big']);
+  });
+
+  it('names the environments it could not read, and knows which of them held the key', () => {
+    const development = column('development', 'Development', { byName: byName(secret('OLD')) });
+    const failed = column('production', 'Production', {
+      status: 'failed',
+      byName: byName(secret('OLD')),
+    });
+    const denied = column('qa', 'QA', { status: 'denied', io: null });
+    const { holders, unread } = rowActTargets([development, failed, denied], 'OLD');
+    expect(holders.map((entry) => entry.slug)).toEqual(['development']);
+    expect(unread.map((entry) => entry.slug)).toEqual(['production', 'qa']);
+    // Production certainly held it: a rename would leave it there under the
+    // old name, so it stops the rename, said beside its name in the field.
+    const stale = unreadHolders(unread, 'OLD');
+    expect(stale.map((entry) => entry.slug)).toEqual(['production']);
+    expect(
+      inlineRenameProblem({ name: null, bySlug: { production: UNREAD_RENAME_BLOCK } }, [
+        ...holders,
+        ...stale,
+      ]),
+    ).toBe(`Production: ${UNREAD_RENAME_BLOCK}`);
+  });
+});
+
+describe('a typed name for a key a delete took off the page', () => {
+  const development = column('development', 'Development', {
+    byName: byName(secret('A'), secret('B')),
+  });
+  const staging = column('staging', 'Staging', { byName: byName(secret('A')) });
+
+  it('is a key no environment shown holds once the delete is taken out of each listing', () => {
+    expect(
+      namesNoLongerHeld(
+        [development, staging],
+        ['A', 'B'],
+        [
+          { slug: 'development', names: ['A', 'B'] },
+          { slug: 'staging', names: ['A'] },
+        ],
+      ),
+    ).toEqual(['A', 'B']);
+    // Deleted from Development alone, A is still Staging's.
+    expect(
+      namesNoLongerHeld(
+        [development, staging],
+        ['A', 'B'],
+        [{ slug: 'development', names: ['A', 'B'] }],
+      ),
+    ).toEqual(['B']);
+  });
+
+  it('counts a listing kept from a read that failed as still holding it', () => {
+    const failed = column('production', 'Production', {
+      status: 'failed',
+      byName: byName(secret('A')),
+    });
+    expect(
+      namesNoLongerHeld([staging, failed], ['A'], [{ slug: 'staging', names: ['A'] }]),
+    ).toEqual([]);
+  });
+
+  it('drops the typed names of those keys, and leaves the rest', () => {
+    const renames = new Map([
+      ['A', 'A2'],
+      ['C', 'C2'],
+    ]);
+    expect([...withoutRenames(renames, ['A', 'B'])]).toEqual([['C', 'C2']]);
+    // Nothing typed for them: the same map, so nothing re-renders.
+    expect(withoutRenames(renames, ['B'])).toBe(renames);
   });
 });
 
@@ -1017,7 +1114,7 @@ describe('a key renamed from its own field', () => {
         createElement('table', null, createElement('tbody', null, createElement(Probe))),
       ),
     ).replaceAll('<!-- -->', '');
-    return { html, calls, field: findByLabel(tree, `Name of ${props.name}`) };
+    return { html, calls, tree, field: findByLabel(tree, `Name of ${props.name}`) };
   }
 
   /** Presses `name` in the key's field; whether the field took the key. */
@@ -1102,6 +1199,55 @@ describe('a key renamed from its own field', () => {
     expect(html).toContain('aria-label="Actions for OLD in every environment shown"');
   });
 
+  describe('a name typed for a key that can no longer be renamed', () => {
+    // The key deleted, or every holder this browser could write to gone: the
+    // typed name must not be trapped in a disabled field, holding the row on
+    // screen and the unsaved-changes guard armed for good.
+    const stranded = () =>
+      stackedRow({
+        draftName: 'NEW',
+        renamable: false,
+        deletable: false,
+        holders: [],
+        missing: ['Development', 'Staging'],
+      });
+
+    it('stays focusable and read-only, marked, and says how to put the name back', () => {
+      const { html } = stranded();
+      expect(input(html)).not.toContain('disabled=""');
+      expect(input(html)).toContain('readOnly=""');
+      expect(input(html)).toContain('aria-invalid="true"');
+      expect(html).toContain(
+        'OLD can no longer be renamed from here. Press Escape, or the button beside the name, to put it back.',
+      );
+      // No promise of a rename that cannot happen.
+      expect(html).not.toContain('Press Enter to rename it');
+    });
+
+    it('puts the name back on Escape, and never opens the confirmation on Enter', () => {
+      const escaped = stranded();
+      expect(key(escaped.field, 'Escape')).toBe(true);
+      expect(escaped.calls).toEqual(['type:OLD']);
+      const entered = stranded();
+      key(entered.field, 'Enter');
+      expect(entered.calls).toEqual([]);
+    });
+
+    it('offers a button beside the name that puts it back', () => {
+      const { html, tree, calls } = stranded();
+      expect(html).toContain('aria-label="Put back the name OLD"');
+      const reset = findByLabel(tree, 'Put back the name OLD');
+      (reset?.onClick as () => void)();
+      expect(calls).toEqual(['type:OLD']);
+    });
+
+    it('is still a disabled field, reading as text, where nothing was typed', () => {
+      const { html } = stackedRow({ renamable: false, deletable: false });
+      expect(input(html)).toContain('disabled=""');
+      expect(html).not.toContain('Put back the name');
+    });
+  });
+
   describe('what the field says about the name typed', () => {
     const holders = [
       { slug: 'development', name: 'Development' },
@@ -1129,5 +1275,61 @@ describe('a key renamed from its own field', () => {
     it('is nothing when every holder would take it', () => {
       expect(inlineRenameProblem({ name: null, bySlug: {} }, holders)).toBeNull();
     });
+  });
+});
+
+describe('a line’s editor holding what must not be written', () => {
+  type FieldProps = Parameters<typeof ValueField>[0];
+
+  function field(over: Partial<FieldProps> = {}): string {
+    const props: FieldProps = {
+      secret: secret('API_KEY', { version: 3 }),
+      secretName: 'API_KEY',
+      valueType: 'string',
+      disabled: false,
+      environment: { name: 'Production', isProduction: true },
+      onReveal: async () => 'secret',
+      editing: true,
+      draft: '',
+      forgetToken: 0,
+      dirty: true,
+      prefilling: false,
+      error: null,
+      onEditOpen: () => {},
+      onDraftChange: () => {},
+      onEditCancel: () => {},
+      onCommit: () => {},
+      saveLabel: 'Save to Production',
+      onHistory: () => {},
+      ...over,
+    };
+    return renderToStaticMarkup(
+      createElement(TooltipProvider, null, createElement(ValueField, props)),
+    ).replaceAll('<!-- -->', '');
+  }
+
+  /** The opening tag of the button whose text is `label`. */
+  function saveButton(html: string, label: string): string {
+    const at = html.indexOf(`>${label}<`);
+    expect(at, `a button labelled ${label}`).toBeGreaterThan(-1);
+    const start = html.lastIndexOf('<button', at);
+    return html.slice(start, html.indexOf('>', start) + 1);
+  }
+
+  it('says why under the field, and holds Save back', () => {
+    const html = field({ refusal: EMPTY_VALUE_REFUSAL });
+    expect(html).toContain(EMPTY_VALUE_REFUSAL);
+    expect(html).toMatch(/<textarea[^>]*aria-invalid="true"/);
+    expect(saveButton(html, 'Save to Production')).toContain('disabled=""');
+  });
+
+  it('says nothing while the seed is still arriving', () => {
+    const html = field({ refusal: EMPTY_VALUE_REFUSAL, prefilling: true });
+    expect(html).not.toContain(EMPTY_VALUE_REFUSAL);
+  });
+
+  it('leaves Save alone where there is nothing to refuse', () => {
+    const html = field({ draft: 'new-value' });
+    expect(saveButton(html, 'Save to Production')).not.toContain('disabled=""');
   });
 });

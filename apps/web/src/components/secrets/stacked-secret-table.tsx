@@ -64,10 +64,14 @@ import {
   lineCreatable,
   lockReason,
   missingLabel,
+  namesNoLongerHeld,
   presence,
   rowActTargets,
   sortStackedRows,
   stackedRows,
+  UNREAD_RENAME_BLOCK,
+  unreadHolders,
+  withoutRenames,
 } from './environment-stack-model';
 import type { SecretPermissions } from './environment-stack-model';
 import type { EnvironmentTarget } from './environment-target';
@@ -450,9 +454,43 @@ export function StackedSecretTable({
   const staged = useStagedChanges(home?.io ?? null);
   if (homeSlug !== null && staged.drafts.length === 0 && !staged.saving) setHomeSlug(null);
 
+  /**
+   * New rows discarded because the environment of their first box was taken
+   * off the page and no environment left on it could take a new key: its
+   * name and how many rows held work, said above the table until dismissed.
+   */
+  const [discardedDrafts, setDiscardedDrafts] = useState<{ from: string; count: number } | null>(
+    null,
+  );
+
+  // The first box's environment taken off the page with new rows still in it.
+  // Left alone, every row would vanish (there is no box to draw them under)
+  // while the save bar still counted them and saved nothing. So the rows move
+  // to the first environment on screen that can take a new key, each first
+  // box taking what was typed for that environment, and what was typed for
+  // the one that left is kept as the value of an environment no longer on
+  // screen, which a save reports and keeps (`rehomedDraft`). Where no
+  // environment on screen can take one, the rows are discarded, and that is
+  // said. Not while a save is running: it holds the rows it is writing, and
+  // the move happens once it lands. Adjusted during render, as the reset
+  // above is, so the rows are never painted without a home.
+  if (homeSlug !== null && !bySlug.has(homeSlug) && staged.drafts.length > 0 && !staged.saving) {
+    if (draftCandidate !== null) {
+      staged.rehomeDrafts(homeSlug, draftCandidate.slug);
+      setHomeSlug(draftCandidate.slug);
+    } else {
+      if (staged.pendingCount > 0) {
+        setDiscardedDrafts({ from: nameOf(homeSlug), count: staged.pendingCount });
+      }
+      staged.discardAll();
+      setHomeSlug(null);
+    }
+  }
+
   function addDraft(placement: DraftPlacement) {
     if (home === null || !permissions.create) return;
     if (homeSlug === null) setHomeSlug(home.slug);
+    setDiscardedDrafts(null);
     staged.addDraft(undefined, placement);
   }
 
@@ -540,8 +578,24 @@ export function StackedSecretTable({
 
   async function deleteFromLine(slug: string, name: string) {
     await api.delete(apiPath.secret(orgId, projectId, slug, name));
+    forgetRenamesOfDeleted([{ slug, names: [name] }], [name]);
     onWrote([slug]);
     toast({ variant: 'success', title: `Deleted ${name} from ${nameOf(slug)}` });
+  }
+
+  /**
+   * Drops the new names typed for keys a delete has just taken off the page
+   * entirely: nothing is left to rename, and a typed name kept for a key that
+   * is gone would hold its row on screen, and the unsaved-changes guard
+   * armed, with no way to confirm it. A key still held somewhere keeps what
+   * was typed for it. See `namesNoLongerHeld`.
+   */
+  function forgetRenamesOfDeleted(
+    deleted: readonly { slug: string; names: readonly string[] }[],
+    names: readonly string[],
+  ) {
+    const gone = namesNoLongerHeld(columns, names, deleted);
+    if (gone.length > 0) setRenames((current) => withoutRenames(current, gone));
   }
 
   async function copyValue(
@@ -576,26 +630,33 @@ export function StackedSecretTable({
 
   /**
    * What every environment holding `from` says about renaming it to `to`,
-   * a locked one included: a problem in any of them refuses the whole rename,
+   * a locked one included, and one that could not be read but whose kept
+   * listing holds the key: a problem in any of them refuses the whole rename,
    * as a create is refused, rather than renaming the rest and reporting green.
    * The rule the confirmation goes by, and the key's field as it is typed.
    */
   function renameCheck(from: string, to: string) {
-    const { holders } = rowActTargets(columns, from);
+    const { holders, unread } = rowActTargets(columns, from);
+    const stale = unreadHolders(unread, from);
     return {
       holders,
+      /** Holders and unread holders, in the order the field names their problems. */
+      everyHolder: [...holders, ...stale],
       problems: renameProblems({
         from,
         to,
-        columns: holders.map((column) => ({
-          ...column,
-          blocked:
-            column.io === null
-              ? column.lock === null
-                ? `${column.name} is locked.`
-                : lockReason(column.lock, column.name)
-              : null,
-        })),
+        columns: [
+          ...holders.map((column) => ({
+            ...column,
+            blocked:
+              column.io === null
+                ? column.lock === null
+                  ? `${column.name} is locked.`
+                  : lockReason(column.lock, column.name)
+                : null,
+          })),
+          ...stale.map((column) => ({ ...column, blocked: UNREAD_RENAME_BLOCK })),
+        ],
         policy,
       }),
     };
@@ -726,13 +787,22 @@ export function StackedSecretTable({
                 </span>
                 {columns.map((column) => {
                   const id = `bulk-${column.slug}`;
+                  // An environment that could not be read is not reached by
+                  // the delete, so its box is drawn as what it is: empty and
+                  // closed, with the reason, rather than ticked and silently
+                  // skipped. The confirmation names it as not deleted from.
+                  const readable = column.status === 'ready';
                   return (
-                    <span key={column.slug} className="flex items-center gap-1.5">
+                    <span
+                      key={column.slug}
+                      className="flex items-center gap-1.5"
+                      title={readable ? undefined : `${column.name} could not be read here`}
+                    >
                       <Checkbox
                         id={id}
-                        checked={bulkChosen.has(column.slug)}
+                        checked={readable && bulkChosen.has(column.slug)}
                         onCheckedChange={(checked) => chooseForBulk(column.slug, checked === true)}
-                        disabled={column.status !== 'ready'}
+                        disabled={!readable}
                       />
                       <Label
                         htmlFor={id}
@@ -744,6 +814,7 @@ export function StackedSecretTable({
                       >
                         {column.name}
                         {column.isProduction ? <span className="sr-only">, production</span> : null}
+                        {readable ? null : <span className="sr-only">, could not be read</span>}
                       </Label>
                     </span>
                   );
@@ -770,6 +841,26 @@ export function StackedSecretTable({
                 `${column.name} holds more than ${column.byName.size} secrets. Open it on its own to see the rest.`,
             )
             .join(' ')}
+        </Alert>
+      ) : null}
+
+      {discardedDrafts !== null ? (
+        <Alert tone="warning" title={`${pluralize(discardedDrafts.count, 'new secret')} discarded`}>
+          <p>
+            {`${discardedDrafts.from} was taken off the page while ${
+              discardedDrafts.count === 1 ? 'a new secret was' : 'new secrets were'
+            } being added to it, and no environment still shown can take a new key, so ${
+              discardedDrafts.count === 1 ? 'it was' : 'they were'
+            } not kept. Nothing was written.`}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-3"
+            onClick={() => setDiscardedDrafts(null)}
+          >
+            Dismiss
+          </Button>
         </Alert>
       ) : null}
 
@@ -863,7 +954,7 @@ export function StackedSecretTable({
                     name={name}
                     draftName={draftName}
                     renameProblem={
-                      check === null ? null : inlineRenameProblem(check.problems, check.holders)
+                      check === null ? null : inlineRenameProblem(check.problems, check.everyHolder)
                     }
                     selected={selected.has(name)}
                     holders={where.holders}
@@ -1011,7 +1102,7 @@ export function StackedSecretTable({
 
       {deletingRow !== null
         ? (() => {
-            const { holders, uncertain } = rowActTargets(columns, deletingRow);
+            const { holders, uncertain, unread } = rowActTargets(columns, deletingRow);
             return (
               <AcrossDialog
                 key={`delete:${deletingRow}`}
@@ -1019,6 +1110,7 @@ export function StackedSecretTable({
                 name={deletingRow}
                 holders={holders}
                 uncertain={uncertain}
+                unread={unread}
                 problems={null}
                 onOpenChange={(open) => (open ? undefined : setDeletingRow(null))}
                 run={async () => {
@@ -1026,6 +1118,10 @@ export function StackedSecretTable({
                     api.delete(apiPath.secret(orgId, projectId, column.slug, deletingRow)),
                   );
                   const done = outcomes.filter((outcome) => outcome.ok).map((o) => o.slug);
+                  forgetRenamesOfDeleted(
+                    done.map((slug) => ({ slug, names: [deletingRow] })),
+                    [deletingRow],
+                  );
                   if (done.length > 0) onWrote(done);
                   toast(
                     summarizeAcross(
@@ -1033,6 +1129,7 @@ export function StackedSecretTable({
                       deletingRow,
                       outcomes,
                       uncertain.map((column) => column.name),
+                      unread.map((column) => column.name),
                     ),
                   );
                   return outcomes;
@@ -1045,7 +1142,7 @@ export function StackedSecretTable({
       {renamingRow !== null
         ? (() => {
             const from = renamingRow.name;
-            const { holders, uncertain } = rowActTargets(columns, from);
+            const { holders, uncertain, unread } = rowActTargets(columns, from);
             return (
               <AcrossDialog
                 key={`rename:${from}`}
@@ -1054,6 +1151,7 @@ export function StackedSecretTable({
                 initialTo={renamingRow.to}
                 holders={holders}
                 uncertain={uncertain}
+                unread={unread}
                 problems={(to) => renameCheck(from, to).problems}
                 onOpenChange={(open) => (open ? undefined : setRenamingRow(null))}
                 run={async (to) => {
@@ -1073,6 +1171,7 @@ export function StackedSecretTable({
                       from,
                       outcomes,
                       uncertain.map((column) => column.name),
+                      unread.map((column) => column.name),
                     ),
                   );
                   return outcomes;
@@ -1091,6 +1190,7 @@ export function StackedSecretTable({
             names,
           }))}
           uncertain={bulkPlan.uncertain}
+          unread={bulkPlan.unread}
           onOpenChange={setBulkDeleting}
           run={async () => {
             const targets = bulkPlan.targets.map(({ column, names }) => ({
@@ -1105,12 +1205,17 @@ export function StackedSecretTable({
             const done = outcomes
               .filter((outcome) => outcome.deleted.length > 0)
               .map((outcome) => outcome.slug);
+            forgetRenamesOfDeleted(
+              outcomes.map((outcome) => ({ slug: outcome.slug, names: outcome.deleted })),
+              outcomes.flatMap((outcome) => outcome.deleted),
+            );
             if (done.length > 0) onWrote(done);
             setSelected(new Set());
             toast(
               summarizeBulkDelete(
                 outcomes,
                 bulkPlan.uncertain.map((column) => column.name),
+                bulkPlan.unread.map((column) => column.name),
               ),
             );
             return outcomes;

@@ -256,6 +256,38 @@ describe('a keystroke against the bound chords', () => {
     ).toBeNull();
   });
 
+  it('takes no other key for the backtick for typing the same character', () => {
+    const both: ShortcutChord[] = [...CHORDS, 'shift:Backquote'];
+    // A UK keyboard's Shift+#, which types ~.
+    expect(
+      matchShortcut(both, press({ code: 'Backslash', key: '~', shiftKey: true }), calm),
+    ).toBeNull();
+    // A German keyboard's AltGr++, typing ~, as Linux reports it: no altKey.
+    const altGraph = (key: string) => key === 'AltGraph';
+    expect(
+      matchShortcut(
+        both,
+        press({ code: 'BracketRight', key: '~', getModifierState: altGraph }),
+        calm,
+      ),
+    ).toBeNull();
+  });
+
+  it('fires nothing with AltGr held, which types a character rather than pressing a key', () => {
+    const altGraph = (key: string) => key === 'AltGraph';
+    // AltGr+7 is { on a German keyboard.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit7', key: '{', getModifierState: altGraph }), calm),
+    ).toBeNull();
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit1', getModifierState: altGraph }), calm),
+    ).toBeNull();
+    // And a modifier state without AltGr changes nothing.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit1', getModifierState: () => false }), calm),
+    ).toBe('Digit1');
+  });
+
   it('fires no bare chord with a modifier held: Shift, Ctrl, Cmd or Alt', () => {
     for (const held of [
       { shiftKey: true },

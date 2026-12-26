@@ -316,17 +316,40 @@ export function secretPermissions(capabilities: readonly Action[] | null): Secre
  *    the key is not among the keys read. They may hold it further down, and
  *    the act does not reach them; the dialog and the report say so, so a
  *    success never reads as covering every environment on screen.
+ *  - `unread`: columns that could not be read here (still loading, a read
+ *    that failed, or no access). The act does not reach them either, whatever
+ *    a listing kept from an earlier read says, and the dialog and the report
+ *    name them as not acted on. A rename is refused while one of them is
+ *    known to hold the key (`unreadHolders`, `UNREAD_RENAME_BLOCK`), as it is
+ *    for a locked holder.
  */
 export function rowActTargets<T extends ModelColumn>(
   columns: readonly T[],
   name: string,
-): { holders: T[]; uncertain: T[] } {
+): { holders: T[]; uncertain: T[]; unread: T[] } {
   const ready = columns.filter((column) => column.status === 'ready');
   return {
     holders: ready.filter((column) => column.byName.has(name)),
     uncertain: ready.filter((column) => !column.byName.has(name) && column.truncated),
+    unread: columns.filter((column) => column.status !== 'ready'),
   };
 }
+
+/**
+ * The unread columns whose listing, kept from an earlier read that has since
+ * failed, still holds the key: an environment that certainly had it and that
+ * a rename would leave under the old name.
+ */
+export function unreadHolders<T extends ModelColumn>(unread: readonly T[], name: string): T[] {
+  return unread.filter((column) => column.byName.has(name));
+}
+
+/**
+ * Why a rename cannot go ahead while an environment holding the key could not
+ * be read, said beside that environment's name.
+ */
+export const UNREAD_RENAME_BLOCK =
+  'Could not be read just now, and it holds this key. Try again once it has been read, so the key is not left under its old name there.';
 
 /**
  * A bulk delete, planned before anything is asked.
@@ -336,6 +359,11 @@ export function rowActTargets<T extends ModelColumn>(
  *  - `uncertain`: chosen environments read only as far as their first page,
  *    where some ticked key is not among the keys read. They may hold it further
  *    down, and the delete does not reach it; the dialog and the report say so.
+ *  - `unread`: chosen environments that could not be read here (still
+ *    loading, a read that failed, or no access). Nothing is deleted there,
+ *    whatever a listing kept from an earlier read says, and the dialog and the
+ *    report name them as not deleted, so a ticked environment never drops out
+ *    of the act unannounced.
  *
  * In the project's order, as the lines are.
  */
@@ -343,16 +371,21 @@ export function bulkDeletePlan<T extends ModelColumn>(
   columns: readonly T[],
   names: readonly string[],
   chosen: ReadonlySet<string>,
-): { targets: { column: T; names: string[] }[]; uncertain: T[] } {
+): { targets: { column: T; names: string[] }[]; uncertain: T[]; unread: T[] } {
   const targets: { column: T; names: string[] }[] = [];
   const uncertain: T[] = [];
+  const unread: T[] = [];
   for (const column of columns) {
-    if (!chosen.has(column.slug) || column.status !== 'ready') continue;
+    if (!chosen.has(column.slug)) continue;
+    if (column.status !== 'ready') {
+      unread.push(column);
+      continue;
+    }
     const held = names.filter((name) => column.byName.has(name));
     if (held.length > 0) targets.push({ column, names: held });
     if (column.truncated && names.some((name) => !column.byName.has(name))) uncertain.push(column);
   }
-  return { targets, uncertain };
+  return { targets, uncertain, unread };
 }
 
 /**
@@ -384,6 +417,46 @@ export function inlineRenameProblem(
     if (problem !== undefined) return `${holder.name}: ${problem}`;
   }
   return null;
+}
+
+/**
+ * The keys of `names` that no environment on screen holds once `deleted` has
+ * been taken out of each listing: what a delete removed from the page
+ * entirely, as opposed to from some environments only. Asked straight after a
+ * delete lands, against the listings it was planned from, before the reloads
+ * arrive.
+ */
+export function namesNoLongerHeld(
+  columns: readonly Pick<ModelColumn, 'slug' | 'byName'>[],
+  names: readonly string[],
+  deleted: readonly { slug: string; names: readonly string[] }[],
+): string[] {
+  return names.filter((name) =>
+    columns.every(
+      (column) =>
+        !column.byName.has(name) ||
+        deleted.some((entry) => entry.slug === column.slug && entry.names.includes(name)),
+    ),
+  );
+}
+
+/**
+ * The new names typed into keys' fields, without the ones typed for `names`:
+ * keys that have just been deleted, so their typed name has nothing left to
+ * rename, and would otherwise keep a row on screen and the unsaved-changes
+ * guard armed for good. The same map where none of them had one.
+ */
+export function withoutRenames(
+  renames: ReadonlyMap<string, string>,
+  names: Iterable<string>,
+): ReadonlyMap<string, string> {
+  let next: Map<string, string> | null = null;
+  for (const name of names) {
+    if (!renames.has(name)) continue;
+    next ??= new Map(renames);
+    next.delete(name);
+  }
+  return next ?? renames;
 }
 
 /** A column as the copy rules read it. */

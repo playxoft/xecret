@@ -330,6 +330,12 @@ export interface StagedChanges {
   /** Replaces one draft with several — how a pasted `.env` block expands. */
   expandDraft: (id: string, seeds: readonly DraftSeed[]) => void;
   removeDraft: (id: string) => void;
+  /**
+   * Moves every new row's first box from the environment `from` to `to`, for a
+   * view of several whose first environment was taken off the page. See
+   * `rehomedDraft`. The single-environment table never calls it.
+   */
+  rehomeDrafts: (from: string, to: string) => void;
 
   openEdit: (name: string) => void;
   /**
@@ -547,6 +553,36 @@ export function draftTargets(draft: Draft): readonly { slug: string; value: stri
   return Object.entries(draft.extraValues)
     .filter(([, value]) => value.length > 0)
     .map(([slug, value]) => ({ slug, value }));
+}
+
+/**
+ * A new row whose first box moves from the environment `from` to `to`, in a
+ * view of several where `from` was taken off the page.
+ *
+ * `draft.value` is always the first box's, written to whichever environment
+ * that box belongs to, so nothing typed under one environment's name may be
+ * left there when the box changes hands. What `to`'s own box held becomes the
+ * first box's value; what was typed for `from` goes with `from`, kept as the
+ * value of an environment no longer on screen, which a save reports as not
+ * written and keeps ("no longer on this page"), exactly as for any other box
+ * whose environment left. The last save's verdicts described the row as it
+ * was, so they go.
+ */
+export function rehomedDraft(draft: Draft, from: string, to: string): Draft {
+  if (from === to) return draft;
+  const extraValues: Record<string, string> = { ...draft.extraValues };
+  const value = extraValues[to] ?? '';
+  delete extraValues[to];
+  if (draft.value.length > 0) extraValues[from] = draft.value;
+  return {
+    ...draft,
+    value,
+    extraValues,
+    error: null,
+    failedIn: undefined,
+    confirmCrossing: undefined,
+    confirmCrossingIn: undefined,
+  };
 }
 
 /**
@@ -911,6 +947,10 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
 
   const removeDraft = useCallback((id: string) => {
     setDrafts((current) => current.filter((draft) => draft.id !== id));
+  }, []);
+
+  const rehomeDrafts = useCallback((from: string, to: string) => {
+    setDrafts((current) => current.map((draft) => rehomedDraft(draft, from, to)));
   }, []);
 
   const openEdit = useCallback((name: string) => {
@@ -1642,6 +1682,7 @@ export function useStagedChanges(io: SecretIo | null): StagedChanges {
     setDraftValueIn,
     expandDraft,
     removeDraft,
+    rehomeDrafts,
     openEdit,
     seedEdit,
     setEdit,

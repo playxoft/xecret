@@ -216,19 +216,30 @@ export function parseChord(chord: ShortcutChord): ParsedChord {
  * some versions of Chrome report the key left of `1` as `IntlBackslash`, not
  * `Backquote`, and a key remapped by a tool reports whatever the tool says.
  * The Indian layouts (ABC – India) type `₹` on that key in place of the
- * backtick, and `~` with Shift. Matched by what it types, the key works
- * wherever it is reported. Shift is still compared, so `Backquote` is the key
- * typing `` ` `` or `₹`, and `shift:Backquote` the one typing `~`.
+ * backtick, and `~` with Shift.
+ *
+ * Only where the key is reported in one of those places, or in none: `~` is
+ * Shift+`#` on a UK keyboard and AltGr+`+` on a German one, and neither is
+ * the backtick. Shift is still compared as for any chord, so in practice
+ * `Backquote` is the key typing `` ` `` or `₹`, and `shift:Backquote` the one
+ * typing `~`.
  */
-const TYPED_AS: Readonly<Record<string, readonly string[]>> = {
-  Backquote: ['`', '₹', '~'],
+const TYPED_AS: Readonly<
+  Record<string, { readonly keys: readonly string[]; readonly reportedAs: readonly string[] }>
+> = {
+  Backquote: { keys: ['`', '₹', '~'], reportedAs: ['IntlBackslash', '', 'Unidentified'] },
 };
 
-/** Whether a keystroke is the chord's key: by its place, or by what it types. */
+/** Whether a keystroke is the chord's key: by its place, or by what it types where that place is in doubt. */
 function isChordKey(code: string, event: ShortcutKeyEvent): boolean {
   if (code === event.code) return true;
   const typed = TYPED_AS[code];
-  return typed !== undefined && event.key !== undefined && typed.includes(event.key);
+  return (
+    typed !== undefined &&
+    typed.reportedAs.includes(event.code) &&
+    event.key !== undefined &&
+    typed.keys.includes(event.key)
+  );
 }
 
 /** The parts of a `keydown` the global shortcuts read: a seam, because the tests have no DOM. */
@@ -236,6 +247,8 @@ export interface ShortcutKeyEvent {
   code: string;
   /** What the key types, for the chords `TYPED_AS` lets match by it. */
   key?: string | undefined;
+  /** `KeyboardEvent.getModifierState`, for AltGr, which Linux reports without `altKey`. */
+  getModifierState?: ((key: string) => boolean) | undefined;
   shiftKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
@@ -262,7 +275,9 @@ export function matchShortcut(
   context: { overlayOpen: () => boolean; focusOwnsPlainKeys: () => boolean },
 ): ShortcutChord | null {
   if (event.defaultPrevented || event.repeat) return null;
-  if (event.altKey) return null;
+  // AltGr types a character (`{` on a German 7) rather than pressing a key:
+  // Windows reports it as Ctrl+Alt, Linux only through the modifier state.
+  if (event.altKey || event.getModifierState?.('AltGraph') === true) return null;
 
   const mod = event.metaKey || event.ctrlKey;
   const match = chords.find((chord) => {

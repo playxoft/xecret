@@ -213,6 +213,13 @@ export interface ValueFieldProps {
   prefilling: boolean;
   /** From the last write attempt, or from a failed seed. */
   error: string | null;
+  /**
+   * Why what the editor holds must not be saved, by the caller's own rules (an
+   * emptied value, a template retype with nothing read): said under the field
+   * while the editor is open, and holding Save and Enter back exactly as a
+   * value of the wrong shape does.
+   */
+  refusal?: string | null | undefined;
   /** Opens the editor. Given this field's plaintext when it already holds one. */
   onEditOpen: (cached?: string) => void;
   onDraftChange: (value: string) => void;
@@ -285,6 +292,7 @@ export function ValueField({
   forgetToken,
   prefilling,
   error,
+  refusal = null,
   onEditOpen,
   onDraftChange,
   onEditCancel,
@@ -634,11 +642,13 @@ export function ValueField({
           isProduction,
         })
       : null;
+  /** The caller's refusal, only while there is an editor for it to be about. */
+  const refused = editing && !prefilling ? refusal : null;
   // The live checks first: they describe what is in the box now, while `error`
   // describes the last attempt and may already be stale.
-  const problem = shapeProblem ?? policyIssue ?? error;
+  const problem = shapeProblem ?? policyIssue ?? refused ?? error;
   /** Whether the box holds something a save must not send. */
-  const blocked = shapeProblem !== null || policyIssue !== null;
+  const blocked = shapeProblem !== null || policyIssue !== null || refused !== null;
 
   /**
    * A revealed value the rules would refuse today — a warning, never a block.

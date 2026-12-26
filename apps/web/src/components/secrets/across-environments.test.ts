@@ -18,9 +18,11 @@ import {
   crossingMessage,
   DELETED,
   deleteEachAcross,
+  EMPTY_VALUE_REFUSAL,
   hasProblems,
   isServerReadable,
   KEY_UNAVAILABLE,
+  lineWriteRefusal,
   NOT_ATTEMPTED_MESSAGE,
   RENAMED,
   renameInEach,
@@ -233,6 +235,36 @@ describe('reporting an act', () => {
       ['Staging', 'QA'],
     );
     expect(partial.description).toContain('Staging and QA were not checked');
+  });
+
+  it('names the environments it could not read as not acted on, success or not', () => {
+    const success = summarizeAcross(
+      DELETED,
+      'OLD_KEY',
+      [{ slug: 'development', name: 'Development', ok: true }],
+      [],
+      ['Production'],
+    );
+    expect(success.variant).toBe('success');
+    expect(success.description).toBe(
+      'Production could not be read, so nothing was deleted from it.',
+    );
+
+    const partial = summarizeAcross(
+      RENAMED,
+      'OLD_KEY',
+      [
+        { slug: 'development', name: 'Development', ok: true },
+        { slug: 'staging', name: 'Staging', ok: false, message: 'Forbidden.' },
+      ],
+      ['QA'],
+      ['Production', 'Preview'],
+    );
+    expect(partial.variant).toBe('error');
+    expect(partial.description).toContain('QA was not checked');
+    expect(partial.description).toMatch(
+      /Production and Preview could not be read, so nothing was renamed in them\.$/,
+    );
   });
 
   it('uses each verb’s own preposition', () => {
@@ -907,6 +939,83 @@ describe('a type picked on one environment’s line', () => {
   });
 });
 
+describe('what a line will not write over a stored value', () => {
+  const stored = { valueType: 'string' };
+
+  it('refuses a template retype when nothing was read and nothing typed, in the single table’s words', () => {
+    // The seed reveal failed: the box is empty because nothing was read, and
+    // writing it would put an empty string over the credential.
+    expect(
+      lineWriteRefusal({ stored, seeded: false, draft: '', baseline: '', pendingType: 'template' }),
+    ).toBe(TEMPLATE_RETYPE_NEEDS_VALUE);
+    expect(
+      lineWriteRefusal({
+        stored: { valueType: 'template' },
+        seeded: false,
+        draft: '',
+        baseline: '',
+        pendingType: 'string',
+      }),
+    ).toBe(TEMPLATE_RETYPE_NEEDS_VALUE);
+  });
+
+  it('lets a retype through once the value is read, an empty stored value included', () => {
+    expect(
+      lineWriteRefusal({
+        stored,
+        seeded: true,
+        draft: 'v',
+        baseline: 'v',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: '', pendingType: 'template' }),
+    ).toBeNull();
+  });
+
+  it('lets a retype through with a new value typed, read or not', () => {
+    expect(
+      lineWriteRefusal({
+        stored,
+        seeded: false,
+        draft: 'Hello ${NAME}',
+        baseline: '',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses an emptied value, which the single table never writes', () => {
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: 'secret', pendingType: null }),
+    ).toBe(EMPTY_VALUE_REFUSAL);
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: 'secret', pendingType: 'int' }),
+    ).toBe(EMPTY_VALUE_REFUSAL);
+  });
+
+  it('leaves a type change within plain text, and a key not stored here, alone', () => {
+    // A type-only change takes the metadata route and writes no value.
+    expect(
+      lineWriteRefusal({ stored, seeded: false, draft: '', baseline: '', pendingType: 'int' }),
+    ).toBeNull();
+    expect(
+      lineWriteRefusal({
+        stored: null,
+        seeded: false,
+        draft: '',
+        baseline: '',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+  });
+
+  it('says what to do, with no dash in it', () => {
+    expect(EMPTY_VALUE_REFUSAL).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
 describe('deleting the selected keys from the environments chosen', () => {
   const targets = [
     { slug: 'development', name: 'Development', isProduction: false, names: ['A', 'B'] },
@@ -952,6 +1061,24 @@ describe('deleting the selected keys from the environments chosen', () => {
     const outcomes = await deleteEachAcross(targets.slice(0, 1), async () => {});
     expect(summarizeBulkDelete(outcomes, ['Staging']).description).toBe(
       'Staging was not checked: only its first page of keys was read, and it may also hold some of these.',
+    );
+  });
+
+  it('names a chosen environment that could not be read as not deleted from', async () => {
+    // Ticked in the selection bar, but unread: the delete never reached it, so
+    // a green "Deleted 2 secrets from Development" must say so as well.
+    const outcomes = await deleteEachAcross(targets.slice(0, 1), async () => {});
+    const summary = summarizeBulkDelete(outcomes, [], ['Production']);
+    expect(summary.title).toBe('Deleted 2 secrets from Development');
+    expect(summary.description).toBe(
+      'Production could not be read, so nothing was deleted from it.',
+    );
+
+    const failed = await deleteEachAcross(targets.slice(0, 1), async () => {
+      throw forbidden;
+    });
+    expect(summarizeBulkDelete(failed, [], ['Production', 'QA']).description).toMatch(
+      /Production and QA could not be read, so nothing was deleted from them\.$/,
     );
   });
 });

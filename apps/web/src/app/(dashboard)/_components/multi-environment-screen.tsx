@@ -27,6 +27,7 @@ import {
   EnvironmentSettingsDialog,
   openSettings,
   SettingsCatchUpNotice,
+  useProductionMarks,
 } from './environment-settings-screen';
 import type { EnvironmentSettingsChange, SettingsOpenRequest } from './environment-settings-screen';
 import { useOrganization } from './session';
@@ -43,20 +44,19 @@ type ChangeKind = 'promote' | 'restore' | 'override';
  * ── The single page's heading, for several ──
  * The heading names what is on screen rather than one environment, and badges
  * production where it is among them, with no standing sentence under it. Its
- * one button is the single page's Settings menu (`environment-menus.tsx`),
- * which asks first which environment, at its top, then offers that
- * environment's acts: promote into it, restore it to a point in time, a
- * personal override in it, import a file into it, export it, and its
- * settings, with the project's Manage items after them. Each opens that
- * environment's own dialog, as on its own page, with its key read through the
- * same door.
+ * one button is the single page's Settings menu (`environment-menus.tsx`):
+ * the project's Manage items first, then an item for each environment on
+ * screen opening that environment's acts (its settings, promote into it,
+ * restore it to a point in time, a personal override in it, import a file
+ * into it, export it), and Delete project last. Each opens that environment's
+ * own dialog, as on its own page, with its key read through the same door.
  */
 export function MultiEnvironmentView({
   orgId,
   projectId,
   project,
   environments,
-  shown,
+  shown: listed,
   all,
   switcher,
   projectActions,
@@ -79,6 +79,15 @@ export function MultiEnvironmentView({
   onEnvironmentDeleted: (slug: string) => void;
 }) {
   const organization = useOrganization(orgId);
+
+  /**
+   * The ones on screen, each with the production mark to go by: the settings
+   * dialog's, where it read that environment after the project's read did,
+   * so a production mark set there is confirmed by even when the project
+   * could not be read again (`useProductionMarks`).
+   */
+  const productionMarks = useProductionMarks(project.data, listed);
+  const shown = productionMarks.marked;
 
   /**
    * The organisation's secret policy (P19 §8), read once for every
@@ -128,7 +137,7 @@ export function MultiEnvironmentView({
     },
     [refreshProject, wrote],
   );
-  /** The single page's production mark has no counterpart here: each line reads its own. */
+  /** The single page's one mark has no counterpart here: `productionMarks` holds one per environment. */
   const settingsRead = useCallback(() => {}, []);
 
   /** The menu's act on one environment, while its dialog is open. */
@@ -200,6 +209,7 @@ export function MultiEnvironmentView({
             environments={environments}
             onChanged={settingsChanged}
             onEnvironmentRead={settingsRead}
+            onAnyEnvironmentRead={productionMarks.settingsRead}
             onDeleted={onEnvironmentDeleted}
             openRequest={settingsRequest}
             returnFocusTo={menuButton}

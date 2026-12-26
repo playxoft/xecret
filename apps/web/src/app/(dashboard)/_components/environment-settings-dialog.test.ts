@@ -178,8 +178,13 @@ vi.mock('@/components/projects/environment-settings-form', async (importOriginal
 
 const { Toaster } = await import('@/components/ui');
 const { markLeaveGuardDecoyExposed } = await import('@/components/ui/leave-guard');
-const { EnvironmentSettingsDialog, openSettings, SettingsCatchUpNotice, productionMark } =
-  await import('./environment-settings-screen');
+const {
+  EnvironmentSettingsDialog,
+  markedEnvironments,
+  openSettings,
+  SettingsCatchUpNotice,
+  productionMark,
+} = await import('./environment-settings-screen');
 const settingsPage =
   await import('../app/[orgId]/[projectId]/[envSlug]/settings/[[...section]]/page');
 
@@ -680,6 +685,25 @@ describe('the production mark under the dialog', () => {
     const newer = { project: 'read again' };
     expect(productionMark({ isProduction: true, after: PAGE_READ }, newer, false)).toBe(false);
     expect(productionMark({ isProduction: false, after: PAGE_READ }, newer, true)).toBe(true);
+  });
+
+  it('is kept environment by environment over several, each by its own read', () => {
+    const listed = [
+      { slug: 'development', isProduction: false },
+      { slug: 'staging', isProduction: false },
+      { slug: 'production', isProduction: true },
+    ];
+    // Staging marked as production in the dialog, the page's re-read failed.
+    const seen = new Map([['staging', { isProduction: true, after: PAGE_READ }]]);
+    expect(markedEnvironments(listed, seen, PAGE_READ).map((entry) => entry.isProduction)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    // Once the page has read since, its own marks again, and the list as it was.
+    expect(markedEnvironments(listed, seen, { project: 'read again' })).toBe(listed);
+    // With nothing read in the dialog, the list as it was, for a page keyed on it.
+    expect(markedEnvironments(listed, new Map(), PAGE_READ)).toBe(listed);
   });
 });
 

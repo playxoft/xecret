@@ -158,6 +158,19 @@ function names(list: readonly string[]): string {
   return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
 }
 
+/**
+ * The environments an act left out because they could not be read here (still
+ * loading, a read that failed, or no access), said as not acted on: " Production
+ * could not be read, so nothing was deleted from it." Empty when there are none.
+ */
+function notReachedSentence(unread: readonly string[], verb: AcrossVerb): string {
+  if (unread.length === 0) return '';
+  const one = unread.length === 1;
+  return ` ${names(unread)} could not be read, so nothing was ${verb.participle} ${
+    verb.preposition
+  } ${one ? 'it' : 'them'}.`;
+}
+
 /** The verb of an act, in the three forms its report needs. */
 export interface AcrossVerb {
   /** "Created", "Renamed", "Deleted". */
@@ -214,18 +227,21 @@ export function summarizeAcross(
   secretName: string,
   outcomes: readonly AcrossOutcome[],
   unchecked: readonly string[] = [],
+  unread: readonly string[] = [],
 ): AcrossSummary {
   const succeeded = outcomes.filter((outcome) => outcome.ok);
   const failed = outcomes.filter((outcome) => !outcome.ok);
   // Environments read only as far as their first page, where the key may be
-  // held past what was read. Said every time, so a success never reads as
-  // covering every environment on screen when it did not.
+  // held past what was read, and environments that could not be read at all.
+  // Said every time, so a success never reads as covering every environment
+  // on screen when it did not.
   const notChecked =
-    unchecked.length === 0
+    (unchecked.length === 0
       ? ''
       : ` ${names(unchecked)} ${unchecked.length === 1 ? 'was' : 'were'} not checked: only ${
           unchecked.length === 1 ? 'its' : 'their'
-        } first page of keys was read, and it may also hold ${secretName}.`;
+        } first page of keys was read, and it may also hold ${secretName}.`) +
+    notReachedSentence(unread, verb);
 
   if (failed.length === 0) {
     const title = `${verb.done} ${secretName} ${verb.preposition} ${names(succeeded.map((o) => o.name))}`;
@@ -579,6 +595,48 @@ export async function writeCellType(input: {
   );
 }
 
+/** Why an emptied editor is not saved over a stored value. */
+export const EMPTY_VALUE_REFUSAL =
+  'An empty value is not saved over a stored one. Type the new value, or press Cancel to keep the current one.';
+
+/**
+ * Why an environment's line must not write what its editor holds, or `null`
+ * when it may. The two rules the single table's save holds a stored key to:
+ *
+ *  - A change to or from a template is a value write, and the value it writes
+ *    back is the stored one the editor was seeded with. Where the seed never
+ *    arrived (the reveal failed, so the box is empty because nothing was read,
+ *    not because the value is empty) and nothing has been typed, there is no
+ *    value to write: refused, in the single table's words, rather than
+ *    writing an empty string over the credential.
+ *  - An editor emptied by the person is not a new value. The single table
+ *    never writes one; here, where the line saves on its own, it is refused
+ *    with the reason. A stored value that is itself empty, read and written
+ *    back with a new type, is not "emptied" and is allowed.
+ *
+ * A key that does not exist here yet is not held to either: its editor opens
+ * empty, and a create with nothing typed is no write at all.
+ */
+export function lineWriteRefusal(input: {
+  /** The stored secret, or `null` on a line with no such key. */
+  stored: Pick<SecretSummary, 'valueType'> | null;
+  /** Whether the editor holds the stored value, read through the audited reveal or a snapshot. */
+  seeded: boolean;
+  draft: string;
+  baseline: string;
+  /** A type picked on the line and not yet written, or `null`. */
+  pendingType: string | null;
+}): string | null {
+  const { stored, draft } = input;
+  if (stored === null) return null;
+  const retypesTemplate =
+    input.pendingType !== null &&
+    crossesTemplateBoundary(toSecretValueType(stored.valueType), input.pendingType);
+  if (retypesTemplate && !input.seeded && draft.length === 0) return TEMPLATE_RETYPE_NEEDS_VALUE;
+  if (draft.length === 0 && draft !== input.baseline) return EMPTY_VALUE_REFUSAL;
+  return null;
+}
+
 /** Why a copy into a server-encrypted environment from an end-to-end encrypted one is refused. */
 export const COPY_TO_SERVER_REFUSAL =
   'A value from an end-to-end encrypted environment cannot be copied into one that uses server-side encryption: the server would be able to read it there.';
@@ -736,6 +794,7 @@ export function bulkSucceeded(outcomes: readonly BulkOutcome[]): boolean {
 export function summarizeBulkDelete(
   outcomes: readonly BulkOutcome[],
   unchecked: readonly string[] = [],
+  unread: readonly string[] = [],
 ): AcrossSummary {
   const deleted = outcomes.reduce((sum, outcome) => sum + outcome.deleted.length, 0);
   const asked = outcomes.reduce(
@@ -744,11 +803,12 @@ export function summarizeBulkDelete(
     0,
   );
   const notChecked =
-    unchecked.length === 0
+    (unchecked.length === 0
       ? ''
       : ` ${names(unchecked)} ${unchecked.length === 1 ? 'was' : 'were'} not checked: only ${
           unchecked.length === 1 ? 'its' : 'their'
-        } first page of keys was read, and ${unchecked.length === 1 ? 'it' : 'they'} may also hold some of these.`;
+        } first page of keys was read, and ${unchecked.length === 1 ? 'it' : 'they'} may also hold some of these.`) +
+    notReachedSentence(unread, DELETED);
   const reached = outcomes.filter((outcome) => outcome.deleted.length > 0).map((o) => o.name);
 
   if (bulkSucceeded(outcomes)) {

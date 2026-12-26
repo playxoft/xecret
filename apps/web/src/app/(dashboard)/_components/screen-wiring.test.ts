@@ -203,8 +203,17 @@ describe('the settings dialog’s environment selector', () => {
 
   it('never hands the page another environment’s production mark', () => {
     expect(settings).toMatch(
-      /const read = useCallback\(\s*\(environment: EnvironmentDetail\) => \{\s*if \(current === envSlug\) onEnvironmentRead\(environment\);/,
+      /const read = useCallback\(\s*\(environment: EnvironmentDetail\) => \{\s*onAnyEnvironmentRead\?\.\(current, environment\);\s*if \(current === envSlug\) onEnvironmentRead\(environment\);/,
     );
+  });
+
+  it('hands a page over several environments each one’s mark, under its own slug', () => {
+    const multi = source('./multi-environment-screen.tsx');
+    expect(multi).toContain('const productionMarks = useProductionMarks(project.data, listed);');
+    expect(multi).toContain('const shown = productionMarks.marked;');
+    expect(attribute(multi, 'onAnyEnvironmentRead')).toBe('productionMarks.settingsRead');
+    // The columns, the badge and the table all go by the marked list.
+    expect(multi).toContain('useEnvironmentColumns(orgId, projectId, shown)');
   });
 });
 
@@ -934,9 +943,24 @@ describe('the stacked view, where a static render cannot see', () => {
       ),
     ).toHaveLength(2);
     expect(table).toMatch(
-      /summarizeBulkDelete\(\s*outcomes,\s*bulkPlan\.uncertain\.map\(\(column\) => column\.name\),?\s*\)/,
+      /summarizeBulkDelete\(\s*outcomes,\s*bulkPlan\.uncertain\.map\(\(column\) => column\.name\),\s*bulkPlan\.unread\.map\(\(column\) => column\.name\),?\s*\)/,
     );
     expect(dialogs).toContain('title="May also hold it, not included"');
+  });
+
+  it('names the environments it could not read as not acted on, in the dialog and the report', () => {
+    // A ticked environment whose read failed, or that is still loading, never
+    // drops out of an act unannounced.
+    expect(
+      table.match(
+        /summarizeAcross\(\s*(?:DELETED|RENAMED),[^;]*?uncertain\.map\(\(column\) => column\.name\),\s*unread\.map\(\(column\) => column\.name\)/g,
+      ),
+    ).toHaveLength(2);
+    expect(table.match(/unread=\{unread\}/g)).toHaveLength(2);
+    expect(table).toContain('unread={bulkPlan.unread}');
+    expect(dialogs).toContain('title="Not included, could not be read"');
+    // Its box in the selection bar is drawn empty and closed, never ticked.
+    expect(table).toContain('checked={readable && bulkChosen.has(column.slug)}');
   });
 
   it('asks for the name typed to delete from production, from a line, a row or a selection', () => {
@@ -1036,13 +1060,15 @@ describe('the stacked view, where a static render cannot see', () => {
   it('renames a key typed into its own field by the rename-across rules, and no others', () => {
     // One rule for the field and the confirmation: every holder checked, a
     // locked one included, the production naming rule and templates with it.
+    // An environment that could not be read, whose kept listing holds the key,
+    // stops it too, rather than being left under the old name.
     expect(table).toMatch(
-      /function renameCheck\(from: string, to: string\) \{\s*const \{ holders \} = rowActTargets\(columns, from\);[\s\S]*?problems: renameProblems\(\{[\s\S]*?policy,\s*\}\),/,
+      /function renameCheck\(from: string, to: string\) \{\s*const \{ holders, unread \} = rowActTargets\(columns, from\);\s*const stale = unreadHolders\(unread, from\);[\s\S]*?problems: renameProblems\(\{[\s\S]*?\.\.\.stale\.map\(\(column\) => \(\{ \.\.\.column, blocked: UNREAD_RENAME_BLOCK \}\)\),[\s\S]*?policy,\s*\}\),/,
     );
     expect(table).toContain(
       'const check = draftName === name ? null : renameCheck(name, draftName);',
     );
-    expect(table).toContain('inlineRenameProblem(check.problems, check.holders)');
+    expect(table).toContain('inlineRenameProblem(check.problems, check.everyHolder)');
     // Enter opens the confirmation on the name typed, which lists the
     // environments it cannot vouch for and refuses the whole rename on any
     // problem; only a rename that reached every holder clears the field.
@@ -1050,8 +1076,49 @@ describe('the stacked view, where a static render cannot see', () => {
     const dialog = table.slice(table.indexOf('<AcrossDialog\n                key={`rename:'));
     expect(attribute(dialog, 'initialTo')).toBe('renamingRow.to');
     expect(attribute(dialog, 'uncertain')).toBe('uncertain');
+    expect(attribute(dialog, 'unread')).toBe('unread');
     expect(attribute(dialog, 'problems')).toBe('(to) => renameCheck(from, to).problems');
     expect(dialog).toContain('if (allSucceeded(outcomes)) typeName(from, from);');
+  });
+
+  it('drops a typed name for a key a delete took off the page, from a line, a row or a selection', () => {
+    // Otherwise the typed name holds a row with nothing left to rename on
+    // screen, and the unsaved-changes guard armed, for good.
+    expect(table).toMatch(
+      /async function deleteFromLine\(slug: string, name: string\) \{[\s\S]*?forgetRenamesOfDeleted\(\[\{ slug, names: \[name\] \}\], \[name\]\);/,
+    );
+    expect(table).toMatch(
+      /forgetRenamesOfDeleted\(\s*done\.map\(\(slug\) => \(\{ slug, names: \[deletingRow\] \}\)\),\s*\[deletingRow\],\s*\);/,
+    );
+    expect(table).toMatch(
+      /forgetRenamesOfDeleted\(\s*outcomes\.map\(\(outcome\) => \(\{ slug: outcome\.slug, names: outcome\.deleted \}\)\),\s*outcomes\.flatMap\(\(outcome\) => outcome\.deleted\),\s*\);/,
+    );
+    expect(table).toMatch(
+      /const gone = namesNoLongerHeld\(columns, names, deleted\);\s*if \(gone\.length > 0\) setRenames\(\(current\) => withoutRenames\(current, gone\)\);/,
+    );
+  });
+
+  it('moves new rows whose first environment left the page, or drops them and says so', () => {
+    // Never a save bar counting rows that are drawn nowhere and saving nothing.
+    expect(table).toMatch(
+      /if \(homeSlug !== null && !bySlug\.has\(homeSlug\) && staged\.drafts\.length > 0 && !staged\.saving\) \{\s*if \(draftCandidate !== null\) \{\s*staged\.rehomeDrafts\(homeSlug, draftCandidate\.slug\);\s*setHomeSlug\(draftCandidate\.slug\);\s*\} else \{[\s\S]*?staged\.discardAll\(\);\s*setHomeSlug\(null\);/,
+    );
+    expect(table).toContain('{discardedDrafts !== null ? (');
+  });
+
+  it('holds a line back from writing an emptied value, or a template retype with nothing read', () => {
+    expect(line).toContain(
+      'return lineWriteRefusal({ stored: secret, seeded, draft, baseline, pendingType });',
+    );
+    // Asked before the confirmation opens, and again at the write itself.
+    expect(line).toMatch(/function commit\(\) \{[\s\S]*?if \(refusalNow\(\) !== null\) return;/);
+    expect(line).toMatch(
+      /async function write\(\) \{[\s\S]*?const refused = refusalNow\(\);\s*if \(refused !== null\) throw refusal\(refused\);\s*setSaving\(true\);/,
+    );
+    // A failed seed leaves the editor unseeded; only a reveal that landed seeds it.
+    expect(line).toContain('setSeeded(known !== undefined);');
+    expect(line).toMatch(/setBaseline\(plaintext\);\s*setSeeded\(true\);/);
+    expect(attribute(line, 'refusal')).toBe('shownRefusal');
   });
 
   it('draws the single table’s selection bar, save bar and toolbar, not copies of them', () => {

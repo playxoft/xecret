@@ -208,6 +208,7 @@ export function EnvironmentSettingsDialog({
   environments = [],
   onChanged,
   onEnvironmentRead,
+  onAnyEnvironmentRead,
   onDeleted,
   children,
   openRequest,
@@ -243,6 +244,12 @@ export function EnvironmentSettingsDialog({
    */
   onEnvironmentRead: (environment: EnvironmentDetail) => void;
   /**
+   * Called with every read the dialog makes of whichever environment it is
+   * showing, with its slug: for a page that confirms writes into several
+   * environments by their production marks (see `useProductionMarks`).
+   */
+  onAnyEnvironmentRead?: ((slug: string, environment: EnvironmentDetail) => void) | undefined;
+  /**
    * Once an environment has been deleted from the danger section, by slug:
    * where the page goes, which it knows and the dialog does not (see
    * `EnvironmentScreen`). Absent, the card moves to the project's address.
@@ -267,15 +274,22 @@ export function EnvironmentSettingsDialog({
   // Whose settings: the address's where it names an environment on offer,
   // else the one the dialog opens on. Held here as well, so the selector
   // answers in the same frame, and following the address as the section does.
-  const environmentFromAddress = settingsEnvironmentFromQuery(
-    params?.get(ENVIRONMENT_SETTINGS_ENV_PARAM),
-    environments,
-    envSlug,
-  );
+  //
+  // It follows the address itself, and the page's environment while the
+  // dialog is closed, but never `envSlug` moving under an open dialog. Over
+  // several environments `envSlug` is the first one shown, and a reorder (this
+  // dialog's own Display order, or a teammate's arriving with a re-read) makes
+  // another environment first. Following it then moved an open dialog onto
+  // that environment's settings, on the same section, and the next change
+  // landed there.
+  const addressed = params?.get(ENVIRONMENT_SETTINGS_ENV_PARAM) ?? null;
+  const environmentFromAddress = settingsEnvironmentFromQuery(addressed, environments, envSlug);
   const [selected, setSelected] = useState(environmentFromAddress);
-  const [seenEnvironment, setSeenEnvironment] = useState(environmentFromAddress);
-  if (environmentFromAddress !== seenEnvironment) {
-    setSeenEnvironment(environmentFromAddress);
+  const [seenAddressed, setSeenAddressed] = useState(addressed);
+  if (addressed !== seenAddressed) {
+    setSeenAddressed(addressed);
+    setSelected(environmentFromAddress);
+  } else if (section === null && selected !== environmentFromAddress) {
     setSelected(environmentFromAddress);
   }
   // Opened from a menu item: the section and the environment answer now,
@@ -307,9 +321,10 @@ export function EnvironmentSettingsDialog({
   );
   const read = useCallback(
     (environment: EnvironmentDetail) => {
+      onAnyEnvironmentRead?.(current, environment);
       if (current === envSlug) onEnvironmentRead(environment);
     },
-    [current, envSlug, onEnvironmentRead],
+    [current, envSlug, onEnvironmentRead, onAnyEnvironmentRead],
   );
   const deleted = useMemo(
     () => (onDeleted === undefined ? undefined : () => onDeleted(current)),
@@ -822,10 +837,72 @@ export function useProductionMark(
 }
 
 /**
+ * `listed`, each with the production mark to go by (`productionMark`, by
+ * slug), and `listed` itself where no mark differs.
+ */
+export function markedEnvironments<T extends { slug: string; isProduction: boolean }>(
+  listed: readonly T[],
+  seen: ReadonlyMap<string, ProductionSeenInSettings>,
+  pageRead: unknown,
+): readonly T[] {
+  let differs = false;
+  const next = listed.map((entry) => {
+    const isProduction = productionMark(seen.get(entry.slug) ?? null, pageRead, entry.isProduction);
+    if (isProduction === entry.isProduction) return entry;
+    differs = true;
+    return { ...entry, isProduction };
+  });
+  return differs ? next : listed;
+}
+
+/**
+ * `productionMark` for a page over several environments: each environment's
+ * mark to go by, and the callback the settings dialog hands each read of
+ * whichever environment it shows to.
+ *
+ * The stacked table confirms a write into each environment by that
+ * environment's mark, which comes from the page's read of the project. After
+ * "Mark as production" in the dialog, a re-read that failed left the table
+ * writing into the new production environment without production's
+ * confirmation; the dialog's read is newer, so until the page's next read
+ * lands it is the one, environment by environment, as on the single page.
+ *
+ * `listed` comes back as it was where no mark differs, so a page that keys
+ * its reads on it does not read again for nothing.
+ */
+export function useProductionMarks<T extends { slug: string; isProduction: boolean }>(
+  pageRead: unknown,
+  listed: readonly T[],
+): {
+  marked: readonly T[];
+  settingsRead: (slug: string, environment: EnvironmentDetail) => void;
+} {
+  const [seen, setSeen] = useState<ReadonlyMap<string, ProductionSeenInSettings>>(() => new Map());
+  const latestPageRead = useRef(pageRead);
+  useEffect(() => {
+    latestPageRead.current = pageRead;
+  });
+  const settingsRead = useCallback((slug: string, environment: EnvironmentDetail) => {
+    setSeen((current) =>
+      new Map(current).set(slug, {
+        isProduction: environment.isProduction,
+        after: latestPageRead.current,
+      }),
+    );
+  }, []);
+  const marked = useMemo(
+    () => markedEnvironments(listed, seen, pageRead),
+    [listed, seen, pageRead],
+  );
+  return { marked, settingsRead };
+}
+
+/**
  * Said above the environment page's values when the page could not read the
  * environment again after a change made in its settings, twice. It does not
  * stand in anybody's way: the change was saved, the production mark comes from
- * the settings' own read (`useProductionMark`), and the rest is the heading and
+ * the settings' own read (`useProductionMark`, or `useProductionMarks` over several
+ * environments), and the rest is the heading and
  * the badges, which a retry or a reload puts right.
  */
 export function SettingsCatchUpNotice({ show, onRetry }: { show: boolean; onRetry: () => void }) {

@@ -107,6 +107,7 @@ export function AcrossDialog({
   name,
   holders,
   uncertain,
+  unread = [],
   problems: check,
   initialTo,
   onOpenChange,
@@ -124,6 +125,12 @@ export function AcrossDialog({
   holders: readonly DialogEnvironment[];
   /** Environments that may hold it past the page read, which the act does not reach. */
   uncertain: readonly DialogEnvironment[];
+  /**
+   * Environments on screen that could not be read here, which the act does
+   * not reach either: named as left out. For a rename, one of them known to
+   * hold the key carries a problem in `problems` and stops it.
+   */
+  unread?: readonly DialogEnvironment[] | undefined;
   /** For a rename, what each holder says about the new name. */
   problems: ((to: string) => AcrossProblems) | null;
   onOpenChange: (open: boolean) => void;
@@ -141,6 +148,9 @@ export function AcrossDialog({
     problems === null
       ? 0
       : holders.filter((column) => problems.bySlug[column.slug] !== undefined).length;
+  /** Environments left out because they could not be read, that a rename may not leave behind. */
+  const blockingUnread =
+    problems === null ? [] : unread.filter((column) => problems.bySlug[column.slug] !== undefined);
   const production = holders.some((column) => column.isProduction);
   const phraseOk = !production || mode !== 'delete' || typed === name;
   const canRun = outcomes === null && !running && holders.length > 0 && phraseOk && !refused;
@@ -252,6 +262,26 @@ export function AcrossDialog({
 
           <UncertainNotice names={uncertain.map((column) => column.name)} subject={name} />
 
+          <UnreadNotice
+            names={unread
+              .filter((column) => !blockingUnread.includes(column))
+              .map((column) => column.name)}
+            verb={mode === 'rename' ? 'renamed in' : 'deleted from'}
+          />
+
+          {blockingUnread.length > 0 && outcomes === null ? (
+            <Alert
+              tone="danger"
+              title="Nothing is renamed while an environment holding it is unread"
+            >
+              {`${listNames(blockingUnread.map((column) => column.name))} could not be read just now, and ${
+                blockingUnread.length === 1 ? 'holds' : 'hold'
+              } ${name}. Renaming the rest would leave the key under its old name there. Try again once ${
+                blockingUnread.length === 1 ? 'it has' : 'they have'
+              } been read.`}
+            </Alert>
+          ) : null}
+
           {refused && holderProblems > 0 && outcomes === null ? (
             <Alert tone="danger" title="Nothing is renamed while any of these has a problem">
               Fix what is listed beside each environment, or rename the key from each
@@ -312,12 +342,15 @@ export function AcrossDialog({
 export function BulkDeleteAcrossDialog({
   targets,
   uncertain,
+  unread = [],
   onOpenChange,
   run,
 }: {
   /** Each environment reached, with the ticked keys it holds. */
   targets: readonly (DialogEnvironment & { names: readonly string[] })[];
   uncertain: readonly DialogEnvironment[];
+  /** Chosen environments that could not be read here: named as not deleted from. */
+  unread?: readonly DialogEnvironment[] | undefined;
   onOpenChange: (open: boolean) => void;
   run: () => Promise<BulkOutcome[]>;
 }) {
@@ -414,6 +447,8 @@ export function BulkDeleteAcrossDialog({
 
           <UncertainNotice names={uncertain.map((column) => column.name)} subject="some of them" />
 
+          <UnreadNotice names={unread.map((column) => column.name)} verb="deleted from" />
+
           {phrase !== null && outcomes === null ? (
             <PhraseField phrase={phrase} value={typed} onChange={setTyped} disabled={running} />
           ) : null}
@@ -489,6 +524,32 @@ function UncertainNotice({ names, subject }: { names: readonly string[]; subject
       } among ${subject === 'some of them' ? 'the rest' : 'the first page'}. ${
         one ? 'It is' : 'They are'
       } left as ${one ? 'it is' : 'they are'}: open ${one ? 'it' : 'each'} on its own to check.`}
+    </Alert>
+  );
+}
+
+/**
+ * The environments an act leaves out because they could not be read here
+ * (still loading, a read that failed, or no access), said before it runs:
+ * whatever a listing kept from an earlier read says, nothing is done there.
+ */
+function UnreadNotice({
+  names,
+  verb,
+}: {
+  names: readonly string[];
+  /** "deleted from", "renamed in". */
+  verb: string;
+}) {
+  if (names.length === 0) return null;
+  const one = names.length === 1;
+  return (
+    <Alert tone="info" title="Not included, could not be read">
+      {`${listNames(names)} could not be read here, so nothing is ${verb} ${
+        one ? 'it' : 'them'
+      }. Open ${one ? 'it' : 'each'} on its own, or try again once ${
+        one ? 'it has' : 'they have'
+      } been read.`}
     </Alert>
   );
 }
