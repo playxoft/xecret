@@ -13,6 +13,7 @@ import {
   hasNewValue,
   isBlankDraft,
   isTouched,
+  rehomedDraft,
   wantsRename,
 } from './staged-changes';
 import type { Draft, PendingEdit, TargetClaims } from './staged-changes';
@@ -132,6 +133,65 @@ describe('draftTargets', () => {
 
   it('is empty for the ordinary single-environment row', () => {
     expect(draftTargets(draft({ name: 'API_KEY', value: 'x' }))).toEqual([]);
+  });
+});
+
+describe('rehomedDraft', () => {
+  // The stacked view's new rows write their first box to one environment, the
+  // "home". When that environment is taken off the page the rows move to
+  // another; nothing typed under one environment's name may follow the box to
+  // a different one.
+  it('takes the new first environment’s own box as the first box’s value', () => {
+    const row = rehomedDraft(
+      draft({ name: 'API_KEY', value: 'dev-value', extraValues: { staging: 'staging-value' } }),
+      'development',
+      'staging',
+    );
+    expect(row.value).toBe('staging-value');
+    expect(row.extraValues).toEqual({ development: 'dev-value' });
+  });
+
+  it('keeps what was typed for the environment that left, as a box no longer on screen', () => {
+    // A save reports that box as not written ("no longer on this page") and
+    // keeps the value, as for any other environment taken off the page.
+    const row = rehomedDraft(draft({ name: 'API_KEY', value: 'dev-value' }), 'development', 'qa');
+    expect(row.value).toBe('');
+    expect(draftTargets(row)).toEqual([{ slug: 'development', value: 'dev-value' }]);
+    expect(isBlankDraft(row)).toBe(false);
+  });
+
+  it('carries no empty value for the environment that left', () => {
+    const row = rehomedDraft(
+      draft({ name: 'API_KEY', extraValues: { staging: 'x' } }),
+      'development',
+      'staging',
+    );
+    expect(row.extraValues).toEqual({});
+    expect(row.value).toBe('x');
+  });
+
+  it('drops the last save’s verdicts, which described the row as it was', () => {
+    const row = rehomedDraft(
+      draft({
+        name: 'API_KEY',
+        value: 'v',
+        error: { field: 'value', message: 'Refused.' },
+        failedIn: { staging: 'Refused there.' },
+        confirmCrossing: true,
+        confirmCrossingIn: { staging: true },
+      }),
+      'development',
+      'staging',
+    );
+    expect(row.error).toBeNull();
+    expect(row.failedIn).toBeUndefined();
+    expect(row.confirmCrossing).toBeUndefined();
+    expect(row.confirmCrossingIn).toBeUndefined();
+  });
+
+  it('leaves a row alone when the environment does not change', () => {
+    const row = draft({ name: 'API_KEY', value: 'v' });
+    expect(rehomedDraft(row, 'development', 'development')).toBe(row);
   });
 });
 

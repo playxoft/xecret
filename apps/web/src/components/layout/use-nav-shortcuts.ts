@@ -182,9 +182,9 @@ function isOverlayOpen(): boolean {
  * key is what a printed cap refers to, and `Shift`+`1` does not report `"1"`.
  *
  * Every chord is exact about the modifiers it does *not* want, so `mod:KeyK`
- * never fires for ⌘⇧K. Two chords on one key that differ only by a modifier —
- * `⇧2` navigates, `⌘⇧2` compares — are therefore genuinely distinct, which is
- * the property the environment switcher is built on.
+ * never fires for ⌘⇧K. Two chords on one key that differ only by a modifier
+ * are therefore genuinely distinct: the environment switcher binds the bare
+ * digits, and `⇧2` held in the same place fires none of them.
  */
 export type ShortcutChord = `${'' | 'shift:' | 'mod:' | 'mod+shift:'}${string}`;
 
@@ -206,6 +206,89 @@ export function parseChord(chord: ShortcutChord): ParsedChord {
     shift: tokens.includes('shift'),
     mod: tokens.includes('mod'),
   };
+}
+
+/**
+ * What a key types, for the chords whose physical key a browser does not
+ * always name: the key may then be matched by what it types instead.
+ *
+ * The backtick is the one. On a Mac with an ISO keyboard, Safari, Firefox and
+ * some versions of Chrome report the key left of `1` as `IntlBackslash`, not
+ * `Backquote`, and a key remapped by a tool reports whatever the tool says.
+ * The Indian layouts (ABC – India) type `₹` on that key in place of the
+ * backtick, and `~` with Shift.
+ *
+ * Only where the key is reported in one of those places, or in none: `~` is
+ * Shift+`#` on a UK keyboard and AltGr+`+` on a German one, and neither is
+ * the backtick. Shift is still compared as for any chord, so in practice
+ * `Backquote` is the key typing `` ` `` or `₹`, and `shift:Backquote` the one
+ * typing `~`.
+ */
+const TYPED_AS: Readonly<
+  Record<string, { readonly keys: readonly string[]; readonly reportedAs: readonly string[] }>
+> = {
+  Backquote: { keys: ['`', '₹', '~'], reportedAs: ['IntlBackslash', '', 'Unidentified'] },
+};
+
+/** Whether a keystroke is the chord's key: by its place, or by what it types where that place is in doubt. */
+function isChordKey(code: string, event: ShortcutKeyEvent): boolean {
+  if (code === event.code) return true;
+  const typed = TYPED_AS[code];
+  return (
+    typed !== undefined &&
+    typed.reportedAs.includes(event.code) &&
+    event.key !== undefined &&
+    typed.keys.includes(event.key)
+  );
+}
+
+/** The parts of a `keydown` the global shortcuts read: a seam, because the tests have no DOM. */
+export interface ShortcutKeyEvent {
+  code: string;
+  /** What the key types, for the chords `TYPED_AS` lets match by it. */
+  key?: string | undefined;
+  /** `KeyboardEvent.getModifierState`, for AltGr, which Linux reports without `altKey`. */
+  getModifierState?: ((key: string) => boolean) | undefined;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  repeat: boolean;
+  defaultPrevented: boolean;
+}
+
+/**
+ * Which of `chords` a keystroke fires, or `null` for none.
+ *
+ * None for a key held down (its repeats), one something else has already
+ * handled, or one with Alt; and none while an overlay is open, or, for a chord
+ * without `mod`, while the focused element owns plain keys (see
+ * `useGlobalShortcuts` for why the two kinds differ there). The modifiers
+ * must match the chord exactly, so a bare `Digit1` never fires for `⇧1`.
+ *
+ * The overlay and the focus are asked only once a chord matches, so a
+ * keystroke nobody bound never touches the DOM.
+ */
+export function matchShortcut(
+  chords: readonly ShortcutChord[],
+  event: ShortcutKeyEvent,
+  context: { overlayOpen: () => boolean; focusOwnsPlainKeys: () => boolean },
+): ShortcutChord | null {
+  if (event.defaultPrevented || event.repeat) return null;
+  // AltGr types a character (`{` on a German 7) rather than pressing a key:
+  // Windows reports it as Ctrl+Alt, Linux only through the modifier state.
+  if (event.altKey || event.getModifierState?.('AltGraph') === true) return null;
+
+  const mod = event.metaKey || event.ctrlKey;
+  const match = chords.find((chord) => {
+    const parsed = parseChord(chord);
+    return isChordKey(parsed.code, event) && parsed.shift === event.shiftKey && parsed.mod === mod;
+  });
+  if (match === undefined) return null;
+
+  if (context.overlayOpen()) return null;
+  if (!parseChord(match).mod && context.focusOwnsPlainKeys()) return null;
+  return match;
 }
 
 /**
@@ -256,36 +339,47 @@ export function useGlobalShortcuts(
   useEffect(() => {
     if (!enabled || chords === '') return;
 
-    const parsed = chords
-      .split('|')
-      .map((chord) => ({ chord, ...parseChord(chord as ShortcutChord) }));
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return;
-      if (event.altKey) return;
-
-      const mod = event.metaKey || event.ctrlKey;
-      const match = parsed.find(
-        (candidate) =>
-          candidate.code === event.code &&
-          candidate.shift === event.shiftKey &&
-          candidate.mod === mod,
-      );
-      if (match === undefined) return;
-
-      if (isOverlayOpen()) return;
-      if (!match.mod && focusOwnsPlainKeys(event.target)) return;
-
-      const action = latest.current[match.chord as ShortcutChord];
-      if (action === undefined) return;
-
-      event.preventDefault();
-      action();
-    }
+    const onKeyDown = shortcutListener(
+      chords.split('|') as ShortcutChord[],
+      (chord) => latest.current[chord],
+    );
 
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [chords, enabled]);
+}
+
+/** What the listener reads besides the keys: where focus is, and the way to claim the event. */
+export type ShortcutListenerEvent = ShortcutKeyEvent &
+  Pick<KeyboardEvent, 'target' | 'preventDefault'>;
+
+/**
+ * The keydown listener `useGlobalShortcuts` subscribes, for the chords it binds.
+ *
+ * Split out of the hook so the guards above can be driven with a plain object
+ * in a suite that has no DOM, and so a shortcut's test exercises the rules it
+ * really runs under rather than a restatement of them. `actionFor` is asked at
+ * the keypress, which is how the hook hands over the latest closures without
+ * subscribing again.
+ */
+export function shortcutListener(
+  chords: readonly ShortcutChord[],
+  actionFor: (chord: ShortcutChord) => (() => void) | undefined,
+): (event: ShortcutListenerEvent) => void {
+  return function onKeyDown(event) {
+    // The matching rules are `matchShortcut`'s, so the two can never drift.
+    const match = matchShortcut(chords, event, {
+      overlayOpen: isOverlayOpen,
+      focusOwnsPlainKeys: () => focusOwnsPlainKeys(event.target),
+    });
+    if (match === null) return;
+
+    const action = actionFor(match);
+    if (action === undefined) return;
+
+    event.preventDefault();
+    action();
+  };
 }
 
 /** One chord, for the callers that only have one. */

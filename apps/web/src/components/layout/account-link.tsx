@@ -4,12 +4,14 @@ import Link from 'next/link';
 import { useSyncExternalStore } from 'react';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 
+import { GridIcon } from '@/components/ui/icons';
+import { cn } from '@/lib/cn';
 import { hasSessionHint, POST_SIGN_IN_PATH, SIGN_IN_PATH } from '@/lib/session-hint';
 
 /*
  * The public chrome's account button, and the session hint it is chosen by.
  *
- * Its own module, apart from the landing page's `S` listener in
+ * Its own module, apart from the landing page's `S` and `O` listener in
  * `sign-in-shortcut.tsx`: this one is on every public page, and it should
  * bring the router and the shortcut machinery to none of them.
  */
@@ -58,6 +60,16 @@ type AccountLinkProps = Omit<ComponentPropsWithoutRef<typeof Link>, 'href' | 'ch
 };
 
 /**
+ * The mark beside "Dashboard": the four tiles of an app's home screen, which
+ * is what the button opens. It is what tells the two states apart at a
+ * glance, with no change of colour: both are the one filled accent pill.
+ * Decorative (`GridIcon` is `aria-hidden`), so the name stays "Dashboard".
+ */
+export function DashboardIcon({ className }: { className?: string }) {
+  return <GridIcon className={cn('size-3.5 shrink-0', className)} />;
+}
+
+/**
  * The header's account button: "Sign in" for a visitor, "Dashboard" (to
  * `/app`) for one who looks signed in, on every public page.
  *
@@ -67,24 +79,29 @@ type AccountLinkProps = Omit<ComponentPropsWithoutRef<typeof Link>, 'href' | 'ch
  * server, so nothing makes a page dynamic or splits its cache. The question is
  * asked in the browser, after mount (`useSessionHint`).
  *
- * ── Why nothing moves when the answer arrives ──
- * Both labels are always rendered, stacked in one grid cell, and the one that
- * does not apply is `invisible` and `aria-hidden`. The cell is as wide as the
- * wider label in both states, so the button keeps one width from the first
- * paint, and swapping "Sign in" for "Dashboard" after hydration shifts nothing
- * beside it. The first paint says "Sign in": it is what most readers of a
- * public page need, what a crawler and a reader without JavaScript should see,
- * and the safe guess, since a signed-in visitor sent to `/sign-in` is still
- * sent on to the dashboard.
+ * ── Why each label is its own width ──
+ * The button holds the label it shows and nothing else: no second label kept
+ * invisible to reserve room, and no minimum width. So "Sign in" is as narrow
+ * as "Sign in", which is what nearly every reader of a public page sees. The
+ * first paint says "Sign in": it is what most readers need, what a crawler and
+ * a reader without JavaScript should see, and the safe guess, since a
+ * signed-in visitor sent to `/sign-in` is still sent on to the dashboard.
+ *
+ * For a visitor who looks signed in, the label becomes "Dashboard" once, on
+ * the commit after hydration, and the button grows by the difference in one
+ * step. That swap is the only movement there is: the box is never drawn at the
+ * wrong width for the label inside it, and nothing is rendered that is not
+ * shown. On a client-side navigation between public pages there is no swap at
+ * all, because the hint is read on the first render.
  *
  * ── On the narrowest screens ──
- * The button is always as wide as "Dashboard", and on a 320px phone the bar
- * once had no room for that: the theme toggle makes way for it there, moving
- * into the menu (`SiteHeader`, `MobileNav`). The label is never cut short, and
- * the width never changes when the answer arrives, at any size. The arithmetic
- * is beside the toggle in `SiteHeader`.
+ * Both labels fit whole at 320px. The theme toggle makes way for the account
+ * button below 360px, moving into the menu (`SiteHeader`, `MobileNav`), and
+ * the Dashboard mark joins the label from `sm` up, where the bar has room to
+ * spare. The label is never cut short. The arithmetic is beside the toggle in
+ * `SiteHeader`.
  *
- * It also keeps the button and the landing page's `S` agreeing: both lead to
+ * It also keeps the button and the landing page's keys agreeing: both lead to
  * the dashboard for a visitor with a session (`signInDestination`).
  *
  * Props are forwarded because `Button asChild` clones this element with the
@@ -100,17 +117,14 @@ export function AccountLinkView({
   trailing,
   ...rest
 }: AccountLinkProps & { signedIn: boolean }) {
-  const shown = accountAction(signedIn);
-  const hidden = accountAction(!signedIn);
+  const { label, href } = accountAction(signedIn);
 
   return (
-    <Link href={shown.href} {...rest}>
-      <span className="grid justify-items-center">
-        <span className="col-start-1 row-start-1">{shown.label}</span>
-        <span aria-hidden="true" className="invisible col-start-1 row-start-1">
-          {hidden.label}
-        </span>
-      </span>
+    <Link href={href} {...rest}>
+      {/* From `sm` up only: below it the bar has no room for the mark, and the
+          label alone is what has to fit at 320px. */}
+      {signedIn ? <DashboardIcon className="-mx-0.5 hidden sm:block" /> : null}
+      {label}
       {trailing}
     </Link>
   );

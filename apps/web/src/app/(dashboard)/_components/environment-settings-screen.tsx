@@ -6,19 +6,20 @@ import {
   use,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ComponentType, ReactElement } from 'react';
+import type { ComponentType, ReactElement, ReactNode, RefObject } from 'react';
 
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import {
   DeleteEnvironmentCard,
   EnvironmentSettingsForm,
 } from '@/components/projects/environment-settings-form';
-import { EnvironmentKeyCard } from '@/components/envkeys';
+import { EnvironmentKeyCard, useEnvironmentKeys } from '@/components/envkeys';
 import type { EnvironmentKeyHandle } from '@/components/envkeys';
 import { EnvironmentPolicyCard } from '@/components/environments/environment-policy-card';
 import { InheritanceCard } from '@/components/environments/inheritance-card';
@@ -32,6 +33,12 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Tabs,
   TabsContent,
   TabsList,
@@ -42,18 +49,21 @@ import { cn } from '@/lib/cn';
 import {
   closeEnvironmentSettings,
   openEnvironmentSettings,
+  showEnvironmentSettingsFor,
   showEnvironmentSettingsSection,
 } from '../_lib/environment-settings-history';
 import {
   apiPath,
+  ENVIRONMENT_SETTINGS_ENV_PARAM,
   ENVIRONMENT_SETTINGS_PARAM,
   environmentSettingsSectionFromQuery,
   isEnvironmentSettingsSection,
+  settingsEnvironmentFromQuery,
 } from '../_lib/paths';
 import type { EnvironmentSettingsSection } from '../_lib/paths';
 import { useApiResource } from '../_lib/use-api-resource';
 import { ErrorState, FormSkeleton } from './resource-states';
-import { canAdminister, useOrganization, useSession } from './session';
+import { canAdminister, useOrganization } from './session';
 import { environmentSettingsSections, visibleSettingsGroups } from './settings-sections';
 
 /**
@@ -104,6 +114,19 @@ interface EnvironmentSettingsValue {
   keys: EnvironmentKeyHandle;
   /** For the encryption section, once the key has changed under the page. */
   keyChanged: () => void;
+  /**
+   * For the danger section, once the environment is gone: what the page under
+   * the dialog does next, in place of the card's own move to the project's
+   * address. `undefined` leaves that move to the card.
+   */
+  deleted: (() => void) | undefined;
+}
+
+/** An environment the selector at the top of the dialog offers. */
+export interface SettingsEnvironment {
+  slug: string;
+  name: string;
+  isProduction: boolean;
 }
 
 /**
@@ -129,17 +152,52 @@ function useEnvironmentSettings(): EnvironmentSettingsValue {
 }
 
 /**
- * The Settings button and the dialog it opens.
+ * Opens an environment's settings over the page, from a control that is not
+ * the dialog's trigger: an item of the environment page's Settings menu.
+ * `null` is the page's own environment (the first shown, over several).
+ */
+export function openSettings(environment: string | null = null): void {
+  openEnvironmentSettings(window, { decoyExposed: isLeaveGuardDecoyExposed(), environment });
+}
+
+/**
+ * The page's word that it opened the dialog from somewhere other than its
+ * trigger (see `openSettings`): a new `id` each time, and whose settings.
+ * The dialog follows the address too; this makes it answer in the same frame.
+ */
+export interface SettingsOpenRequest {
+  id: number;
+  environment: string | null;
+}
+
+/**
+ * The environment's settings dialog, and its trigger where it has one.
  *
- * `children` is the button, drawn by the environment page beside its other
- * actions and made the dialog's trigger here: that is what announces it as
- * opening a dialog, and what focus returns to when the dialog closes, however
- * it was opened, a link straight to a section included.
+ * `children` is the button, where the page draws one, made the dialog's
+ * trigger here: that is what announces it as opening a dialog, and what focus
+ * returns to when the dialog closes, however it was opened, a link straight to
+ * a section included.
  *
  * Open whenever the address says so. The section is held here as well, so a
  * click answers in the same frame rather than when the router has caught up
  * with the address; it follows the address whenever that changes under it
  * (Back, Forward, a link), React's way of following a prop.
+ *
+ * ── Whose settings ──
+ * The dialog opens on `envSlug`: the page's own environment, or over several
+ * environments the first one shown. The selector at the top of the dialog
+ * switches it to any environment in `environments` without closing it, and
+ * the address follows (`?settingsEnv=`), so a reload or a shared link lands
+ * on the same environment's section. The key reader handed in (`keys`) is the
+ * page's own, used only for that page's environment; another environment's
+ * key is read by the dialog itself, through the same hook.
+ *
+ * ── Opened from a menu ──
+ * The environment page opens it from an item of its Settings menu rather than
+ * from a button of its own: with no `children` the dialog has no trigger, and
+ * `openSettings` (above) is what the item calls, with `openRequest`. Focus
+ * returns to `returnFocusTo` when it closes, since the item that opened it has
+ * gone.
  */
 export function EnvironmentSettingsDialog({
   orgId,
@@ -147,39 +205,131 @@ export function EnvironmentSettingsDialog({
   envSlug,
   environmentName,
   keys,
+  environments = [],
   onChanged,
   onEnvironmentRead,
+  onAnyEnvironmentRead,
+  onDeleted,
   children,
+  openRequest,
+  returnFocusTo,
 }: {
   orgId: string;
   projectId: string;
+  /** The environment the dialog opens on. */
   envSlug: string;
   /** What the page under the dialog calls the environment, for the title until it loads. */
   environmentName: string;
   /**
-   * The page's own reader of the environment's key, which the encryption
-   * section uses rather than opening a second one that could disagree with it.
+   * The page's own reader of `envSlug`'s key, which the encryption section
+   * uses rather than opening a second one that could disagree with it. Absent
+   * where the page holds none, over several environments: the dialog reads it.
    */
-  keys: EnvironmentKeyHandle;
-  /** Called after each change a section makes, for the page to read what it shows again. */
-  onChanged: (change: EnvironmentSettingsChange) => void;
+  keys?: EnvironmentKeyHandle | undefined;
   /**
-   * Called with every read of the environment the dialog makes, each newer than
-   * whatever the page read before it: see `useProductionMark`.
+   * Every environment whose settings the selector at the top offers, in the
+   * project's order. With fewer than two, there is nothing to choose and no
+   * selector is drawn.
+   */
+  environments?: readonly SettingsEnvironment[] | undefined;
+  /**
+   * Called after each change a section makes, with the environment it was
+   * made to, for the page to read what it shows again.
+   */
+  onChanged: (change: EnvironmentSettingsChange, slug: string) => void;
+  /**
+   * Called with every read of `envSlug` the dialog makes, each newer than
+   * whatever the page read before it: see `useProductionMark`. Never with
+   * another environment's, which says nothing about the page's.
    */
   onEnvironmentRead: (environment: EnvironmentDetail) => void;
-  /** The Settings button. */
-  children: ReactElement;
+  /**
+   * Called with every read the dialog makes of whichever environment it is
+   * showing, with its slug: for a page that confirms writes into several
+   * environments by their production marks (see `useProductionMarks`).
+   */
+  onAnyEnvironmentRead?: ((slug: string, environment: EnvironmentDetail) => void) | undefined;
+  /**
+   * Once an environment has been deleted from the danger section, by slug:
+   * where the page goes, which it knows and the dialog does not (see
+   * `EnvironmentScreen`). Absent, the card moves to the project's address.
+   */
+  onDeleted?: ((slug: string) => void) | undefined;
+  /** The Settings button, made the dialog's trigger. Absent where a menu item opens it. */
+  children?: ReactElement | undefined;
+  /** See `SettingsOpenRequest`. */
+  openRequest?: SettingsOpenRequest | null | undefined;
+  /** Where focus goes when the dialog closes, when it has no trigger of its own. */
+  returnFocusTo?: RefObject<HTMLElement | null> | undefined;
 }) {
-  const fromAddress = environmentSettingsSectionFromQuery(
-    useSearchParams()?.get(ENVIRONMENT_SETTINGS_PARAM),
-  );
+  const params = useSearchParams();
+  const fromAddress = environmentSettingsSectionFromQuery(params?.get(ENVIRONMENT_SETTINGS_PARAM));
   const [section, setSection] = useState(fromAddress);
   const [seen, setSeen] = useState(fromAddress);
   if (fromAddress !== seen) {
     setSeen(fromAddress);
     setSection(fromAddress);
   }
+
+  // Whose settings: the address's where it names an environment on offer,
+  // else the one the dialog opens on. Held here as well, so the selector
+  // answers in the same frame, and following the address as the section does.
+  //
+  // It follows the address itself, and the page's environment while the
+  // dialog is closed, but never `envSlug` moving under an open dialog. Over
+  // several environments `envSlug` is the first one shown, and a reorder (this
+  // dialog's own Display order, or a teammate's arriving with a re-read) makes
+  // another environment first. Following it then moved an open dialog onto
+  // that environment's settings, on the same section, and the next change
+  // landed there.
+  const addressed = params?.get(ENVIRONMENT_SETTINGS_ENV_PARAM) ?? null;
+  const environmentFromAddress = settingsEnvironmentFromQuery(addressed, environments, envSlug);
+  const [selected, setSelected] = useState(environmentFromAddress);
+  const [seenAddressed, setSeenAddressed] = useState(addressed);
+  if (addressed !== seenAddressed) {
+    setSeenAddressed(addressed);
+    setSelected(environmentFromAddress);
+  } else if (section === null && selected !== environmentFromAddress) {
+    setSelected(environmentFromAddress);
+  }
+  // Opened from a menu item: the section and the environment answer now,
+  // rather than when the router has caught up with the address.
+  const [seenRequest, setSeenRequest] = useState(openRequest ?? null);
+  if ((openRequest ?? null) !== seenRequest) {
+    setSeenRequest(openRequest ?? null);
+    if (openRequest !== null && openRequest !== undefined) {
+      setSection('general');
+      setSelected(openRequest.environment ?? envSlug);
+    }
+  }
+
+  /** Whose settings are drawn: the one chosen, where it is still on offer. */
+  const current =
+    selected === envSlug || environments.some((entry) => entry.slug === selected)
+      ? selected
+      : envSlug;
+  const currentName =
+    current === envSlug
+      ? environmentName
+      : (environments.find((entry) => entry.slug === current)?.name ?? current);
+
+  // Stable, so the body's effects run on what they are about rather than on a
+  // fresh closure every render.
+  const changed = useCallback(
+    (change: EnvironmentSettingsChange) => onChanged(change, current),
+    [onChanged, current],
+  );
+  const read = useCallback(
+    (environment: EnvironmentDetail) => {
+      onAnyEnvironmentRead?.(current, environment);
+      if (current === envSlug) onEnvironmentRead(environment);
+    },
+    [current, envSlug, onEnvironmentRead, onAnyEnvironmentRead],
+  );
+  const deleted = useMemo(
+    () => (onDeleted === undefined ? undefined : () => onDeleted(current)),
+    [onDeleted, current],
+  );
 
   // The section the dialog shows, kept while it closes: the content stays on
   // screen for the closing animation, and an empty frame fading out reads as
@@ -206,10 +356,46 @@ export function EnvironmentSettingsDialog({
     showEnvironmentSettingsSection(window, next);
   }
 
+  /** The selector at the top: another environment's settings, on the same section. */
+  function switchTo(slug: string) {
+    if (slug === current) return;
+    setSelected(slug);
+    showEnvironmentSettingsFor(window, slug === envSlug ? null : slug, section ?? shown);
+  }
+
+  const selector =
+    environments.length > 1 ? (
+      <SettingsEnvironmentSelector
+        environments={environments}
+        current={current}
+        onChange={switchTo}
+      />
+    ) : null;
+
+  const body = {
+    orgId,
+    projectId,
+    envSlug: current,
+    environmentName: currentName,
+    section: section ?? shown,
+    selector,
+    onSectionChange: show,
+    onChanged: changed,
+    onEnvironmentRead: read,
+    onDeleted: deleted,
+  };
+
   return (
     <Dialog open={section !== null} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children !== undefined ? <DialogTrigger asChild>{children}</DialogTrigger> : null}
       <DialogContent
+        onCloseAutoFocus={(event) => {
+          // The menu item that opened it is gone: focus goes back to the
+          // menu's own button, not to the top of the page.
+          if (children !== undefined || returnFocusTo?.current == null) return;
+          event.preventDefault();
+          returnFocusTo.current.focus();
+        }}
         className={cn(
           // A sheet on a narrow screen: the whole viewport, edge to edge, with
           // no frame. The primitive is a small centred box by default, so each
@@ -221,20 +407,68 @@ export function EnvironmentSettingsDialog({
           'md:top-1/2 md:left-1/2 md:h-[min(46rem,calc(100dvh-4rem))] md:w-[calc(100vw-4rem)] md:max-w-5xl md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl md:border',
         )}
       >
-        <EnvironmentSettingsBody
-          orgId={orgId}
-          projectId={projectId}
-          envSlug={envSlug}
-          environmentName={environmentName}
-          keys={keys}
-          section={section ?? shown}
-          onSectionChange={show}
-          onChanged={onChanged}
-          onEnvironmentRead={onEnvironmentRead}
-        />
+        {/* Keyed on the environment, so switching it reads the new one afresh
+            and nothing half typed for one environment is shown for another. */}
+        {keys !== undefined && current === envSlug ? (
+          <EnvironmentSettingsBody key={current} {...body} keys={keys} />
+        ) : (
+          <EnvironmentSettingsBodyReadingKey key={current} {...body} />
+        )}
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * The selector at the top of the dialog: whose settings are being edited.
+ * A list of every environment offered, in the project's order, production
+ * marked in words as well as colour.
+ */
+function SettingsEnvironmentSelector({
+  environments,
+  current,
+  onChange,
+}: {
+  environments: readonly SettingsEnvironment[];
+  current: string;
+  onChange: (slug: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-settings-environment="">
+      <Label htmlFor={id} className="text-fg-subtle text-sm font-normal">
+        Environment
+      </Label>
+      <Select value={current} onValueChange={onChange}>
+        <SelectTrigger id={id} className="h-8 w-auto min-w-44">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {environments.map((environment) => (
+            <SelectItem key={environment.slug} value={environment.slug}>
+              {environment.isProduction ? `${environment.name}, production` : environment.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+/**
+ * The body, for an environment whose key the page does not hold: read here,
+ * through the same hook the page reads its own with, and so through the same
+ * check of the encryption mode before it is believed.
+ */
+function EnvironmentSettingsBodyReadingKey(
+  props: Omit<Parameters<typeof EnvironmentSettingsBody>[0], 'keys'>,
+) {
+  const keys = useEnvironmentKeys({
+    orgId: props.orgId,
+    projectId: props.projectId,
+    envSlug: props.envSlug,
+  });
+  return <EnvironmentSettingsBody {...props} keys={keys} />;
 }
 
 /** The width from which the tabs are a column beside the section: Tailwind's `md`. */
@@ -274,9 +508,11 @@ function EnvironmentSettingsBody({
   environmentName,
   keys,
   section,
+  selector,
   onSectionChange,
   onChanged,
   onEnvironmentRead,
+  onDeleted,
 }: {
   orgId: string;
   projectId: string;
@@ -284,9 +520,12 @@ function EnvironmentSettingsBody({
   environmentName: string;
   keys: EnvironmentKeyHandle;
   section: EnvironmentSettingsSection;
+  /** The selector at the top, choosing whose settings these are; `null` with nothing to choose. */
+  selector: ReactNode;
   onSectionChange: (section: string) => void;
   onChanged: (change: EnvironmentSettingsChange) => void;
   onEnvironmentRead: (environment: EnvironmentDetail) => void;
+  onDeleted: (() => void) | undefined;
 }) {
   const organization = useOrganization(orgId);
   // The secret count comes from the environment detail endpoint only, and the
@@ -327,8 +566,9 @@ function EnvironmentSettingsBody({
             },
             keys,
             keyChanged: () => onChanged('key'),
+            deleted: onDeleted,
           },
-    [orgId, projectId, envSlug, loaded, canManage, reload, keys, onChanged],
+    [orgId, projectId, envSlug, loaded, canManage, reload, keys, onChanged, onDeleted],
   );
 
   // A panel for every tab the viewer is shown, and for the open section when
@@ -341,6 +581,7 @@ function EnvironmentSettingsBody({
   return (
     <>
       <DialogHeader className="border-line-subtle shrink-0 pb-4 md:border-b">
+        {selector}
         <div className="flex flex-wrap items-center gap-2.5">
           <DialogTitle className="text-lg">{`${loaded?.name ?? environmentName} settings`}</DialogTitle>
           <EnvironmentBadge isProduction={loaded?.isProduction ?? false} />
@@ -421,7 +662,6 @@ function EnvironmentSettingsBody({
 /** General: the name, the slug, the display order, and whether it is production. */
 export function EnvironmentGeneralSettings() {
   const { orgId, projectId, environment, canManage, reload } = useEnvironmentSettings();
-  const { refreshTrail } = useSession();
 
   return (
     <EnvironmentSettingsForm
@@ -429,13 +669,10 @@ export function EnvironmentGeneralSettings() {
       projectId={projectId}
       environment={environment}
       canManage={canManage}
-      onChanged={() => {
-        reload();
-        // The breadcrumb names this environment from the shell's own request,
-        // so a rename here has to reach it too, or the title takes the new
-        // name and the crumb above the page keeps the old one.
-        refreshTrail();
-      }}
+      // The page reads the project again (`reload` tells it), which is where
+      // its heading and its switcher take a new name from. The breadcrumb
+      // stops at the project and names no environment.
+      onChanged={reload}
     />
   );
 }
@@ -517,7 +754,7 @@ export function EnvironmentPolicySettings() {
  * at its address anyway is told who can, rather than shown nothing.
  */
 export function EnvironmentDangerSettings() {
-  const { orgId, projectId, environment } = useEnvironmentSettings();
+  const { orgId, projectId, environment, deleted } = useEnvironmentSettings();
   const organization = useOrganization(orgId);
 
   if (!canAdminister(organization, 'environment.delete')) {
@@ -531,7 +768,14 @@ export function EnvironmentDangerSettings() {
     );
   }
 
-  return <DeleteEnvironmentCard orgId={orgId} projectId={projectId} environment={environment} />;
+  return (
+    <DeleteEnvironmentCard
+      orgId={orgId}
+      projectId={projectId}
+      environment={environment}
+      onDeleted={deleted}
+    />
+  );
 }
 
 /** Which component draws each section. */
@@ -593,10 +837,72 @@ export function useProductionMark(
 }
 
 /**
+ * `listed`, each with the production mark to go by (`productionMark`, by
+ * slug), and `listed` itself where no mark differs.
+ */
+export function markedEnvironments<T extends { slug: string; isProduction: boolean }>(
+  listed: readonly T[],
+  seen: ReadonlyMap<string, ProductionSeenInSettings>,
+  pageRead: unknown,
+): readonly T[] {
+  let differs = false;
+  const next = listed.map((entry) => {
+    const isProduction = productionMark(seen.get(entry.slug) ?? null, pageRead, entry.isProduction);
+    if (isProduction === entry.isProduction) return entry;
+    differs = true;
+    return { ...entry, isProduction };
+  });
+  return differs ? next : listed;
+}
+
+/**
+ * `productionMark` for a page over several environments: each environment's
+ * mark to go by, and the callback the settings dialog hands each read of
+ * whichever environment it shows to.
+ *
+ * The stacked table confirms a write into each environment by that
+ * environment's mark, which comes from the page's read of the project. After
+ * "Mark as production" in the dialog, a re-read that failed left the table
+ * writing into the new production environment without production's
+ * confirmation; the dialog's read is newer, so until the page's next read
+ * lands it is the one, environment by environment, as on the single page.
+ *
+ * `listed` comes back as it was where no mark differs, so a page that keys
+ * its reads on it does not read again for nothing.
+ */
+export function useProductionMarks<T extends { slug: string; isProduction: boolean }>(
+  pageRead: unknown,
+  listed: readonly T[],
+): {
+  marked: readonly T[];
+  settingsRead: (slug: string, environment: EnvironmentDetail) => void;
+} {
+  const [seen, setSeen] = useState<ReadonlyMap<string, ProductionSeenInSettings>>(() => new Map());
+  const latestPageRead = useRef(pageRead);
+  useEffect(() => {
+    latestPageRead.current = pageRead;
+  });
+  const settingsRead = useCallback((slug: string, environment: EnvironmentDetail) => {
+    setSeen((current) =>
+      new Map(current).set(slug, {
+        isProduction: environment.isProduction,
+        after: latestPageRead.current,
+      }),
+    );
+  }, []);
+  const marked = useMemo(
+    () => markedEnvironments(listed, seen, pageRead),
+    [listed, seen, pageRead],
+  );
+  return { marked, settingsRead };
+}
+
+/**
  * Said above the environment page's values when the page could not read the
  * environment again after a change made in its settings, twice. It does not
  * stand in anybody's way: the change was saved, the production mark comes from
- * the settings' own read (`useProductionMark`), and the rest is the heading and
+ * the settings' own read (`useProductionMark`, or `useProductionMarks` over several
+ * environments), and the rest is the heading and
  * the badges, which a retry or a reload puts right.
  */
 export function SettingsCatchUpNotice({ show, onRetry }: { show: boolean; onRetry: () => void }) {

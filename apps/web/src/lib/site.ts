@@ -197,6 +197,18 @@ export const SITE_NAV = [
  */
 export const SIGN_IN_SHORTCUT_KEYS = ['S'] as const;
 
+/**
+ * Every chord that opens sign-in from the landing page: the advertised `S`
+ * first, then `O`, which does exactly what `S` does.
+ *
+ * Only the first is printed. One cap beside a button reads as an offer, and two
+ * caps for one button read as a puzzle, so `O` is bound for whoever reaches for
+ * it and announced in `aria-keyshortcuts`, which nobody sees, but never drawn.
+ * `SignInShortcut` binds every entry, and `SiteHeader` announces every entry
+ * and draws `SIGN_IN_SHORTCUT_KEYS` alone.
+ */
+export const SIGN_IN_SHORTCUTS = [SIGN_IN_SHORTCUT_KEYS, ['O']] as const;
+
 /** Which nav entry a page marks as current. */
 export type NavKey = (typeof SITE_NAV)[number]['key'];
 

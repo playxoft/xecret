@@ -3,7 +3,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as SelectPrimitive from '@radix-ui/react-select';
 
-import { ownsPlainKeys, parseChord } from './use-nav-shortcuts';
+import { matchShortcut, ownsPlainKeys, parseChord } from './use-nav-shortcuts';
+import type { ShortcutChord, ShortcutKeyEvent } from './use-nav-shortcuts';
 
 /**
  * The guard that decides whether an unmodified letter is ours to act on.
@@ -146,13 +147,12 @@ describe('the Radix contract ownsPlainKeys depends on', () => {
  * Which modifiers a chord asks for, and — the part that matters — which it
  * refuses.
  *
- * The environment switcher binds two chords to the same digit: `⇧2` navigates
- * to staging, `⌘⇧2` brings staging's values onto the page you are on. They are
- * only distinguishable because a chord is exact about the modifiers it does
- * *not* want, so a parser that treated `mod` as "don't care" would make ⌘⇧2 do
- * both — navigate away *and* stage a comparison on the page it just left.
- * Nothing about that fails loudly; it just occasionally moves somebody off
- * production while they were trying to compare against it.
+ * Two chords on the same key are only distinguishable because a chord is exact
+ * about the modifiers it does *not* want: a parser that treated `mod` or
+ * `shift` as "don't care" would make one keystroke fire both. Nothing about
+ * that fails loudly; it just occasionally moves somebody off the page they
+ * were working on. The environment switcher's bare digits rest on it: `⇧1`
+ * must not open the first environment.
  */
 describe('parsing a shortcut chord', () => {
   it('reads a bare key as wanting no modifiers at all', () => {
@@ -164,7 +164,7 @@ describe('parsing a shortcut chord', () => {
     expect(parseChord('mod:KeyK')).toEqual({ code: 'KeyK', shift: false, mod: true });
   });
 
-  it('reads both modifiers, which is what separates compare from navigate', () => {
+  it('reads both modifiers', () => {
     expect(parseChord('mod+shift:Digit2')).toEqual({
       code: 'Digit2',
       shift: true,
@@ -172,12 +172,176 @@ describe('parsing a shortcut chord', () => {
     });
   });
 
-  it('gives the two chords on one digit different modifier requirements', () => {
-    const navigate = parseChord('shift:Digit2');
-    const compare = parseChord('mod+shift:Digit2');
+  it('gives the chords on one digit different modifier requirements', () => {
+    const bare = parseChord('Digit2');
+    const shifted = parseChord('shift:Digit2');
+    const both = parseChord('mod+shift:Digit2');
 
-    expect(navigate.code).toBe(compare.code);
-    expect(navigate.mod).toBe(false);
-    expect(compare.mod).toBe(true);
+    expect(bare.code).toBe(shifted.code);
+    expect(bare.shift).toBe(false);
+    expect(shifted.shift).toBe(true);
+    expect(shifted.mod).toBe(false);
+    expect(both.mod).toBe(true);
+  });
+
+  it('reads a key that is not a letter or a digit by its code, as the backtick', () => {
+    expect(parseChord('Backquote')).toEqual({ code: 'Backquote', shift: false, mod: false });
+  });
+});
+
+/**
+ * Which chord a keystroke fires: the rule every global shortcut is held to,
+ * the environment switcher's bare digits and backtick among them.
+ */
+describe('a keystroke against the bound chords', () => {
+  const CHORDS: ShortcutChord[] = ['Digit1', 'Digit2', 'Backquote', 'shift:KeyN', 'mod:KeyK'];
+
+  function press(over: Partial<ShortcutKeyEvent> = {}): ShortcutKeyEvent {
+    return {
+      code: 'Digit1',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      ...over,
+    };
+  }
+
+  const calm = { overlayOpen: () => false, focusOwnsPlainKeys: () => false };
+
+  it('fires a bare digit and the backtick on their own', () => {
+    expect(matchShortcut(CHORDS, press(), calm)).toBe('Digit1');
+    expect(matchShortcut(CHORDS, press({ code: 'Digit2' }), calm)).toBe('Digit2');
+    expect(matchShortcut(CHORDS, press({ code: 'Backquote' }), calm)).toBe('Backquote');
+  });
+
+  it('fires nothing for a key nobody bound', () => {
+    expect(matchShortcut(CHORDS, press({ code: 'Digit7' }), calm)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'Numpad1' }), calm)).toBeNull();
+  });
+
+  it('fires the backtick by what the key types, wherever the browser says it is', () => {
+    // A Mac with an ISO keyboard, in Safari or Firefox: the key left of 1
+    // reported as IntlBackslash, typing ` or, on the Indian layouts, ₹.
+    for (const key of ['`', '₹']) {
+      expect(matchShortcut(CHORDS, press({ code: 'IntlBackslash', key }), calm), key).toBe(
+        'Backquote',
+      );
+      expect(matchShortcut(CHORDS, press({ code: 'Backquote', key }), calm), key).toBe('Backquote');
+    }
+    // A key a remapping tool reports with no place at all.
+    expect(matchShortcut(CHORDS, press({ code: '', key: '₹' }), calm)).toBe('Backquote');
+    // And not for anything else that key position might type.
+    expect(matchShortcut(CHORDS, press({ code: 'IntlBackslash', key: '§' }), calm)).toBeNull();
+    // Only the backtick is matched by what it types: a digit is its place.
+    expect(matchShortcut(CHORDS, press({ code: 'Numpad1', key: '1' }), calm)).toBeNull();
+  });
+
+  it('fires a shifted backtick, typing ~, where Shift+backtick is bound', () => {
+    const both: ShortcutChord[] = [...CHORDS, 'shift:Backquote'];
+    expect(matchShortcut(both, press({ code: 'Backquote', shiftKey: true }), calm)).toBe(
+      'shift:Backquote',
+    );
+    expect(
+      matchShortcut(both, press({ code: 'IntlBackslash', key: '~', shiftKey: true }), calm),
+    ).toBe('shift:Backquote');
+    // The bare chord still wants Shift up, and the shifted one down.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Backquote', key: '~', shiftKey: true }), calm),
+    ).toBeNull();
+    expect(
+      matchShortcut(['shift:Backquote'], press({ code: 'Backquote', key: '₹' }), calm),
+    ).toBeNull();
+  });
+
+  it('takes no other key for the backtick for typing the same character', () => {
+    const both: ShortcutChord[] = [...CHORDS, 'shift:Backquote'];
+    // A UK keyboard's Shift+#, which types ~.
+    expect(
+      matchShortcut(both, press({ code: 'Backslash', key: '~', shiftKey: true }), calm),
+    ).toBeNull();
+    // A German keyboard's AltGr++, typing ~, as Linux reports it: no altKey.
+    const altGraph = (key: string) => key === 'AltGraph';
+    expect(
+      matchShortcut(
+        both,
+        press({ code: 'BracketRight', key: '~', getModifierState: altGraph }),
+        calm,
+      ),
+    ).toBeNull();
+  });
+
+  it('fires nothing with AltGr held, which types a character rather than pressing a key', () => {
+    const altGraph = (key: string) => key === 'AltGraph';
+    // AltGr+7 is { on a German keyboard.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit7', key: '{', getModifierState: altGraph }), calm),
+    ).toBeNull();
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit1', getModifierState: altGraph }), calm),
+    ).toBeNull();
+    // And a modifier state without AltGr changes nothing.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Digit1', getModifierState: () => false }), calm),
+    ).toBe('Digit1');
+  });
+
+  it('fires no bare chord with a modifier held: Shift, Ctrl, Cmd or Alt', () => {
+    for (const held of [
+      { shiftKey: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true, ctrlKey: true },
+    ]) {
+      expect(matchShortcut(CHORDS, press(held), calm), JSON.stringify(held)).toBeNull();
+      expect(
+        matchShortcut(CHORDS, press({ code: 'Backquote', ...held }), calm),
+        JSON.stringify(held),
+      ).toBeNull();
+    }
+  });
+
+  it('fires once for a key held down, not for its repeats', () => {
+    expect(matchShortcut(CHORDS, press({ repeat: true }), calm)).toBeNull();
+  });
+
+  it('fires nothing for a key something else has handled', () => {
+    expect(matchShortcut(CHORDS, press({ defaultPrevented: true }), calm)).toBeNull();
+  });
+
+  it('stands down under an open dialog or menu', () => {
+    const overlay = { overlayOpen: () => true, focusOwnsPlainKeys: () => false };
+    expect(matchShortcut(CHORDS, press(), overlay)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'Backquote' }), overlay)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'KeyK', ctrlKey: true }), overlay)).toBeNull();
+  });
+
+  it('stands down for a bare or shifted key while typing, but not for a mod chord', () => {
+    const typing = { overlayOpen: () => false, focusOwnsPlainKeys: () => true };
+    expect(matchShortcut(CHORDS, press(), typing)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'Backquote' }), typing)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'KeyN', shiftKey: true }), typing)).toBeNull();
+    expect(matchShortcut(CHORDS, press({ code: 'KeyK', ctrlKey: true }), typing)).toBe('mod:KeyK');
+  });
+
+  it('asks about the page only once a chord matches', () => {
+    let asked = 0;
+    const counting = {
+      overlayOpen: () => {
+        asked += 1;
+        return false;
+      },
+      focusOwnsPlainKeys: () => {
+        asked += 1;
+        return false;
+      },
+    };
+    matchShortcut(CHORDS, press({ code: 'KeyZ' }), counting);
+    expect(asked).toBe(0);
+    matchShortcut(CHORDS, press(), counting);
+    expect(asked).toBe(2);
   });
 });

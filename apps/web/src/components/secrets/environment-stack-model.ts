@@ -1,7 +1,14 @@
 /**
- * The side-by-side editor's rules, apart from React: which rows it draws, what
- * each cell says about a key it does not hold, why a column is locked, and
- * what the viewer may do in it.
+ * The rules of the stacked view, apart from React: which rows it draws, what
+ * an environment's line says about a key it does not hold, why an environment
+ * is locked, and what the viewer may do in it.
+ *
+ * Several environments are shown in the single table's own layout: a row per
+ * key, and inside the row's value cell a line per environment, stacked under
+ * each other as the Compare view stacked them. Each environment is still a
+ * "column" here, as `use-environment-columns.ts` reads it: one listing, one
+ * key state and one snapshot per environment, however the screen lays them
+ * out.
  *
  * Pure, so every rule is tested directly.
  */
@@ -28,8 +35,8 @@ export interface ModelColumn {
  *
  * The union rather than one environment's list, because "which environment is
  * missing what" is the question several environments are put on screen to
- * answer, and a key absent from one of them is a row with an empty cell there
- * rather than a row that is not drawn.
+ * answer, and a key absent from one of them is a row whose line for that
+ * environment says "Not set", rather than a row that is not drawn.
  *
  * Filtered on the name only: values are never searched, because searching them
  * would mean decrypting them. By code unit rather than `localeCompare`, as the
@@ -37,7 +44,7 @@ export interface ModelColumn {
  * browser. `keep` names rows the filter may not take away: one holding typed,
  * unsaved work, which unmounting would destroy.
  */
-export function gridRows(
+export function stackedRows(
   columns: readonly ModelColumn[],
   query: string,
   keep: ReadonlySet<string> = new Set(),
@@ -59,6 +66,71 @@ export function distinctKeyCount(columns: readonly ModelColumn[]): number {
   const names = new Set<string>();
   for (const column of columns) for (const name of column.byName.keys()) names.add(name);
   return names.size;
+}
+
+/**
+ * When any environment shown last changed this key: the date a row sorts by
+ * under "Recently updated", since a key held in several environments has no
+ * one date of its own. The empty string where none holds it.
+ */
+export function latestUpdate(columns: readonly ModelColumn[], name: string): string {
+  let latest = '';
+  for (const column of columns) {
+    const secret = column.byName.get(name);
+    if (secret !== undefined && secret.updatedAt > latest) latest = secret.updatedAt;
+  }
+  return latest;
+}
+
+/**
+ * The rows in the order the table shows them: by name, or by the last change
+ * in any environment shown, either way round. By code unit, as the single
+ * table sorts, so `API_KEY` and `api_key` order the same in every browser.
+ */
+export function sortStackedRows(
+  rows: readonly string[],
+  columns: readonly ModelColumn[],
+  sortKey: 'name' | 'updatedAt',
+  direction: 'asc' | 'desc',
+): string[] {
+  const at = new Map(rows.map((name) => [name, latestUpdate(columns, name)]));
+  return [...rows].sort((a, b) => {
+    const left = sortKey === 'name' ? a : (at.get(a) ?? '');
+    const right = sortKey === 'name' ? b : (at.get(b) ?? '');
+    const order = left < right ? -1 : left > right ? 1 : 0;
+    return direction === 'asc' ? order : -order;
+  });
+}
+
+/**
+ * Where a key is and is not, among the environments shown, for the "Missing"
+ * mark beside its name (the old Compare's absent row).
+ *
+ *  - `holders`: environments whose listing holds it.
+ *  - `missing`: environments read to the end, and readable, that do not. A
+ *    key that is missing for certain somewhere is marked.
+ *
+ * An environment still loading, refused, or read only as far as its first
+ * page is in neither list: none of those can say the key is absent.
+ */
+export function presence(
+  columns: readonly ModelColumn[],
+  name: string,
+): { holders: string[]; missing: string[] } {
+  const holders: string[] = [];
+  const missing: string[] = [];
+  for (const column of columns) {
+    if (column.byName.has(name)) holders.push(column.name);
+    else if (column.status === 'ready' && !column.truncated) missing.push(column.name);
+  }
+  return { holders, missing };
+}
+
+/** What the "Missing" mark says on hover, in the words the old Compare used. */
+export function missingHint(holders: readonly string[]): string {
+  return holders.length === 0
+    ? 'Not stored in any environment shown.'
+    : `Stored in ${holders.join(', ')}. Not in every environment shown.`;
 }
 
 /**
@@ -105,7 +177,8 @@ export function inheritanceFor(
 }
 
 /**
- * What an empty cell says, in the words of the column it is in.
+ * What an environment's line says about a key it does not hold, in the words
+ * the old Compare used.
  *
  * `nameOf` turns a slug into the environment's display name, so every sentence
  * uses the vocabulary the capsules use rather than the one the address does.
@@ -146,7 +219,7 @@ export function lockReason(lock: ColumnLock, environmentName: string): string {
   }
 }
 
-/** The short form, for a chip in the column's heading. */
+/** The short form, for the mark beside the environment's name on its lines. */
 export function lockLabel(lock: ColumnLock): string {
   switch (lock) {
     case 'locked':
@@ -179,7 +252,7 @@ export function isServerModeColumn(column: {
   return column.io !== null ? column.io.mode === 'server' : column.encryptionMode !== 'e2ee';
 }
 
-/** The chip a server-encrypted column's heading wears. */
+/** The mark a server-encrypted environment wears beside its name on each of its lines. */
 export const SERVER_MODE_LABEL = 'Server-side encryption';
 
 /**
@@ -215,7 +288,7 @@ export function serverReadableNotice(
  * A courtesy and never an authority: the server decides every write against
  * the role and the per-environment grants, and production is deny-by-default
  * there. A role with no write at all sees no write controls; a refusal from a
- * grant this browser cannot see is reported on the cell or environment it
+ * grant this browser cannot see is reported on the line or environment it
  * stopped. `null` capabilities, before the session lands, offer everything and
  * let the server decide.
  */
@@ -243,16 +316,147 @@ export function secretPermissions(capabilities: readonly Action[] | null): Secre
  *    the key is not among the keys read. They may hold it further down, and
  *    the act does not reach them; the dialog and the report say so, so a
  *    success never reads as covering every environment on screen.
+ *  - `unread`: columns that could not be read here (still loading, a read
+ *    that failed, or no access). The act does not reach them either, whatever
+ *    a listing kept from an earlier read says, and the dialog and the report
+ *    name them as not acted on. A rename is refused while one of them is
+ *    known to hold the key (`unreadHolders`, `UNREAD_RENAME_BLOCK`), as it is
+ *    for a locked holder.
  */
 export function rowActTargets<T extends ModelColumn>(
   columns: readonly T[],
   name: string,
-): { holders: T[]; uncertain: T[] } {
+): { holders: T[]; uncertain: T[]; unread: T[] } {
   const ready = columns.filter((column) => column.status === 'ready');
   return {
     holders: ready.filter((column) => column.byName.has(name)),
     uncertain: ready.filter((column) => !column.byName.has(name) && column.truncated),
+    unread: columns.filter((column) => column.status !== 'ready'),
   };
+}
+
+/**
+ * The unread columns whose listing, kept from an earlier read that has since
+ * failed, still holds the key: an environment that certainly had it and that
+ * a rename would leave under the old name.
+ */
+export function unreadHolders<T extends ModelColumn>(unread: readonly T[], name: string): T[] {
+  return unread.filter((column) => column.byName.has(name));
+}
+
+/**
+ * Why a rename cannot go ahead while an environment holding the key could not
+ * be read, said beside that environment's name.
+ */
+export const UNREAD_RENAME_BLOCK =
+  'Could not be read just now, and it holds this key. Try again once it has been read, so the key is not left under its old name there.';
+
+/**
+ * A bulk delete, planned before anything is asked.
+ *
+ *  - `targets`: each environment chosen in the selection bar that can be read,
+ *    with the ticked keys its listing holds. Only those are deleted there.
+ *  - `uncertain`: chosen environments read only as far as their first page,
+ *    where some ticked key is not among the keys read. They may hold it further
+ *    down, and the delete does not reach it; the dialog and the report say so.
+ *  - `unread`: chosen environments that could not be read here (still
+ *    loading, a read that failed, or no access). Nothing is deleted there,
+ *    whatever a listing kept from an earlier read says, and the dialog and the
+ *    report name them as not deleted, so a ticked environment never drops out
+ *    of the act unannounced.
+ *
+ * In the project's order, as the lines are.
+ */
+export function bulkDeletePlan<T extends ModelColumn>(
+  columns: readonly T[],
+  names: readonly string[],
+  chosen: ReadonlySet<string>,
+): { targets: { column: T; names: string[] }[]; uncertain: T[]; unread: T[] } {
+  const targets: { column: T; names: string[] }[] = [];
+  const uncertain: T[] = [];
+  const unread: T[] = [];
+  for (const column of columns) {
+    if (!chosen.has(column.slug)) continue;
+    if (column.status !== 'ready') {
+      unread.push(column);
+      continue;
+    }
+    const held = names.filter((name) => column.byName.has(name));
+    if (held.length > 0) targets.push({ column, names: held });
+    if (column.truncated && names.some((name) => !column.byName.has(name))) uncertain.push(column);
+  }
+  return { targets, uncertain, unread };
+}
+
+/**
+ * What a production bulk delete asks to be typed: the production environment's
+ * slug, as the single table's bulk delete in production asks for its own, or
+ * every production environment's, joined, where the delete reaches several.
+ * `null` where it reaches no production environment.
+ */
+export function bulkDeletePhrase(
+  targets: readonly { slug: string; isProduction: boolean }[],
+): string | null {
+  const production = targets.filter((target) => target.isProduction).map((target) => target.slug);
+  return production.length === 0 ? null : production.join(', ');
+}
+
+/**
+ * What a key's own field says about a new name typed into it, as it is typed:
+ * the name's own problem, or the first environment that would stop the
+ * rename, by name. `null` when the rename can go ahead, and the confirmation
+ * then lists every environment it reaches.
+ */
+export function inlineRenameProblem(
+  problems: { name: string | null; bySlug: Readonly<Record<string, string>> },
+  holders: readonly { slug: string; name: string }[],
+): string | null {
+  if (problems.name !== null) return problems.name;
+  for (const holder of holders) {
+    const problem = problems.bySlug[holder.slug];
+    if (problem !== undefined) return `${holder.name}: ${problem}`;
+  }
+  return null;
+}
+
+/**
+ * The keys of `names` that no environment on screen holds once `deleted` has
+ * been taken out of each listing: what a delete removed from the page
+ * entirely, as opposed to from some environments only. Asked straight after a
+ * delete lands, against the listings it was planned from, before the reloads
+ * arrive.
+ */
+export function namesNoLongerHeld(
+  columns: readonly Pick<ModelColumn, 'slug' | 'byName'>[],
+  names: readonly string[],
+  deleted: readonly { slug: string; names: readonly string[] }[],
+): string[] {
+  return names.filter((name) =>
+    columns.every(
+      (column) =>
+        !column.byName.has(name) ||
+        deleted.some((entry) => entry.slug === column.slug && entry.names.includes(name)),
+    ),
+  );
+}
+
+/**
+ * The new names typed into keys' fields, without the ones typed for `names`:
+ * keys that have just been deleted, so their typed name has nothing left to
+ * rename, and would otherwise keep a row on screen and the unsaved-changes
+ * guard armed for good. The same map where none of them had one.
+ */
+export function withoutRenames(
+  renames: ReadonlyMap<string, string>,
+  names: Iterable<string>,
+): ReadonlyMap<string, string> {
+  let next: Map<string, string> | null = null;
+  for (const name of names) {
+    if (!renames.has(name)) continue;
+    next ??= new Map(renames);
+    next.delete(name);
+  }
+  return next ?? renames;
 }
 
 /** A column as the copy rules read it. */
@@ -282,7 +486,7 @@ export function copyTargets<T extends CopyColumn>(
     if (other.slug === source.slug || other.status !== 'ready' || other.io === null) return false;
     if (!copyAllowed(source.io, other.io)) return false;
     if (other.byName.has(name)) return permissions.update;
-    return cellCreatable(other, permissions, planLockFor(other));
+    return lineCreatable(other, permissions, planLockFor(other));
   });
 }
 
@@ -322,11 +526,12 @@ export function createBlock(
 }
 
 /**
- * Whether an empty cell offers to create the key: everything `createBlock`
- * asks, and a listing read to the end. Past the first page "not set" is a
- * horizon, and creating over it would race a key that may already exist.
+ * Whether a line without the key offers to create it: everything
+ * `createBlock` asks, and a listing read to the end. Past the first page "not
+ * set" is a horizon, and creating over it would race a key that may already
+ * exist.
  */
-export function cellCreatable(
+export function lineCreatable(
   column: CreateColumn,
   permissions: SecretPermissions,
   planLock: PlanBlock | null,

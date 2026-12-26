@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { api, isApiError } from '@/lib/api';
 import { apiPath, appPath } from '@/app/(dashboard)/_lib/paths';
@@ -50,6 +51,26 @@ export interface ProjectActionsProps {
   organization: SessionOrganization;
   /** After a rename, or an archive import that wrote anything. */
   onChanged: () => void;
+  /**
+   * Where the menu's items go, for a screen with a menu of its own to put them
+   * in: the environment page's Settings menu, first under "Manage project",
+   * with Delete project at its foot. Handed the items (`null` when the viewer
+   * may use none of them) in place of the Manage button; the dialogs they open
+   * are still drawn here. Absent, the items are this component's own Manage
+   * menu.
+   */
+  children?: ((items: ProjectMenuItems | null) => ReactNode) | undefined;
+}
+
+/**
+ * The project's items, in two parts, for a menu that puts other things
+ * between them: everything that manages the project, and Delete project,
+ * which goes last in any menu it is in. Either is `null` where the viewer may
+ * use none of it.
+ */
+export interface ProjectMenuItems {
+  manage: ReactNode | null;
+  remove: ReactNode | null;
 }
 
 /**
@@ -171,6 +192,7 @@ export function ProjectActions({
   environments,
   organization,
   onChanged,
+  children,
 }: ProjectActionsProps) {
   const router = useRouter();
   const refreshPlan = useRefreshPlan();
@@ -193,7 +215,8 @@ export function ProjectActions({
   const hasItems = canManageMembers || canInvite || editsInPlace || canDelete;
   // An import already open outlives the flags that offered it — see the
   // dialog's mount below — so it holds this component up even with no menu.
-  if (!hasItems && !importing) return null;
+  // A screen that takes the items still draws its own menu without them.
+  if (!hasItems && !importing) return children === undefined ? null : <>{children(null)}</>;
 
   const holdsProduction = environments.some((environment) => environment.isProduction);
 
@@ -213,9 +236,76 @@ export function ProjectActions({
     router.push(appPath.org(orgId));
   }
 
+  /** The items that manage the project, with what it says about itself at their top. */
+  const manage = hasItems ? (
+    <>
+      {/* What the project's own page used to say about it, now that
+          opening a project lands on its keys: its name, and what it is
+          for. A label, not an item: there is nothing to do with it here
+          beyond Edit description below. */}
+      <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
+        <span className="text-fg truncate font-medium">{project.name}</span>
+        {project.description !== null && project.description.length > 0 ? (
+          <span className="text-fg-subtle line-clamp-3 text-sm whitespace-normal">
+            {project.description}
+          </span>
+        ) : null}
+      </DropdownMenuLabel>
+      {canManageMembers || canInvite || editsInPlace ? <DropdownMenuSeparator /> : null}
+      {canManageMembers ? (
+        <DropdownMenuItem onSelect={() => setManagingMembers(true)}>
+          <UsersIcon className="size-4" />
+          Members…
+        </DropdownMenuItem>
+      ) : null}
+      {/* Marked out from the items around it: everything else in this menu
+          changes the project in place, and this one leaves the page. The
+          accent is the same one the sidebar uses for "you are here", which
+          is the only colour in the design system that means "this is the
+          live thing" rather than "this is dangerous". */}
+      {canInvite ? (
+        <DropdownMenuItem asChild>
+          <Link href={appPath.members(orgId)} className="text-accent-text">
+            <PlusIcon className="size-4" />
+            Invite a member
+          </Link>
+        </DropdownMenuItem>
+      ) : null}
+      {/* Import archive, Rename and Edit description share a group: all
+          three act on the project in place, none is about who can reach
+          it. The description sits directly under Rename, beside the
+          other half of what the project says about itself. */}
+      {editsInPlace ? (
+        <>
+          {canManageMembers || canInvite ? <DropdownMenuSeparator /> : null}
+          {canImportArchive ? (
+            <DropdownMenuItem onSelect={() => setImporting(true)}>Import archive…</DropdownMenuItem>
+          ) : null}
+          {canRename ? (
+            <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename project…</DropdownMenuItem>
+          ) : null}
+          {canEditDescription ? (
+            <DropdownMenuItem onSelect={() => setEditingDescription(true)}>
+              Edit description…
+            </DropdownMenuItem>
+          ) : null}
+        </>
+      ) : null}
+    </>
+  ) : null;
+
+  /** Last in any menu it is in, apart from the rest. */
+  const remove = canDelete ? (
+    <DropdownMenuItem destructive onSelect={() => setDeleting(true)}>
+      Delete project…
+    </DropdownMenuItem>
+  ) : null;
+
   return (
     <>
-      {hasItems ? (
+      {children !== undefined ? (
+        children(hasItems ? { manage, remove } : null)
+      ) : hasItems ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="secondary" aria-label={`Manage ${project.name}`}>
@@ -224,70 +314,13 @@ export function ProjectActions({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-64">
-            {/* What the project's own page used to say about it, now that
-                opening a project lands on its keys: its name, and what it is
-                for. A label, not an item: there is nothing to do with it here
-                beyond Edit description below. */}
-            <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
-              <span className="text-fg truncate font-medium">{project.name}</span>
-              {project.description !== null && project.description.length > 0 ? (
-                <span className="text-fg-subtle line-clamp-3 text-sm whitespace-normal">
-                  {project.description}
-                </span>
-              ) : null}
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            {canManageMembers ? (
-              <DropdownMenuItem onSelect={() => setManagingMembers(true)}>
-                <UsersIcon className="size-4" />
-                Members…
-              </DropdownMenuItem>
-            ) : null}
-            {/* Marked out from the items around it: everything else in this menu
-                changes the project in place, and this one leaves the page. The
-                accent is the same one the sidebar uses for "you are here", which
-                is the only colour in the design system that means "this is the
-                live thing" rather than "this is dangerous". */}
-            {canInvite ? (
-              <DropdownMenuItem asChild>
-                <Link href={appPath.members(orgId)} className="text-accent-text">
-                  <PlusIcon className="size-4" />
-                  Invite a member
-                </Link>
-              </DropdownMenuItem>
-            ) : null}
-            {/* Import archive, Rename and Edit description share a group: all
-                three act on the project in place, none is about who can reach
-                it. The description sits directly under Rename, beside the
-                other half of what the project says about itself. */}
-            {editsInPlace ? (
+            {manage}
+            {remove === null ? null : (
               <>
-                {canManageMembers || canInvite ? <DropdownMenuSeparator /> : null}
-                {canImportArchive ? (
-                  <DropdownMenuItem onSelect={() => setImporting(true)}>
-                    Import archive…
-                  </DropdownMenuItem>
-                ) : null}
-                {canRename ? (
-                  <DropdownMenuItem onSelect={() => setRenaming(true)}>
-                    Rename project…
-                  </DropdownMenuItem>
-                ) : null}
-                {canEditDescription ? (
-                  <DropdownMenuItem onSelect={() => setEditingDescription(true)}>
-                    Edit description…
-                  </DropdownMenuItem>
-                ) : null}
+                <DropdownMenuSeparator />
+                {remove}
               </>
-            ) : null}
-            {canDelete ? (
-              <>
-                {canManageMembers || canInvite || editsInPlace ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem destructive onSelect={() => setDeleting(true)}>
-                  Delete project…
-                </DropdownMenuItem>
-              </>
-            ) : null}
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

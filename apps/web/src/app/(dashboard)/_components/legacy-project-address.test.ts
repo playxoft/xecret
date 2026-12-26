@@ -56,7 +56,6 @@ const { LegacyProjectAddress, leaveLegacyAddress, legacyProjectRedirect } =
   await import('./legacy-project-address');
 const { modeIsAllowed, modePinKey, readModePins, recordModePin } =
   await import('@/components/envkeys/pins');
-const { ProjectScreen } = await import('./project-screen');
 const { EnvironmentScreen } = await import('./environment-screen');
 const projectPage = await import('../app/[orgId]/[projectId]/page');
 const environmentPage = await import('../app/[orgId]/[projectId]/[envSlug]/page');
@@ -93,9 +92,11 @@ describe('which project addresses take the redirect', () => {
   it('opens the screen itself for an id, naming the project by it', async () => {
     const params = { orgId: ORG_ID, projectId: PROJECT_ID, envSlug: 'production' };
 
+    // The project's own address is its default environment's screen, drawn
+    // right there: no environment named, so the screen picks the default.
     const project = await pageFor(projectPage.default, params);
-    expect(project.type).toBe(ProjectScreen);
-    expect(project.props).toMatchObject({ orgId: ORG_ID, projectId: PROJECT_ID });
+    expect(project.type).toBe(EnvironmentScreen);
+    expect(project.props).toMatchObject({ orgId: ORG_ID, projectId: PROJECT_ID, envSlug: null });
 
     const environment = await pageFor(environmentPage.default, params);
     expect(environment.type).toBe(EnvironmentScreen);

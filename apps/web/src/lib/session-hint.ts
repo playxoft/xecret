@@ -25,7 +25,8 @@ export const SIGN_IN_PATH = '/sign-in';
  * Where sign-in lands when the request carried no `?next=`.
  *
  * Declared in one place because the authentication screens, the dashboard's
- * own entry point and the landing page's `S` shortcut all need to agree on it.
+ * own entry point and the landing page's `S` and `O` shortcuts all need to
+ * agree on it.
  */
 export const POST_SIGN_IN_PATH = '/app';
 

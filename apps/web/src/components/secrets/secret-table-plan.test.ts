@@ -59,8 +59,6 @@ function render(held: number, entitlements: OrgEntitlements): string {
             loadingMore: false,
             loadMoreError: null,
             onChanged: () => {},
-            onImport: () => {},
-            onExport: () => {},
           }),
         ),
       ),
@@ -79,8 +77,6 @@ describe('the secret table and the plan', () => {
     const html = render(250, entitlementsFor('free'));
     expect(locked(html, 'Add secret')).toBe(true);
     expect(html).toContain('Your Free plan allows 250 secrets per environment.');
-    // Importing may only overwrite, so it stays open at the ceiling.
-    expect(locked(html, 'Import')).toBe(false);
   });
 
   it('leaves Add secret a plain button below the ceiling', () => {
@@ -94,13 +90,20 @@ describe('the secret table and the plan', () => {
     expect(locked(html, 'Add secret')).toBe(false);
   });
 
-  it('locks Import too while the organisation waits for a paid plan', () => {
+  it('locks Add secret while the organisation waits for a paid plan', () => {
     const html = render(
       3,
       entitlementsFor('free', { awaitingPaidPlan: true, controlPlaneActive: false }),
     );
     expect(locked(html, 'Add secret')).toBe(true);
-    expect(locked(html, 'Import')).toBe(true);
     expect(html).toContain('Choose a plan to start using this organisation.');
+  });
+
+  // Import and Export moved to the page's Settings menu, where Import keeps
+  // its lock: see `environment-menus.test.ts`.
+  it('keeps no Import or Export in its toolbar', () => {
+    const html = render(3, entitlementsFor('free'));
+    expect(html).not.toMatch(/>Import</);
+    expect(html).not.toMatch(/>Export</);
   });
 });

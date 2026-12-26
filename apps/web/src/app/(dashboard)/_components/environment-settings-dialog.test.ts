@@ -96,6 +96,7 @@ const drawn = vi.hoisted(() => ({
   root: null as Props | null,
   content: null as Props | null,
   tabs: null as Props | null,
+  select: null as Props | null,
   confirms: new Map<string, Props>(),
   cards: new Map<string, Props>(),
 }));
@@ -117,6 +118,10 @@ vi.mock('@/components/ui', async (importOriginal) => {
     Tabs: (props: Props) => {
       drawn.tabs = props;
       return h(real.Tabs, props as never);
+    },
+    Select: (props: Props) => {
+      drawn.select = props;
+      return h(real.Select, props as never);
     },
     // A Radix dialog of its own, drawn into a portal too: stood in for by a
     // marker that says whether it is open, with its props kept to act on.
@@ -173,8 +178,13 @@ vi.mock('@/components/projects/environment-settings-form', async (importOriginal
 
 const { Toaster } = await import('@/components/ui');
 const { markLeaveGuardDecoyExposed } = await import('@/components/ui/leave-guard');
-const { EnvironmentSettingsDialog, SettingsCatchUpNotice, productionMark } =
-  await import('./environment-settings-screen');
+const {
+  EnvironmentSettingsDialog,
+  markedEnvironments,
+  openSettings,
+  SettingsCatchUpNotice,
+  productionMark,
+} = await import('./environment-settings-screen');
 const settingsPage =
   await import('../app/[orgId]/[projectId]/[envSlug]/settings/[[...section]]/page');
 
@@ -225,6 +235,7 @@ beforeEach(() => {
   drawn.root = null;
   drawn.content = null;
   drawn.tabs = null;
+  drawn.select = null;
   drawn.confirms.clear();
   drawn.cards.clear();
   changes.length = 0;
@@ -235,7 +246,10 @@ afterEach(() => {
 });
 
 /** The environment page's Settings button with its dialog, at an address carrying `search`. */
-function render(search: string): string {
+function render(
+  search: string,
+  extra: Partial<Omit<Parameters<typeof EnvironmentSettingsDialog>[0], 'children'>> = {},
+): string {
   route.search = search;
   type DialogProps = Parameters<typeof EnvironmentSettingsDialog>[0];
   const props: Omit<DialogProps, 'children'> = {
@@ -246,6 +260,7 @@ function render(search: string): string {
     keys: PAGE_KEYS,
     onChanged: (change) => void changes.push(change),
     onEnvironmentRead: () => {},
+    ...extra,
   };
   const button = createElement(
     'button',
@@ -527,12 +542,15 @@ describe('saving in a section', () => {
     expect(save).toMatch(/\sdisabled=""/);
   });
 
-  it('reloads the environment, refreshes the breadcrumb, and tells the page under the dialog', () => {
+  it('reloads the environment and tells the page under the dialog, which names it', () => {
     render('?settings=general');
     (drawn.cards.get('general')?.onChanged as () => void)();
     expect(resource.reloads).toBe(1);
-    expect(viewer.trailRefreshes).toBe(1);
     expect(changes).toEqual(['environment']);
+    // The breadcrumb stops at the project, so an environment's rename has
+    // nothing to tell it: the heading and the switcher take the new name from
+    // the page's own re-read.
+    expect(viewer.trailRefreshes).toBe(0);
   });
 
   it('tells the page from the inheritance and policy sections too', () => {
@@ -591,6 +609,21 @@ describe('deleting the environment', () => {
       ],
     ]);
     expect(navigation.pushed).toEqual([`/app/${ORG_ID}/${PROJECT_ID}`]);
+  });
+
+  it('leaves where to go to the page when it says, and moves nowhere itself', async () => {
+    // The project's own address closes the settings first and reads the
+    // project again (`leaveDeletedEnvironment`): a push of its own here would
+    // leave the danger section in history for Back to reopen, over the next
+    // default.
+    let left = 0;
+    render('?settings=danger', { onDeleted: () => void (left += 1) });
+    await (drawn.confirms.get('Delete Production?')?.onConfirm as () => Promise<void>)();
+
+    expect(requests.deleted).toHaveLength(1);
+    expect(left).toBe(1);
+    expect(navigation.pushed).toEqual([]);
+    expect(changes).toEqual([]);
   });
 });
 
@@ -652,6 +685,25 @@ describe('the production mark under the dialog', () => {
     const newer = { project: 'read again' };
     expect(productionMark({ isProduction: true, after: PAGE_READ }, newer, false)).toBe(false);
     expect(productionMark({ isProduction: false, after: PAGE_READ }, newer, true)).toBe(true);
+  });
+
+  it('is kept environment by environment over several, each by its own read', () => {
+    const listed = [
+      { slug: 'development', isProduction: false },
+      { slug: 'staging', isProduction: false },
+      { slug: 'production', isProduction: true },
+    ];
+    // Staging marked as production in the dialog, the page's re-read failed.
+    const seen = new Map([['staging', { isProduction: true, after: PAGE_READ }]]);
+    expect(markedEnvironments(listed, seen, PAGE_READ).map((entry) => entry.isProduction)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    // Once the page has read since, its own marks again, and the list as it was.
+    expect(markedEnvironments(listed, seen, { project: 'read again' })).toBe(listed);
+    // With nothing read in the dialog, the list as it was, for a page keyed on it.
+    expect(markedEnvironments(listed, new Map(), PAGE_READ)).toBe(listed);
   });
 });
 
@@ -720,5 +772,206 @@ describe('the old settings pages’ addresses', () => {
 
   it('leaves a project named by its slug to the layout, which sends it on to the id first', async () => {
     expect(await visit(['policy'], 'payments-api')).toEqual({ drawn: null });
+  });
+});
+
+describe('the environment selector at the top of the dialog', () => {
+  const ENVIRONMENTS = [
+    { slug: 'development', name: 'Development', isProduction: false },
+    { slug: 'staging', name: 'Staging', isProduction: false },
+    { slug: 'production', name: 'Production', isProduction: true },
+  ];
+  const STAGING: EnvironmentDetail = {
+    ...PRODUCTION,
+    name: 'Staging',
+    slug: 'staging',
+    isProduction: false,
+    sortOrder: 1,
+  };
+
+  it('is drawn at the top, above the title and the tabs, on the environment it opened on', () => {
+    const html = render('?settings=general', { environments: ENVIRONMENTS });
+    const selector = html.indexOf('data-settings-environment=""');
+    expect(selector).toBeGreaterThan(-1);
+    expect(selector).toBeLessThan(html.search(/<h2 /));
+    expect(selector).toBeLessThan(html.indexOf('role="tablist"'));
+    expect(drawn.select?.value).toBe('production');
+    // Labelled, so a screen reader hears what it chooses.
+    expect(html).toMatch(/<label[^>]*>Environment<\/label>/);
+  });
+
+  it('is not drawn where there is nothing to choose', () => {
+    const html = render('?settings=general');
+    expect(html).not.toContain('data-settings-environment');
+    expect(drawn.select).toBeNull();
+  });
+
+  it('opens on the environment the address names, reading that one rather than the page’s', () => {
+    resource.environment = STAGING;
+    const html = render('?settings=policy&settingsEnv=staging', { environments: ENVIRONMENTS });
+    expect(drawn.select?.value).toBe('staging');
+    expect(html).toMatch(/<h2 [^>]*>Staging settings<\/h2>/);
+    expect(new Set(resource.paths)).toEqual(
+      new Set([`/api/orgs/${ORG_ID}/projects/${PROJECT_ID}/environments/staging`]),
+    );
+    // The page's own reader of its key is for its own environment only.
+    expect(drawn.cards.get('encryption')).toBeUndefined();
+    expect(openPanel(html)).toContain('data-card="policy"');
+  });
+
+  it('ignores an address naming an environment it does not offer', () => {
+    render('?settings=general&settingsEnv=deleted', { environments: ENVIRONMENTS });
+    expect(drawn.select?.value).toBe('production');
+  });
+
+  it('moves to another environment’s settings in the same entry, keeping the section', () => {
+    render('?settings=policy', { environments: ENVIRONMENTS });
+    const calls = addressBar(`${ENVIRONMENT}?settings=policy`, {
+      xecretEnvironmentSettings: true,
+    });
+    (drawn.select?.onValueChange as (value: string) => void)('staging');
+    expect(calls).toEqual([
+      {
+        kind: 'replace',
+        url: `${ENVIRONMENT}?settings=policy&settingsEnv=staging`,
+        state: { xecretEnvironmentSettings: true },
+      },
+    ]);
+  });
+
+  it('back to the page’s own environment, taking it off the address', () => {
+    render('?settings=general&settingsEnv=staging', { environments: ENVIRONMENTS });
+    const calls = addressBar(`${ENVIRONMENT}?settings=general&settingsEnv=staging`, {
+      xecretEnvironmentSettings: true,
+    });
+    (drawn.select?.onValueChange as (value: string) => void)('production');
+    expect(calls).toEqual([
+      {
+        kind: 'replace',
+        url: `${ENVIRONMENT}?settings=general`,
+        state: { xecretEnvironmentSettings: true },
+      },
+    ]);
+  });
+
+  it('tells the page which environment a change was made to', () => {
+    resource.environment = STAGING;
+    const told: [string, string][] = [];
+    render('?settings=general&settingsEnv=staging', {
+      environments: ENVIRONMENTS,
+      onChanged: (change, slug) => void told.push([change, slug]),
+    });
+    (drawn.cards.get('general')?.onChanged as () => void)();
+    expect(told).toEqual([['environment', 'staging']]);
+  });
+});
+
+describe('opened from the Settings menu’s item, with no trigger of its own', () => {
+  const ENVIRONMENTS = [
+    { slug: 'development', name: 'Development', isProduction: false },
+    { slug: 'staging', name: 'Staging', isProduction: false },
+    { slug: 'production', name: 'Production', isProduction: true },
+  ];
+
+  /** The dialog as the environment page mounts it now: no button inside it. */
+  function renderBare(
+    search: string,
+    extra: Partial<Omit<Parameters<typeof EnvironmentSettingsDialog>[0], 'children'>> = {},
+  ): string {
+    route.search = search;
+    return renderToStaticMarkup(
+      createElement(
+        Toaster,
+        null,
+        createElement(EnvironmentSettingsDialog, {
+          orgId: ORG_ID,
+          projectId: PROJECT_ID,
+          envSlug: 'production',
+          environmentName: 'Production',
+          keys: PAGE_KEYS,
+          onChanged: (change) => void changes.push(change),
+          onEnvironmentRead: () => {},
+          ...extra,
+        }),
+      ),
+    );
+  }
+
+  it('draws no button of its own, and stays closed until it is asked to open', () => {
+    const html = renderBare('');
+    // The content is drawn in place here whether open or not: what is pinned
+    // is that nothing is made its trigger.
+    expect(html).not.toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('aria-label="Settings for Production"');
+    expect(drawn.root?.open).toBe(false);
+  });
+
+  it('opens from the address, as it always has', () => {
+    const html = renderBare('?settings=general');
+    expect(drawn.root?.open).toBe(true);
+    expect(html).toMatch(/<h2 [^>]*>Production settings<\/h2>/);
+  });
+
+  it('opens from the address on the environment it names, over several', () => {
+    resource.environment = { ...PRODUCTION, name: 'Staging', slug: 'staging' };
+    const html = renderBare('?settings=general&settingsEnv=staging', {
+      environments: ENVIRONMENTS,
+    });
+    expect(drawn.root?.open).toBe(true);
+    expect(drawn.select?.value).toBe('staging');
+    expect(html).toMatch(/<h2 [^>]*>Staging settings<\/h2>/);
+  });
+
+  it('never reopens on a request it was mounted with, which is an old one', () => {
+    // A request opens it when it arrives (see `screen-wiring.test.ts`); one
+    // already there when the dialog mounts was answered by an earlier one.
+    renderBare('', { openRequest: { id: 1, environment: null } });
+    expect(drawn.root?.open).toBe(false);
+  });
+
+  it('writes the address the item opened, in an entry of its own', () => {
+    const calls = addressBar(ENVIRONMENT);
+    openSettings();
+    openSettings('staging');
+    expect(calls).toEqual([
+      {
+        kind: 'push',
+        url: `${ENVIRONMENT}?settings=general`,
+        state: { xecretEnvironmentSettings: true },
+      },
+      {
+        kind: 'push',
+        url: `${ENVIRONMENT}?settings=general&settingsEnv=staging`,
+        state: { xecretEnvironmentSettings: true },
+      },
+    ]);
+  });
+
+  it('puts focus back on the menu’s button when it closes', () => {
+    const focused: string[] = [];
+    const menuButton = { current: { focus: () => void focused.push('menu') } as HTMLElement };
+    renderBare('?settings=general', { returnFocusTo: menuButton });
+    let prevented = false;
+    (drawn.content?.onCloseAutoFocus as (event: { preventDefault: () => void }) => void)({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(focused).toEqual(['menu']);
+  });
+
+  it('leaves focus to Radix where it has a trigger of its own', () => {
+    const focused: string[] = [];
+    const elsewhere = { current: { focus: () => void focused.push('elsewhere') } as HTMLElement };
+    render('?settings=general', { returnFocusTo: elsewhere });
+    let prevented = false;
+    (drawn.content?.onCloseAutoFocus as (event: { preventDefault: () => void }) => void)({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(false);
+    expect(focused).toEqual([]);
   });
 });

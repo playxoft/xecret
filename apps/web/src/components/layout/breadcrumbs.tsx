@@ -16,8 +16,8 @@ export interface BreadcrumbsProps {
 }
 
 /**
- * The tenancy path — organisation → project → environment — which in this
- * product doubles as the answer to "which environment am I about to edit?".
+ * The tenancy path: organisation, then project. Which environment is open is
+ * said by the environment switcher on the page, not here.
  *
  * On narrow screens the ancestors are hidden rather than wrapped: a wrapping
  * breadcrumb changes the top bar's height, which shifts the whole page. They

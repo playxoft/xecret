@@ -15,7 +15,9 @@ import type { SecretListResponse, SecretSummary } from './types';
 import { withOpenedNotes } from './use-opened-notes';
 
 /**
- * What the side-by-side editor knows about each environment on screen.
+ * What the stacked view knows about each environment on screen.
+ * Each environment is still called a column here: one source of listings, keys
+ * and values per environment, whichever way the screen lays them out.
  *
  * ── Three requests per environment, all on the reader's word ──
  * For each column: the masked listing (`GET …/secrets`, names and metadata, no
@@ -281,8 +283,9 @@ export function useEnvironmentColumns(
   );
 
   const loadValues = useCallback(() => {
-    for (const [slug, entry] of Object.entries(entries)) {
-      if (entry.io === null || entry.values !== null || pulls.current.has(slug)) continue;
+    for (const slug of columnsToPull(entries, pulls.current)) {
+      const entry = entries[slug];
+      if (entry?.io == null) continue;
 
       const controller = new AbortController();
       pulls.current.set(slug, controller);
@@ -338,6 +341,21 @@ export function useEnvironmentColumns(
     forgetValues,
     loadingValues: pulling.size > 0,
   };
+}
+
+/**
+ * The environments a "Reveal all", or turning on "Reveal on hover", pulls:
+ * each one whose key is open here, once. Not one that already holds a
+ * snapshot, and not one whose pull is still arriving, so pressing both
+ * controls, or one of them twice, is still one audited `pull` per environment.
+ */
+export function columnsToPull(
+  entries: Readonly<Record<string, Pick<Entry, 'io' | 'values'>>>,
+  inFlight: { has: (slug: string) => boolean },
+): string[] {
+  return Object.entries(entries)
+    .filter(([slug, entry]) => entry.io !== null && entry.values === null && !inFlight.has(slug))
+    .map(([slug]) => slug);
 }
 
 /**

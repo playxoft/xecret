@@ -7,6 +7,7 @@ import type { SecretIo } from '@/components/envkeys';
 import { PENDING_SECRET_POLICY } from '@/components/policies/policy-checks';
 import {
   allSucceeded,
+  bulkSucceeded,
   COPY_TO_SERVER_REFUSAL,
   copyAllowed,
   copyValueBetween,
@@ -16,9 +17,12 @@ import {
   createProblems,
   crossingMessage,
   DELETED,
+  deleteEachAcross,
+  EMPTY_VALUE_REFUSAL,
   hasProblems,
   isServerReadable,
   KEY_UNAVAILABLE,
+  lineWriteRefusal,
   NOT_ATTEMPTED_MESSAGE,
   RENAMED,
   renameInEach,
@@ -26,16 +30,18 @@ import {
   renameRunnable,
   runAcross,
   summarizeAcross,
+  summarizeBulkDelete,
   TRY_AGAIN_CROSSING_HINT,
+  writeCellType,
   writeCellValue,
 } from './across-environments';
 import { CONFIRM_CROSSING_HINT } from './staged-changes';
 import type { WritableColumn } from './across-environments';
-import { TEMPLATE_RENAME_REFUSAL } from './template-references';
+import { TEMPLATE_RENAME_REFUSAL, TEMPLATE_RETYPE_NEEDS_VALUE } from './template-references';
 import type { SecretSummary } from './types';
 
 /**
- * One act across several environments: what the side-by-side editor checks
+ * One act across several environments: what the stacked view checks
  * before it writes, how it writes (one request per environment, each through
  * that environment's own IO), and how it reports, environment by environment.
  * A partial failure is never reported as success.
@@ -229,6 +235,36 @@ describe('reporting an act', () => {
       ['Staging', 'QA'],
     );
     expect(partial.description).toContain('Staging and QA were not checked');
+  });
+
+  it('names the environments it could not read as not acted on, success or not', () => {
+    const success = summarizeAcross(
+      DELETED,
+      'OLD_KEY',
+      [{ slug: 'development', name: 'Development', ok: true }],
+      [],
+      ['Production'],
+    );
+    expect(success.variant).toBe('success');
+    expect(success.description).toBe(
+      'Production could not be read, so nothing was deleted from it.',
+    );
+
+    const partial = summarizeAcross(
+      RENAMED,
+      'OLD_KEY',
+      [
+        { slug: 'development', name: 'Development', ok: true },
+        { slug: 'staging', name: 'Staging', ok: false, message: 'Forbidden.' },
+      ],
+      ['QA'],
+      ['Production', 'Preview'],
+    );
+    expect(partial.variant).toBe('error');
+    expect(partial.description).toContain('QA was not checked');
+    expect(partial.description).toMatch(
+      /Production and Preview could not be read, so nothing was renamed in them\.$/,
+    );
   });
 
   it('uses each verb’s own preposition', () => {
@@ -834,5 +870,215 @@ describe('a link to production the server warns about', () => {
       value: '${DSN}',
       confirmCrossesProtection: true,
     });
+  });
+});
+
+describe('a type picked on one environment’s line', () => {
+  it('is the type a key created there starts as', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellValue({
+      io,
+      secret: null,
+      name: 'PORT',
+      value: '8080',
+      policy: null,
+      isProduction: false,
+      valueType: 'int',
+    });
+    expect(calls).toEqual([
+      { method: 'create', args: [{ name: 'PORT', value: '8080', valueType: 'int' }] },
+    ]);
+  });
+
+  it('rides with a value written to a stored key, which keeps its stored type as the target', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellValue({
+      io,
+      secret: secret('GREETING', { id: 'row-7', version: 2, valueType: 'string' }),
+      name: 'GREETING',
+      value: 'Hello ${NAME}',
+      policy: null,
+      isProduction: false,
+      valueType: 'template',
+    });
+    expect(calls[0]?.args).toEqual([
+      { id: 'row-7', name: 'GREETING', version: 2, valueType: 'string' },
+      { value: 'Hello ${NAME}', valueType: 'template' },
+    ]);
+  });
+
+  it('changes alone through the metadata route, appending no version', async () => {
+    const { io, calls } = fakeIo();
+    await writeCellType({
+      io,
+      secret: secret('PORT', { id: 'row-2', version: 5 }),
+      valueType: 'int',
+    });
+    expect(calls).toEqual([
+      {
+        method: 'patchMetadata',
+        args: [{ id: 'row-2', name: 'PORT', version: 5 }, { valueType: 'int' }],
+      },
+    ]);
+  });
+
+  it('refuses a change to or from a template without the value, before any request', async () => {
+    const { io, calls } = fakeIo();
+    const write = writeCellType({ io, secret: secret('DSN'), valueType: 'template' });
+    await write.catch((cause: unknown) =>
+      expect(errorMessage(cause)).toBe(TEMPLATE_RETYPE_NEEDS_VALUE),
+    );
+    await expect(write).rejects.toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a locked environment, saying so', async () => {
+    const write = writeCellType({ io: null, secret: secret('PORT'), valueType: 'int' });
+    await write.catch((cause: unknown) => expect(errorMessage(cause)).toBe(KEY_UNAVAILABLE));
+    await expect(write).rejects.toBeDefined();
+  });
+});
+
+describe('what a line will not write over a stored value', () => {
+  const stored = { valueType: 'string' };
+
+  it('refuses a template retype when nothing was read and nothing typed, in the single table’s words', () => {
+    // The seed reveal failed: the box is empty because nothing was read, and
+    // writing it would put an empty string over the credential.
+    expect(
+      lineWriteRefusal({ stored, seeded: false, draft: '', baseline: '', pendingType: 'template' }),
+    ).toBe(TEMPLATE_RETYPE_NEEDS_VALUE);
+    expect(
+      lineWriteRefusal({
+        stored: { valueType: 'template' },
+        seeded: false,
+        draft: '',
+        baseline: '',
+        pendingType: 'string',
+      }),
+    ).toBe(TEMPLATE_RETYPE_NEEDS_VALUE);
+  });
+
+  it('lets a retype through once the value is read, an empty stored value included', () => {
+    expect(
+      lineWriteRefusal({
+        stored,
+        seeded: true,
+        draft: 'v',
+        baseline: 'v',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: '', pendingType: 'template' }),
+    ).toBeNull();
+  });
+
+  it('lets a retype through with a new value typed, read or not', () => {
+    expect(
+      lineWriteRefusal({
+        stored,
+        seeded: false,
+        draft: 'Hello ${NAME}',
+        baseline: '',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses an emptied value, which the single table never writes', () => {
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: 'secret', pendingType: null }),
+    ).toBe(EMPTY_VALUE_REFUSAL);
+    expect(
+      lineWriteRefusal({ stored, seeded: true, draft: '', baseline: 'secret', pendingType: 'int' }),
+    ).toBe(EMPTY_VALUE_REFUSAL);
+  });
+
+  it('leaves a type change within plain text, and a key not stored here, alone', () => {
+    // A type-only change takes the metadata route and writes no value.
+    expect(
+      lineWriteRefusal({ stored, seeded: false, draft: '', baseline: '', pendingType: 'int' }),
+    ).toBeNull();
+    expect(
+      lineWriteRefusal({
+        stored: null,
+        seeded: false,
+        draft: '',
+        baseline: '',
+        pendingType: 'template',
+      }),
+    ).toBeNull();
+  });
+
+  it('says what to do, with no dash in it', () => {
+    expect(EMPTY_VALUE_REFUSAL).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe('deleting the selected keys from the environments chosen', () => {
+  const targets = [
+    { slug: 'development', name: 'Development', isProduction: false, names: ['A', 'B'] },
+    { slug: 'production', name: 'Production', isProduction: true, names: ['A'] },
+  ];
+
+  it('deletes each key in each environment, one request each, in order', async () => {
+    const asked: string[] = [];
+    const outcomes = await deleteEachAcross(targets, async (target, name) => {
+      asked.push(`${target.slug}/${name}`);
+    });
+    expect(asked).toEqual(['development/A', 'development/B', 'production/A']);
+    expect(bulkSucceeded(outcomes)).toBe(true);
+    expect(summarizeBulkDelete(outcomes)).toEqual({
+      variant: 'success',
+      title: 'Deleted 3 secrets from Development and Production',
+    });
+  });
+
+  it('reports a partial result per environment, never as success', async () => {
+    const outcomes = await deleteEachAcross(targets, async (target) => {
+      if (target.slug === 'production') throw forbidden;
+    });
+    expect(bulkSucceeded(outcomes)).toBe(false);
+    expect(outcomes[1]).toMatchObject({ slug: 'production', deleted: [], notAttempted: [] });
+    expect(outcomes[1]?.failed.map((entry) => entry.name)).toEqual(['A']);
+    const summary = summarizeBulkDelete(outcomes);
+    expect(summary.variant).toBe('error');
+    expect(summary.title).toBe('Deleted 2 of 3 secrets');
+    expect(summary.description).toMatch(/^Production: not deleted A \(/);
+  });
+
+  it('stops at a rate limit, and says what was not attempted', async () => {
+    const outcomes = await deleteEachAcross(targets, async (target, name) => {
+      if (target.slug === 'development' && name === 'B') throw rateLimited;
+    });
+    expect(outcomes[0]?.failed.map((entry) => entry.name)).toEqual(['B']);
+    expect(outcomes[1]?.notAttempted).toEqual(['A']);
+    expect(summarizeBulkDelete(outcomes).description).toContain('Not attempted: A.');
+  });
+
+  it('names the environments it could not check, success or not', async () => {
+    const outcomes = await deleteEachAcross(targets.slice(0, 1), async () => {});
+    expect(summarizeBulkDelete(outcomes, ['Staging']).description).toBe(
+      'Staging was not checked: only its first page of keys was read, and it may also hold some of these.',
+    );
+  });
+
+  it('names a chosen environment that could not be read as not deleted from', async () => {
+    // Ticked in the selection bar, but unread: the delete never reached it, so
+    // a green "Deleted 2 secrets from Development" must say so as well.
+    const outcomes = await deleteEachAcross(targets.slice(0, 1), async () => {});
+    const summary = summarizeBulkDelete(outcomes, [], ['Production']);
+    expect(summary.title).toBe('Deleted 2 secrets from Development');
+    expect(summary.description).toBe(
+      'Production could not be read, so nothing was deleted from it.',
+    );
+
+    const failed = await deleteEachAcross(targets.slice(0, 1), async () => {
+      throw forbidden;
+    });
+    expect(summarizeBulkDelete(failed, [], ['Production', 'QA']).description).toMatch(
+      /Production and QA could not be read, so nothing was deleted from them\.$/,
+    );
   });
 });

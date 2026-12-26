@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 
 import { toSecretValueType } from '@xecret/core/validation';
 import { api, errorMessage, isApiError } from '@/lib/api';
@@ -21,7 +21,6 @@ import {
   Checkbox,
   ChevronUpDownIcon,
   ConfirmDialog,
-  DownloadIcon,
   EmptyState,
   EyeIcon,
   EyeOffIcon,
@@ -40,19 +39,20 @@ import {
   TableHeader,
   TableRow,
   UnsavedChangesGuard,
-  UploadIcon,
   useModKey,
   useToast,
 } from '@/components/ui';
 import type { SecretIo } from '@/components/envkeys';
 import { useSecretPolicy } from '@/components/policies/secret-policy-context';
-import { useControlPlaneLock, usePlanLimit } from '@/components/plans/plan-entitlements';
+import { usePlanLimit } from '@/components/plans/plan-entitlements';
 import { LockedAction } from '@/components/plans/plan-lock';
 import type { PlanBlock } from '@/components/plans/plan-gate';
 import type { EnvironmentTarget } from './environment-target';
+import { shownOnHover, withHovered } from './hover-reveal';
+import { useKeyColumnWidth } from './key-column';
+import { KeyColumnResizer } from './key-column-resizer';
 import { usePlaintextCache } from './use-plaintext-cache';
 import { REVEAL_DURATION_MS, useRevealAll } from './use-reveal-all';
-import type { RevealAll } from './use-reveal-all';
 import { DraftRow } from './draft-row';
 import { SecretRow } from './secret-row';
 import { useStagedChanges } from './staged-changes';
@@ -113,9 +113,6 @@ export interface SecretTableProps {
    * notes so the rows show them at once — `useOpenedNotes`'s `remember`.
    */
   onNotesWritten?: ((notes: readonly WrittenNote[]) => void) | undefined;
-  /** Opens the import and export dialogs, which the environment screen owns. */
-  onImport?: (() => void) | undefined;
-  onExport?: (() => void) | undefined;
 }
 
 type SortKey = 'name' | 'updatedAt';
@@ -160,8 +157,6 @@ export function SecretTable({
   loadMoreError,
   onChanged,
   onNotesWritten,
-  onImport,
-  onExport,
 }: SecretTableProps) {
   const { toast } = useToast();
 
@@ -221,13 +216,11 @@ export function SecretTable({
    * environment holds, so a lock drawn from it is never wrong, only sometimes
    * late, and the server's refusal is reported on the rows it stopped.
    *
-   * Import is locked only while the organisation's control plane is closed:
-   * an import can overwrite as well as add, and its preview, which is the
-   * server's dry run, is what says whether its additions fit.
+   * Import and export are in the page's Settings menu, not here: this table's
+   * toolbar keeps only what works on its rows.
    */
   const addLock = usePlanLimit('secretsPerEnvironment', secrets.length + staged.drafts.length);
   const saveLock = usePlanLimit('secretsPerEnvironment', secrets.length, staged.drafts.length);
-  const importLock = useControlPlaneLock();
 
   // Compared during render rather than in an effect: an effect runs after paint,
   // so the superseded value would be on screen for a frame — and could be
@@ -427,10 +420,12 @@ export function SecretTable({
    * the reveal window and the hover set govern what is *visible*, on one clock.
    */
   function shownValue(name: string): string | undefined {
-    const plaintext = revealAll.values?.[name];
-    if (plaintext === undefined) return undefined;
-    if (revealAll.revealed) return plaintext;
-    return hoverArmed && hoverRevealed.has(name) ? plaintext : undefined;
+    return shownOnHover({
+      plaintext: revealAll.values?.[name],
+      revealedAll: revealAll.revealed,
+      armed: hoverArmed,
+      hovered: hoverRevealed.has(name),
+    });
   }
 
   function toggleOne(name: string, checked: boolean) {
@@ -524,49 +519,7 @@ export function SecretTable({
     // metadata as two requests, so a rename rejected after the value has landed
     // counts only as `failed` while having changed the environment all the same.
     if (outcome.wrote) forgetDecrypted();
-    announce(outcome);
-  }
-
-  function announce(outcome: SaveOutcome) {
-    const wrote = outcome.created + outcome.updated;
-    const parts: string[] = [];
-    if (outcome.created > 0) parts.push(`${pluralize(outcome.created, 'secret')} created`);
-    if (outcome.updated > 0) parts.push(`${outcome.updated} updated`);
-    if (outcome.unchanged > 0) parts.push(`${outcome.unchanged} already had that value`);
-
-    if (outcome.failed === 0) {
-      toast({
-        variant: wrote === 0 ? 'info' : 'success',
-        title: wrote === 0 ? 'Nothing to save' : 'Saved',
-        ...(parts.length > 0 ? { description: `${parts.join(', ')}.` } : {}),
-      });
-      return;
-    }
-
-    // A batch the server stopped is not a batch of mistakes. Reporting "nine
-    // rows could not be saved" for one rate limit and eight rows nobody tried
-    // sends somebody hunting through nine rows for a problem that is in none of
-    // them — and the honest headline is also the actionable one: wait, save
-    // again.
-    if (outcome.rateLimited) {
-      toast({
-        variant: 'error',
-        title: 'Rate limited: the save stopped part way',
-        description: `${
-          parts.length > 0 ? `${parts.join(', ')}. ` : ''
-        }${pluralize(outcome.notAttempted, 'row')} not attempted. Everything still in the table can be saved again in a moment.`,
-      });
-      return;
-    }
-
-    toast({
-      variant: 'error',
-      title: `${pluralize(outcome.failed, 'row')} could not be saved`,
-      description:
-        parts.length > 0
-          ? `${parts.join(', ')}. The rows that failed are still in the table with the reason.`
-          : 'They are still in the table, each with the reason.',
-    });
+    toast(saveSummary(outcome));
   }
 
   const startDrafts = staged.drafts.filter((draft) => draft.placement === 'start');
@@ -619,9 +572,8 @@ export function SecretTable({
         // made it is. The one under the last row appends instead.
         onAddDraft={() => staged.addDraft(undefined, 'start')}
         addLock={addLock}
-        importLock={importLock}
         disabled={staged.saving}
-        revealAll={revealAll}
+        revealLoading={revealAll.loading}
         onRevealAll={revealEverything}
         onHideAll={hideAll}
         anythingShown={anythingShown}
@@ -630,8 +582,6 @@ export function SecretTable({
         hoverLoading={hoverReveal && revealAll.loading}
         onToggleHoverReveal={toggleHoverReveal}
         hasSecrets={secrets.length > 0}
-        {...(onImport === undefined ? {} : { onImport })}
-        {...(onExport === undefined ? {} : { onExport })}
       />
 
       {/* The visible count, and the same fact announced politely. Without this a
@@ -682,7 +632,7 @@ export function SecretTable({
         <EmptyState
           icon={<KeyIcon />}
           title="No secrets in this environment yet"
-          description="Add one here, or import an existing .env file and have every value in it here in a few seconds."
+          description="Add one here, or import an existing .env file from the Settings menu at the top of the page."
           action={
             <LockedAction lock={addLock}>
               <Button variant="primary" onClick={() => staged.addDraft()}>
@@ -691,18 +641,6 @@ export function SecretTable({
               </Button>
             </LockedAction>
           }
-          {...(onImport === undefined
-            ? {}
-            : {
-                secondaryAction: (
-                  <LockedAction lock={importLock}>
-                    <Button variant="secondary" onClick={onImport}>
-                      <UploadIcon className="size-4" />
-                      Import a file
-                    </Button>
-                  </LockedAction>
-                ),
-              })}
         />
       ) : !hasRows ? (
         <EmptyState
@@ -745,12 +683,10 @@ export function SecretTable({
                     />
                   </TableHead>
 
-                  <SortableHead
-                    label="Key"
+                  <KeyColumnHead
                     active={sortKey === 'name'}
                     direction={sortDirection}
                     onSort={() => toggleSort('name')}
-                    className="w-[30%] min-w-56"
                   />
 
                   {/* Two columns, so the value gets every pixel the table can
@@ -822,14 +758,12 @@ export function SecretTable({
                         ? {
                             // Only the arrival is interesting. Leaving used to
                             // hide the value again, which is the behaviour this
-                            // set exists to undo.
+                            // set exists to undo. Nothing is fetched here: the
+                            // row shows its value out of the one pull that
+                            // arming made.
                             onHoverChange: (hovering: boolean) => {
                               if (!hovering) return;
-                              setHoverRevealed((current) =>
-                                current.has(secret.name)
-                                  ? current
-                                  : new Set(current).add(secret.name),
-                              );
+                              setHoverRevealed((current) => withHovered(current, secret.name));
                             },
                           }
                         : {})}
@@ -1001,15 +935,67 @@ export function SecretTable({
   );
 }
 
-function Toolbar({
+/**
+ * What a save reported, as one toast. Shared by the stacked view, whose new
+ * keys are saved by the same batch.
+ */
+export function saveSummary(outcome: SaveOutcome): {
+  variant: 'success' | 'info' | 'error';
+  title: string;
+  description?: string;
+} {
+  const wrote = outcome.created + outcome.updated;
+  const parts: string[] = [];
+  if (outcome.created > 0) parts.push(`${pluralize(outcome.created, 'secret')} created`);
+  if (outcome.updated > 0) parts.push(`${outcome.updated} updated`);
+  if (outcome.unchanged > 0) parts.push(`${outcome.unchanged} already had that value`);
+
+  if (outcome.failed === 0) {
+    return {
+      variant: wrote === 0 ? 'info' : 'success',
+      title: wrote === 0 ? 'Nothing to save' : 'Saved',
+      ...(parts.length > 0 ? { description: `${parts.join(', ')}.` } : {}),
+    };
+  }
+
+  // A batch the server stopped is not a batch of mistakes. Reporting "nine
+  // rows could not be saved" for one rate limit and eight rows nobody tried
+  // sends somebody hunting through nine rows for a problem that is in none of
+  // them — and the honest headline is also the actionable one: wait, save
+  // again.
+  if (outcome.rateLimited) {
+    return {
+      variant: 'error',
+      title: 'Rate limited: the save stopped part way',
+      description: `${
+        parts.length > 0 ? `${parts.join(', ')}. ` : ''
+      }${pluralize(outcome.notAttempted, 'row')} not attempted. Everything still in the table can be saved again in a moment.`,
+    };
+  }
+
+  return {
+    variant: 'error',
+    title: `${pluralize(outcome.failed, 'row')} could not be saved`,
+    description:
+      parts.length > 0
+        ? `${parts.join(', ')}. The rows that failed are still in the table with the reason.`
+        : 'They are still in the table, each with the reason.',
+  };
+}
+
+/**
+ * The bar above the table: the filter, the controls that act on the values as
+ * a set, and Add secret. Shared by the single table and the stacked view, so
+ * the two read as one screen.
+ */
+export function Toolbar({
   query,
   onQueryChange,
   filterRef,
   onAddDraft,
   addLock,
-  importLock,
   disabled,
-  revealAll,
+  revealLoading,
   onRevealAll,
   onHideAll,
   anythingShown,
@@ -1017,8 +1003,7 @@ function Toolbar({
   hoverLoading,
   onToggleHoverReveal,
   hasSecrets,
-  onImport,
-  onExport,
+  canAdd = true,
 }: {
   query: string;
   onQueryChange: (value: string) => void;
@@ -1027,18 +1012,10 @@ function Toolbar({
   onAddDraft: () => void;
   /** The plan's ceiling on secrets, reached: see `addLock` in the table. */
   addLock: PlanBlock | null;
-  /** Every write closed while the organisation waits for a paid plan. */
-  importLock: PlanBlock | null;
   disabled: boolean;
-  revealAll: RevealAll;
-  /**
-   * Reveals every environment on screen, not only `revealAll`'s own.
-   *
-   * `revealAll` is still passed whole for its loading and error state, which
-   * belong to this environment's pull — but the button must not call
-   * `revealAll.reveal` directly: on a page showing three environments that
-   * un-masked one column and left the other two masked beside it.
-   */
+  /** Whether the decryption behind "Reveal all" is still arriving. */
+  revealLoading: boolean;
+  /** Reveals every value on screen: one audited pull per environment shown. */
   onRevealAll: () => void;
   /** Masks the "Reveal all" set *and* the rows hover mode has stuck open. */
   onHideAll: () => void;
@@ -1056,8 +1033,8 @@ function Toolbar({
   hoverLoading: boolean;
   onToggleHoverReveal: () => void;
   hasSecrets: boolean;
-  onImport?: () => void;
-  onExport?: () => void;
+  /** Whether Add secret is offered at all: not to a role that may not create. */
+  canAdd?: boolean;
 }) {
   // `null` until the first commit, which is what keeps the server's markup and
   // the browser's identical — see `useModKey`.
@@ -1089,19 +1066,18 @@ function Toolbar({
 
       <span className="hidden flex-1 sm:block" />
 
-      {/* One group, because these four are one subject: what happens to this
-          environment's values as a set. Reveal them, reveal them under the
-          pointer, bring a file in, take a file out. Separately they read as
-          four unrelated buttons competing with "Add secret", which is the only
-          thing on this bar about a single key. */}
-      <div className="border-line bg-canvas-inset flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5">
-        {hasSecrets ? (
+      {/* One group, because these two are one subject: what is on screen of
+          this environment's values as a set. Reveal them, or reveal them
+          under the pointer. Bringing a file in and taking one out are in the
+          page's Settings menu: this bar keeps only what works on the rows. */}
+      {hasSecrets ? (
+        <div className="border-line bg-canvas-inset flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5">
           <>
             <Button
               variant={anythingShown ? 'secondary' : 'ghost'}
               size="sm"
               onClick={anythingShown ? onHideAll : onRevealAll}
-              loading={revealAll.loading && !hoverLoading}
+              loading={revealLoading && !hoverLoading}
               aria-pressed={anythingShown}
               aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'R'])}
             >
@@ -1129,41 +1105,28 @@ function Toolbar({
               <Shortcut keys={['Shift', 'H']} className="hidden lg:inline-flex" />
             </Button>
           </>
-        ) : null}
+        </div>
+      ) : null}
 
-        {onImport ? (
-          <LockedAction lock={importLock}>
-            <Button variant="ghost" size="sm" onClick={onImport}>
-              <UploadIcon className="size-4" />
-              Import
-            </Button>
-          </LockedAction>
-        ) : null}
-        {onExport ? (
-          <Button variant="ghost" size="sm" onClick={onExport}>
-            <DownloadIcon className="size-4" />
-            Export
+      {canAdd ? (
+        <LockedAction lock={addLock}>
+          <Button
+            variant="primary"
+            onClick={onAddDraft}
+            disabled={disabled}
+            aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'N'])}
+          >
+            <PlusIcon className="size-4" />
+            Add secret
+            {/* On the accent fill the cap's own surface would fight the button, so
+                it borrows the foreground it sits on at reduced opacity. */}
+            <Shortcut
+              keys={['Shift', 'N']}
+              className="hidden lg:inline-flex [&>kbd]:border-transparent [&>kbd]:bg-white/15 [&>kbd]:text-current"
+            />
           </Button>
-        ) : null}
-      </div>
-
-      <LockedAction lock={addLock}>
-        <Button
-          variant="primary"
-          onClick={onAddDraft}
-          disabled={disabled}
-          aria-keyshortcuts={ariaKeyShortcuts(['Shift', 'N'])}
-        >
-          <PlusIcon className="size-4" />
-          Add secret
-          {/* On the accent fill the cap's own surface would fight the button, so
-              it borrows the foreground it sits on at reduced opacity. */}
-          <Shortcut
-            keys={['Shift', 'N']}
-            className="hidden lg:inline-flex [&>kbd]:border-transparent [&>kbd]:bg-white/15 [&>kbd]:text-current"
-          />
-        </Button>
-      </LockedAction>
+        </LockedAction>
+      ) : null}
     </div>
   );
 }
@@ -1183,13 +1146,14 @@ function Toolbar({
  * write through the old dialog was not gated either. Deletion is where the typed
  * phrase belongs, and that is where it still is.
  */
-function SaveBar({
+export function SaveBar({
   count,
   saving,
   lock,
   isProduction,
   onDiscard,
   onSave,
+  note,
 }: {
   count: number;
   saving: boolean;
@@ -1198,6 +1162,8 @@ function SaveBar({
   isProduction: boolean;
   onDiscard: () => void;
   onSave: () => void;
+  /** What the bar says beside the count, where the screen has more to say than the default. */
+  note?: string | undefined;
 }) {
   if (count === 0) return null;
 
@@ -1216,9 +1182,10 @@ function SaveBar({
         </p>
 
         <p className="text-fg-subtle hidden text-sm sm:block">
-          {isProduction
-            ? 'Whatever reads these secrets picks the new values up on its next deploy, not immediately.'
-            : 'Each row is written separately and recorded in the audit log.'}
+          {note ??
+            (isProduction
+              ? 'Whatever reads these secrets picks the new values up on its next deploy, not immediately.'
+              : 'Each row is written separately and recorded in the audit log.')}
         </p>
 
         <span className="flex-1" />
@@ -1236,18 +1203,24 @@ function SaveBar({
   );
 }
 
-function SortableHead({
+export function SortableHead({
   label,
   active,
   direction,
   onSort,
   className,
+  style,
+  children,
 }: {
   label: string;
   active: boolean;
   direction: SortDirection;
   onSort: () => void;
   className?: string;
+  /** The column's width, where the reader sets it: see `KeyColumnHead`. */
+  style?: CSSProperties;
+  /** Drawn after the sort control: the key column's resize handle. */
+  children?: ReactNode;
 }) {
   return (
     // `aria-sort` belongs on the header cell, not on the button inside it, and
@@ -1255,9 +1228,40 @@ function SortableHead({
     <TableHead
       aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
       className={className}
+      style={style}
     >
       <SortButton label={label} active={active} direction={direction} onSort={onSort} />
+      {children}
     </TableHead>
+  );
+}
+
+/**
+ * The key column's header, in both views: sortable by name, as wide as the
+ * reader last left it (`key-column.ts`), with the handle on its edge that
+ * changes that. One width for the single table and the stacked view alike.
+ */
+export function KeyColumnHead({
+  active,
+  direction,
+  onSort,
+}: {
+  active: boolean;
+  direction: SortDirection;
+  onSort: () => void;
+}) {
+  const [width, setWidth] = useKeyColumnWidth();
+  return (
+    <SortableHead
+      label="Key"
+      active={active}
+      direction={direction}
+      onSort={onSort}
+      className="relative"
+      style={{ width }}
+    >
+      <KeyColumnResizer width={width} onWidthChange={setWidth} />
+    </SortableHead>
   );
 }
 
@@ -1269,7 +1273,7 @@ function SortableHead({
  * button now lives inside the value header. `aria-sort` stays on whichever
  * `<th>` the sort is *about*, which is the part a screen reader reads.
  */
-function SortButton({
+export function SortButton({
   label,
   active,
   direction,

@@ -1,0 +1,9 @@
+# Findings gitleaks reports that are not secrets, each pinned to one commit,
+# file, line and rule, so the exception can never cover anything else.
+#
+# A browser storage name, `xecret.secrets.keyColumn.v1`, flagged by
+# generic-api-key for its constant's name. The public-identifier allowlist in
+# .gitleaks.toml takes lowercase only, and the name was renamed to
+# `xecret.secrets.key-column.v1` before it shipped; this commit keeps the old
+# spelling in history.
+dd3e344bcaca9c0d3d2254522b3d4f75da2ef6f8:apps/web/src/components/secrets/key-column.ts:generic-api-key:27

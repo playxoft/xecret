@@ -106,6 +106,29 @@ export type EnvironmentSettingsSection = (typeof ENVIRONMENT_SETTINGS_SECTIONS)[
 /** The query parameter an environment's address carries while its settings are open. */
 export const ENVIRONMENT_SETTINGS_PARAM = 'settings';
 
+/**
+ * The query parameter naming whose settings are open, when the dialog has been
+ * switched to another environment than the one it opened on: the selector at
+ * the top of the dialog writes it, so a reload, Back and a shared link land on
+ * the same environment's section. Absent, the settings are the page's own
+ * environment's (or, over several environments, the first one shown).
+ */
+export const ENVIRONMENT_SETTINGS_ENV_PARAM = 'settingsEnv';
+
+/**
+ * Whose settings the dialog shows: the environment the address names, where
+ * it is one the dialog offers, and `fallback` (the page's own) otherwise, so a
+ * link naming an environment since deleted still opens on one that exists.
+ */
+export function settingsEnvironmentFromQuery(
+  value: string | null | undefined,
+  offered: readonly { slug: string }[],
+  fallback: string,
+): string {
+  if (value === null || value === undefined || value.length === 0) return fallback;
+  return offered.some((environment) => environment.slug === value) ? value : fallback;
+}
+
 export function isEnvironmentSettingsSection(value: string): value is EnvironmentSettingsSection {
   return (ENVIRONMENT_SETTINGS_SECTIONS as readonly string[]).includes(value);
 }
@@ -142,16 +165,27 @@ export function environmentSettingsSectionFromPath(
  * `section`, or closed for `null`. Everything else in it is kept: the path,
  * any other parameter, the fragment.
  *
+ * `environment` names whose settings are open: a slug writes it, `null`
+ * takes it off (the page's own), and leaving it out keeps whatever the
+ * address says. Closing the settings takes it off with the section.
+ *
  * Built from the current address rather than from the slugs, because the
- * dialog only ever changes the one parameter of an address it is already at.
+ * dialog only ever changes its own parameters of an address it is already at.
  */
 export function withEnvironmentSettings(
   location: { pathname: string; search: string; hash: string },
   section: EnvironmentSettingsSection | null,
+  environment?: string | null,
 ): string {
   const search = new URLSearchParams(location.search);
-  if (section === null) search.delete(ENVIRONMENT_SETTINGS_PARAM);
-  else search.set(ENVIRONMENT_SETTINGS_PARAM, section);
+  if (section === null) {
+    search.delete(ENVIRONMENT_SETTINGS_PARAM);
+    search.delete(ENVIRONMENT_SETTINGS_ENV_PARAM);
+  } else {
+    search.set(ENVIRONMENT_SETTINGS_PARAM, section);
+    if (environment === null) search.delete(ENVIRONMENT_SETTINGS_ENV_PARAM);
+    else if (environment !== undefined) search.set(ENVIRONMENT_SETTINGS_ENV_PARAM, environment);
+  }
   const query = search.toString();
   return `${location.pathname}${query.length > 0 ? `?${query}` : ''}${location.hash}`;
 }

@@ -14,8 +14,10 @@ import {
 } from '@/components/ui/leave-guard';
 import {
   closeEnvironmentSettings,
+  leaveDeletedEnvironment,
   openEnvironmentSettings,
   openedByEnvironmentSettings,
+  showEnvironmentSettingsFor,
   showEnvironmentSettingsSection,
 } from './environment-settings-history';
 import { environmentSettingsSectionFromQuery } from './paths';
@@ -617,5 +619,104 @@ describe('the entry a closed dialog leaves forward of the page', () => {
     expect(table.waiting()).toBe(false);
     expect(tab.at()).toBe(ENVIRONMENT);
     expect(table.standing()).toBe(true);
+  });
+});
+
+describe('leaving the settings of an environment just deleted', () => {
+  // The project's own address shows its default environment, and stays
+  // mounted when the environment it showed is deleted from its settings.
+  const PROJECT = '/app/acme/payments-api';
+  const ORGANISATION = '/app/acme';
+
+  function leave(tab: Tab, atProjectAddress: boolean) {
+    const calls: string[] = [];
+    leaveDeletedEnvironment(tab.bar, {
+      atProjectAddress,
+      projectHref: PROJECT,
+      replace: (href) => void calls.push(`replace ${href}`),
+      refresh: () => void calls.push('refresh'),
+    });
+    return calls;
+  }
+
+  it('on the project’s address, closes the settings and only then reads the project again', () => {
+    const tab = browser([ORGANISATION, PROJECT]);
+    dialog.open(tab);
+    tab.bar.history.replaceState(tab.bar.history.state, '', `${PROJECT}?settings=danger`);
+
+    const calls = leave(tab, true);
+    // The close is asked for before the re-read, so the environment the
+    // address moves on to never mounts under `?settings=danger`.
+    expect(calls).toEqual(['refresh']);
+    tab.settle();
+    expect(tab.at()).toBe(PROJECT);
+    expect(tab.open()).toBeNull();
+  });
+
+  it('leaves no entry behind that Back would reopen the danger section from', () => {
+    const tab = browser([ORGANISATION, PROJECT]);
+    dialog.open(tab);
+    tab.bar.history.replaceState(tab.bar.history.state, '', `${PROJECT}?settings=danger`);
+    leave(tab, true);
+    tab.settle();
+
+    // Nothing at or behind where the browser is has the settings open. (The
+    // entry the close stepped back off is forward of it, as after any close:
+    // only Forward reaches it.)
+    const behind = tab.entries().slice(0, tab.position() + 1);
+    expect(behind.filter((entry) => entry.includes('settings='))).toEqual([]);
+    tab.back();
+    expect(tab.at()).toBe(ORGANISATION);
+    expect(tab.open()).toBeNull();
+  });
+
+  it('when the settings were opened by a link, takes them off the address in place', () => {
+    const tab = browser([ORGANISATION, `${PROJECT}?settings=danger`]);
+    leave(tab, true);
+    tab.settle();
+    expect(tab.entries()).toEqual([ORGANISATION, PROJECT]);
+    expect(tab.open()).toBeNull();
+  });
+
+  it('from the deleted environment’s own address, goes to the project’s in place', () => {
+    const tab = browser([ORGANISATION, ENVIRONMENT]);
+    dialog.open(tab);
+    expect(leave(tab, false)).toEqual([`replace ${PROJECT}`]);
+  });
+});
+
+describe('switching whose settings are open, from the selector at the top', () => {
+  it('stays in the one entry, keeping the section, so Back still closes the dialog', () => {
+    const tab = browser([PROJECTS, ENVIRONMENT]);
+    dialog.open(tab);
+    showEnvironmentSettingsSection(tab.bar, 'policy');
+
+    showEnvironmentSettingsFor(tab.bar, 'staging', 'policy');
+    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=policy&settingsEnv=staging`);
+    expect(tab.entries()).toHaveLength(3);
+    expect(openedByEnvironmentSettings(tab.bar.history.state)).toBe(true);
+
+    // Back to the page's own environment, which the address then does not name.
+    showEnvironmentSettingsFor(tab.bar, null, 'policy');
+    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=policy`);
+
+    tab.back();
+    expect(tab.at()).toBe(ENVIRONMENT);
+  });
+
+  it('keeps the environment when the section moves, and drops it when the dialog closes', () => {
+    const tab = browser([PROJECTS, `${ENVIRONMENT}?envs=all&settings=general&settingsEnv=staging`]);
+    showEnvironmentSettingsSection(tab.bar, 'danger');
+    expect(tab.at()).toBe(`${ENVIRONMENT}?envs=all&settings=danger&settingsEnv=staging`);
+    dialog.close(tab);
+    expect(tab.at()).toBe(`${ENVIRONMENT}?envs=all`);
+  });
+
+  it('opens on the page’s own environment, dropping one an older entry left behind', () => {
+    const tab = browser([PROJECTS, `${ENVIRONMENT}?settingsEnv=staging`]);
+    openEnvironmentSettings(tab.bar, { decoyExposed: false });
+    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=general`);
+    openEnvironmentSettings(tab.bar, { decoyExposed: false, environment: 'staging' });
+    expect(tab.at()).toBe(`${ENVIRONMENT}?settings=general&settingsEnv=staging`);
   });
 });
