@@ -324,25 +324,47 @@ export function useGlobalShortcuts(
   useEffect(() => {
     if (!enabled || chords === '') return;
 
-    const bound = chords.split('|') as ShortcutChord[];
-
-    function onKeyDown(event: KeyboardEvent) {
-      const match = matchShortcut(bound, event, {
-        overlayOpen: isOverlayOpen,
-        focusOwnsPlainKeys: () => focusOwnsPlainKeys(event.target),
-      });
-      if (match === null) return;
-
-      const action = latest.current[match];
-      if (action === undefined) return;
-
-      event.preventDefault();
-      action();
-    }
+    const onKeyDown = shortcutListener(
+      chords.split('|') as ShortcutChord[],
+      (chord) => latest.current[chord],
+    );
 
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [chords, enabled]);
+}
+
+/** What the listener reads besides the keys: where focus is, and the way to claim the event. */
+export type ShortcutListenerEvent = ShortcutKeyEvent &
+  Pick<KeyboardEvent, 'target' | 'preventDefault'>;
+
+/**
+ * The keydown listener `useGlobalShortcuts` subscribes, for the chords it binds.
+ *
+ * Split out of the hook so the guards above can be driven with a plain object
+ * in a suite that has no DOM, and so a shortcut's test exercises the rules it
+ * really runs under rather than a restatement of them. `actionFor` is asked at
+ * the keypress, which is how the hook hands over the latest closures without
+ * subscribing again.
+ */
+export function shortcutListener(
+  chords: readonly ShortcutChord[],
+  actionFor: (chord: ShortcutChord) => (() => void) | undefined,
+): (event: ShortcutListenerEvent) => void {
+  return function onKeyDown(event) {
+    // The matching rules are `matchShortcut`'s, so the two can never drift.
+    const match = matchShortcut(chords, event, {
+      overlayOpen: isOverlayOpen,
+      focusOwnsPlainKeys: () => focusOwnsPlainKeys(event.target),
+    });
+    if (match === null) return;
+
+    const action = actionFor(match);
+    if (action === undefined) return;
+
+    event.preventDefault();
+    action();
+  };
 }
 
 /** One chord, for the callers that only have one. */

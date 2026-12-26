@@ -32,6 +32,17 @@ export function ariaKeyShortcuts(keys: readonly string[]): string {
 }
 
 /**
+ * Several chords that all do the same thing, as one `aria-keyshortcuts` value:
+ * `[['S'], ['O']]` → `S O`.
+ *
+ * The attribute holds a space-separated list, and every chord a control
+ * answers to belongs in it, including one that has no cap drawn beside it.
+ */
+export function ariaKeyShortcutList(chords: readonly (readonly string[])[]): string {
+  return chords.map(ariaKeyShortcuts).join(' ');
+}
+
+/**
  * The `aria-keyshortcuts` name for the modifier `useModKey` prints.
  *
  * The cap and the attribute speak different vocabularies: a cap draws `⌘`,

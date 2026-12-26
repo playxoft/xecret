@@ -8,9 +8,25 @@ import { CloseIcon, GitHubIcon, MenuIcon } from '@/components/ui/icons';
 import { cn } from '@/lib/cn';
 import { REPO_URL, SITE_NAV } from '@/lib/site';
 import type { NavKey } from '@/lib/site';
-import { accountAction, useSessionHint } from './account-link';
+import { accountAction, DashboardIcon, useSessionHint } from './account-link';
 import { Wordmark } from './logo';
 import { ThemeToggle } from './theme-toggle';
+
+/**
+ * The sheet's foot buttons, in the header account button's style at a thumb's
+ * size: the filled accent pill with its hairline rim and lift for the primary
+ * action, and a bordered surface pill for the other. Hover, keyboard focus and
+ * a press all show, as they do in the bar.
+ */
+const DRAWER_BUTTON =
+  'flex h-11 items-center justify-center gap-2 rounded-full border text-[0.9375rem] font-medium ' +
+  'transition-[background-color,border-color,box-shadow,scale] duration-150 ease-out motion-safe:active:scale-[0.98]';
+const DRAWER_PRIMARY =
+  'border-accent-fg/10 bg-accent text-accent-fg shadow-raised ' +
+  'hover:bg-accent-hover focus-visible:bg-accent-hover active:bg-accent-hover';
+const DRAWER_SECONDARY =
+  'border-line bg-surface text-fg ' +
+  'hover:border-line-strong hover:bg-surface-hover focus-visible:bg-surface-hover active:bg-surface-hover';
 
 /**
  * The buttons at the foot of the sheet: "Start free" and "Sign in" for a
@@ -30,8 +46,9 @@ export function drawerActions(
 
 /**
  * The theme toggle, in the sheet, on screens narrower than 360px: there the
- * header's own toggle makes way for the account button, which is always as
- * wide as "Dashboard" (see the arithmetic beside the toggle in `SiteHeader`).
+ * header's own toggle makes way for the account button, which needs the room
+ * when it says "Dashboard" (see the arithmetic beside the toggle in
+ * `SiteHeader`).
  * Hidden from 360px up, where the header has its toggle, so exactly one is on
  * screen at any width. The two breakpoints are written out in both places,
  * because Tailwind only finds class names it can read in the source.
@@ -190,12 +207,15 @@ export function MobileNav({ current }: { current?: NavKey | undefined }) {
                       key={action.href}
                       href={action.href}
                       onClick={() => setOpen(false)}
-                      className={
-                        action.primary
-                          ? 'bg-accent text-accent-fg hover:bg-accent-hover flex h-11 items-center justify-center rounded-full text-[0.9375rem] font-medium transition-colors'
-                          : 'border-line text-fg hover:bg-surface-hover flex h-11 items-center justify-center rounded-full border text-[0.9375rem] font-medium transition-colors'
-                      }
+                      className={cn(
+                        DRAWER_BUTTON,
+                        action.primary ? DRAWER_PRIMARY : DRAWER_SECONDARY,
+                      )}
                     >
+                      {/* The same mark the bar puts beside "Dashboard"; the
+                          sheet is wide enough for it at every size. When
+                          signed in, Dashboard is the only button here. */}
+                      {signedIn ? <DashboardIcon className="size-4" /> : null}
                       {action.label}
                     </Link>
                   ))}
