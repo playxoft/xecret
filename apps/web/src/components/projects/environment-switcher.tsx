@@ -166,8 +166,10 @@ export type SwitcherTarget = { kind: 'all' } | { kind: 'environment'; slug: stri
 /**
  * The switcher's keys: `Digit1` to `Digit9` for the first nine environments in
  * the project's order, as many as there are, and `Backquote` for "All" where
- * several can be shown together. A digit past the last environment is bound
- * to nothing, so it does nothing, and leaves the key to the page.
+ * several can be shown together, with or without Shift (on the Indian
+ * layouts the same key types `₹`, which `matchShortcut` accepts too). A digit
+ * past the last environment is bound to nothing, so it does nothing, and
+ * leaves the key to the page.
  */
 export function switcherChords(
   environments: readonly Environment[],
@@ -179,7 +181,10 @@ export function switcherChords(
       chord: `Digit${index + 1}`,
       target: { kind: 'environment', slug: environment.slug },
     }));
-  if (sideBySide) chords.push({ chord: 'Backquote', target: { kind: 'all' } });
+  if (sideBySide) {
+    chords.push({ chord: 'Backquote', target: { kind: 'all' } });
+    chords.push({ chord: 'shift:Backquote', target: { kind: 'all' } });
+  }
   return chords;
 }
 
@@ -334,7 +339,7 @@ export function EnvironmentSwitcher({
             href={viewHref(allSlugs)}
             onClick={allClick}
             aria-current={showsAll ? 'page' : undefined}
-            aria-keyshortcuts="`"
+            aria-keyshortcuts="` Shift+`"
             data-state={showsAll ? 'shown' : 'plain'}
             data-capsule="all"
             title="Every environment of this project, together"

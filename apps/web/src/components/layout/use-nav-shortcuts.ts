@@ -208,9 +208,34 @@ export function parseChord(chord: ShortcutChord): ParsedChord {
   };
 }
 
+/**
+ * What a key types, for the chords whose physical key a browser does not
+ * always name: the key may then be matched by what it types instead.
+ *
+ * The backtick is the one. On a Mac with an ISO keyboard, Safari, Firefox and
+ * some versions of Chrome report the key left of `1` as `IntlBackslash`, not
+ * `Backquote`, and a key remapped by a tool reports whatever the tool says.
+ * The Indian layouts (ABC – India) type `₹` on that key in place of the
+ * backtick, and `~` with Shift. Matched by what it types, the key works
+ * wherever it is reported. Shift is still compared, so `Backquote` is the key
+ * typing `` ` `` or `₹`, and `shift:Backquote` the one typing `~`.
+ */
+const TYPED_AS: Readonly<Record<string, readonly string[]>> = {
+  Backquote: ['`', '₹', '~'],
+};
+
+/** Whether a keystroke is the chord's key: by its place, or by what it types. */
+function isChordKey(code: string, event: ShortcutKeyEvent): boolean {
+  if (code === event.code) return true;
+  const typed = TYPED_AS[code];
+  return typed !== undefined && event.key !== undefined && typed.includes(event.key);
+}
+
 /** The parts of a `keydown` the global shortcuts read: a seam, because the tests have no DOM. */
 export interface ShortcutKeyEvent {
   code: string;
+  /** What the key types, for the chords `TYPED_AS` lets match by it. */
+  key?: string | undefined;
   shiftKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
@@ -242,7 +267,7 @@ export function matchShortcut(
   const mod = event.metaKey || event.ctrlKey;
   const match = chords.find((chord) => {
     const parsed = parseChord(chord);
-    return parsed.code === event.code && parsed.shift === event.shiftKey && parsed.mod === mod;
+    return isChordKey(parsed.code, event) && parsed.shift === event.shiftKey && parsed.mod === mod;
   });
   if (match === undefined) return null;
 

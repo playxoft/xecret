@@ -222,6 +222,40 @@ describe('a keystroke against the bound chords', () => {
     expect(matchShortcut(CHORDS, press({ code: 'Numpad1' }), calm)).toBeNull();
   });
 
+  it('fires the backtick by what the key types, wherever the browser says it is', () => {
+    // A Mac with an ISO keyboard, in Safari or Firefox: the key left of 1
+    // reported as IntlBackslash, typing ` or, on the Indian layouts, ₹.
+    for (const key of ['`', '₹']) {
+      expect(matchShortcut(CHORDS, press({ code: 'IntlBackslash', key }), calm), key).toBe(
+        'Backquote',
+      );
+      expect(matchShortcut(CHORDS, press({ code: 'Backquote', key }), calm), key).toBe('Backquote');
+    }
+    // A key a remapping tool reports with no place at all.
+    expect(matchShortcut(CHORDS, press({ code: '', key: '₹' }), calm)).toBe('Backquote');
+    // And not for anything else that key position might type.
+    expect(matchShortcut(CHORDS, press({ code: 'IntlBackslash', key: '§' }), calm)).toBeNull();
+    // Only the backtick is matched by what it types: a digit is its place.
+    expect(matchShortcut(CHORDS, press({ code: 'Numpad1', key: '1' }), calm)).toBeNull();
+  });
+
+  it('fires a shifted backtick, typing ~, where Shift+backtick is bound', () => {
+    const both: ShortcutChord[] = [...CHORDS, 'shift:Backquote'];
+    expect(matchShortcut(both, press({ code: 'Backquote', shiftKey: true }), calm)).toBe(
+      'shift:Backquote',
+    );
+    expect(
+      matchShortcut(both, press({ code: 'IntlBackslash', key: '~', shiftKey: true }), calm),
+    ).toBe('shift:Backquote');
+    // The bare chord still wants Shift up, and the shifted one down.
+    expect(
+      matchShortcut(CHORDS, press({ code: 'Backquote', key: '~', shiftKey: true }), calm),
+    ).toBeNull();
+    expect(
+      matchShortcut(['shift:Backquote'], press({ code: 'Backquote', key: '₹' }), calm),
+    ).toBeNull();
+  });
+
   it('fires no bare chord with a modifier held: Shift, Ctrl, Cmd or Alt', () => {
     for (const held of [
       { shiftKey: true },

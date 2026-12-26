@@ -283,12 +283,13 @@ describe('the keyboard', () => {
     if (action !== undefined) action();
   }
 
-  it('binds 1 to 9 to the environments in the project’s order, and the backtick to All', () => {
+  it('binds 1 to 9 to the environments in the project’s order, and the backtick to All, with or without Shift', () => {
     expect(switcherChords(DEFAULTS, true)).toEqual([
       { chord: 'Digit1', target: { kind: 'environment', slug: 'development' } },
       { chord: 'Digit2', target: { kind: 'environment', slug: 'staging' } },
       { chord: 'Digit3', target: { kind: 'environment', slug: 'production' } },
       { chord: 'Backquote', target: { kind: 'all' } },
+      { chord: 'shift:Backquote', target: { kind: 'all' } },
     ]);
   });
 
@@ -306,6 +307,7 @@ describe('the keyboard', () => {
       'Digit8',
       'Digit9',
       'Backquote',
+      'shift:Backquote',
     ]);
   });
 
@@ -320,8 +322,17 @@ describe('the keyboard', () => {
   it('binds no Shift+digit any more', () => {
     reset();
     render();
-    expect(Object.keys(keys.bound).sort()).toEqual(['Backquote', 'Digit1', 'Digit2', 'Digit3']);
-    expect(Object.keys(keys.bound).some((chord) => chord.startsWith('shift:'))).toBe(false);
+    expect(Object.keys(keys.bound).sort()).toEqual([
+      'Backquote',
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'shift:Backquote',
+    ]);
+    // Shift is bound on the backtick alone.
+    expect(Object.keys(keys.bound).filter((chord) => chord.startsWith('shift:'))).toEqual([
+      'shift:Backquote',
+    ]);
   });
 
   it('opens the environment a digit names, on its own, through the unsaved-changes guard', () => {
@@ -391,17 +402,20 @@ describe('the keyboard', () => {
     expect(matchShortcut(chords, keystroke({ code: 'Digit4' }), calm)).toBeNull();
   });
 
-  it('holds the guards: no Shift, no modifier, no repeat, not while typing, not under a menu', () => {
+  it('holds the guards: no Shift on a digit, no other modifier, no repeat, not while typing, not under a menu', () => {
     const chords = switcherChords(DEFAULTS, true).map((entry) => entry.chord);
     const calm = { overlayOpen: () => false, focusOwnsPlainKeys: () => false };
     expect(matchShortcut(chords, keystroke({ code: 'Digit1' }), calm)).toBe('Digit1');
     expect(matchShortcut(chords, keystroke({ code: 'Backquote' }), calm)).toBe('Backquote');
-    for (const held of [
-      { shiftKey: true },
-      { ctrlKey: true },
-      { metaKey: true },
-      { altKey: true },
-    ]) {
+    // All, from Shift+backtick too, and from the key typing ₹ on the Indian layouts.
+    expect(matchShortcut(chords, keystroke({ code: 'Backquote', shiftKey: true }), calm)).toBe(
+      'shift:Backquote',
+    );
+    expect(matchShortcut(chords, keystroke({ code: 'IntlBackslash', key: '₹' }), calm)).toBe(
+      'Backquote',
+    );
+    expect(matchShortcut(chords, keystroke({ code: 'Digit1', shiftKey: true }), calm)).toBeNull();
+    for (const held of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
       expect(matchShortcut(chords, keystroke({ code: 'Digit1', ...held }), calm)).toBeNull();
       expect(matchShortcut(chords, keystroke({ code: 'Backquote', ...held }), calm)).toBeNull();
     }
@@ -417,7 +431,7 @@ describe('the keyboard', () => {
   it('shows each capsule its digit, and "All" the backtick, to the eye and to a screen reader', () => {
     const html = render();
     const all = capsule(html, `${base}/development?envs=all`);
-    expect(all).toContain('aria-keyshortcuts="`"');
+    expect(all).toContain('aria-keyshortcuts="` Shift+`"');
     expect(capsuleBody(html, `${base}/development?envs=all`)).toMatch(/<kbd[^>]*>`<\/kbd>/);
     expect(capsuleBody(html, href('staging'))).toMatch(/<kbd[^>]*>2<\/kbd>/);
     expect(capsuleBody(html, href('production'))).toMatch(/<kbd[^>]*>3<\/kbd>/);
