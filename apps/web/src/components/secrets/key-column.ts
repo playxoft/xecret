@@ -24,7 +24,7 @@ import { useSyncExternalStore } from 'react';
  */
 
 /** The key the privacy policy names, under "In localStorage". */
-export const KEY_COLUMN_STORAGE_KEY = 'xecret.secrets.keyColumn.v1';
+export const KEY_COLUMN_STORAGE_KEY = 'xecret.secrets.key-column.v1';
 
 /** 16rem: a typical key name, with room for its marks. */
 export const KEY_COLUMN_DEFAULT = 256;
