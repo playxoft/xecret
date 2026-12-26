@@ -53,12 +53,24 @@ export interface ProjectActionsProps {
   onChanged: () => void;
   /**
    * Where the menu's items go, for a screen with a menu of its own to put them
-   * in: the environment page's Settings menu, under "Manage". Handed the items
-   * (`null` when the viewer may use none of them) in place of the Manage
-   * button; the dialogs they open are still drawn here. Absent, the items are
-   * this component's own Manage menu.
+   * in: the environment page's Settings menu, first under "Manage project",
+   * with Delete project at its foot. Handed the items (`null` when the viewer
+   * may use none of them) in place of the Manage button; the dialogs they open
+   * are still drawn here. Absent, the items are this component's own Manage
+   * menu.
    */
-  children?: ((items: ReactNode | null) => ReactNode) | undefined;
+  children?: ((items: ProjectMenuItems | null) => ReactNode) | undefined;
+}
+
+/**
+ * The project's items, in two parts, for a menu that puts other things
+ * between them: everything that manages the project, and Delete project,
+ * which goes last in any menu it is in. Either is `null` where the viewer may
+ * use none of it.
+ */
+export interface ProjectMenuItems {
+  manage: ReactNode | null;
+  remove: ReactNode | null;
 }
 
 /**
@@ -224,7 +236,8 @@ export function ProjectActions({
     router.push(appPath.org(orgId));
   }
 
-  const items = hasItems ? (
+  /** The items that manage the project, with what it says about itself at their top. */
+  const manage = hasItems ? (
     <>
       {/* What the project's own page used to say about it, now that
           opening a project lands on its keys: its name, and what it is
@@ -238,7 +251,7 @@ export function ProjectActions({
           </span>
         ) : null}
       </DropdownMenuLabel>
-      <DropdownMenuSeparator />
+      {canManageMembers || canInvite || editsInPlace ? <DropdownMenuSeparator /> : null}
       {canManageMembers ? (
         <DropdownMenuItem onSelect={() => setManagingMembers(true)}>
           <UsersIcon className="size-4" />
@@ -278,22 +291,21 @@ export function ProjectActions({
           ) : null}
         </>
       ) : null}
-      {canDelete ? (
-        <>
-          {canManageMembers || canInvite || editsInPlace ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem destructive onSelect={() => setDeleting(true)}>
-            Delete project…
-          </DropdownMenuItem>
-        </>
-      ) : null}
     </>
+  ) : null;
+
+  /** Last in any menu it is in, apart from the rest. */
+  const remove = canDelete ? (
+    <DropdownMenuItem destructive onSelect={() => setDeleting(true)}>
+      Delete project…
+    </DropdownMenuItem>
   ) : null;
 
   return (
     <>
       {children !== undefined ? (
-        children(items)
-      ) : items !== null ? (
+        children(hasItems ? { manage, remove } : null)
+      ) : hasItems ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="secondary" aria-label={`Manage ${project.name}`}>
@@ -301,7 +313,15 @@ export function ProjectActions({
               <ChevronDownIcon className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-64">{items}</DropdownMenuContent>
+          <DropdownMenuContent className="w-64">
+            {manage}
+            {remove === null ? null : (
+              <>
+                <DropdownMenuSeparator />
+                {remove}
+              </>
+            )}
+          </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
 

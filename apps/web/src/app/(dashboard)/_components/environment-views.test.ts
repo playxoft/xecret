@@ -157,6 +157,14 @@ vi.mock('@/components/ui', async (importOriginal) => {
     DropdownMenuCheckboxItem: menu('DropdownMenuCheckboxItem', (props) =>
       h('div', { role: 'menuitemcheckbox' }, props.children),
     ),
+    // An environment's own menu, drawn open in place under its item.
+    DropdownMenuSub: menu('DropdownMenuSub', ({ children }) => h(Fragment, null, children)),
+    DropdownMenuSubTrigger: menu('DropdownMenuSubTrigger', (props) =>
+      h('div', { role: 'menuitem', 'aria-haspopup': 'menu' }, props.children),
+    ),
+    DropdownMenuSubContent: menu('DropdownMenuSubContent', ({ children }) =>
+      h('div', { role: 'menu', 'data-submenu': '' }, children),
+    ),
     DropdownMenuSeparator: menu('DropdownMenuSeparator', () => h('hr')),
   };
 });
@@ -370,59 +378,69 @@ describe('?envs=all', () => {
   it('keeps the project’s Manage items, in the Settings menu rather than a button of their own', () => {
     expect(render('envs=all')).not.toContain('aria-label="Manage Payments API"');
     const menu = settingsMenu('envs=all');
-    expect(menu).toContain('>Manage<');
+    expect(menu).toContain('>Manage project<');
     expect(menu).toContain('Rename project…');
   });
 });
 
+/** The labels of the menu's groups, in order. */
+function groupLabels(menu: string): string[] {
+  return [...menu.matchAll(/role="group"[^>]*aria-labelledby="([^"]+)"/g)].map(
+    ([, id]) => new RegExp(`id="${id}">([^<]*)<`).exec(menu)?.[1] ?? '',
+  );
+}
+
 describe('the Settings menu at the top', () => {
-  it('holds, on one environment’s page, its changes, import and export, its settings and Manage', () => {
+  it('holds the project first, the environment second, and Delete project last', () => {
     const menu = settingsMenu('');
     // The changes wait for the environment's key to be read, which a server
     // render never does: see `environment-menus.test.ts` for them.
-    expect(menu).toContain('>Import and export<');
-    expect(menu).toContain('Import…');
-    expect(menu).toContain('Export…');
-    expect(menu).toContain('Environment settings…');
-    expect(menu).toContain('>Manage<');
+    expect(groupLabels(menu)).toEqual(['Manage project', 'Environment', 'Import and export']);
     expect(menu).toContain('Rename project…');
     expect(menu).toContain('Edit description…');
-    // In that order: the environment's acts, then the project's.
-    expect(menu.indexOf('Import…')).toBeLessThan(menu.indexOf('Environment settings…'));
-    expect(menu.indexOf('Environment settings…')).toBeLessThan(menu.indexOf('>Manage<'));
+    expect(menu).toContain('Environment settings…');
+    expect(menu).toContain('Import…');
+    expect(menu).toContain('Export…');
+    // In that order: the project's items, the environment's in its own menu,
+    // then Delete project.
+    expect(menu.indexOf('Edit description…')).toBeLessThan(menu.indexOf('>Environment<'));
+    expect(menu.indexOf('data-submenu')).toBeGreaterThan(menu.indexOf('>Environment<'));
+    expect(menu.indexOf('Environment settings…')).toBeGreaterThan(menu.indexOf('data-submenu'));
+    expect(menu.indexOf('Export…')).toBeLessThan(menu.indexOf('Delete project…'));
   });
 
-  it('asks which environment over several, and offers that one’s acts', () => {
+  it('has an item for each environment over several, each opening that one’s acts', () => {
     const menu = settingsMenu('envs=all');
-    expect(menu).toContain('>Environment<');
-    expect(menu).toMatch(/role="menuitemradio"[^>]*aria-checked="true"[^>]*>[\s\S]*?Development/);
-    expect(menu).toContain('Import into Development…');
-    expect(menu).toContain('Export from Development…');
-    expect(menu).toContain('Settings for Development…');
-    expect(menu).toContain('>Manage<');
-    // Production, said in words in the list of environments.
+    expect(menu).toContain('>Environments<');
+    expect(menu).not.toContain('menuitemradio');
+    const opened = menu.match(/aria-haspopup="menu"/g) ?? [];
+    expect(opened.length).toBeGreaterThan(1);
+    expect(menu.match(/data-submenu=""/g)).toHaveLength(opened.length);
+    expect(menu.match(/Environment settings…/g)).toHaveLength(opened.length);
+    expect(menu).toContain('>Manage project<');
+    // Production, said in words on its item.
     expect(menu).toContain('<span class="sr-only">, production</span>');
+    expect(menu.indexOf('Delete project…')).toBeGreaterThan(menu.lastIndexOf('data-submenu'));
   });
 
   it('is a menu to a screen reader, with its groups named by their labels', () => {
-    for (const [query, count] of [
-      ['', 2],
-      ['envs=all', 4],
-    ] as const) {
+    for (const query of ['', 'envs=all']) {
       const menu = settingsMenu(query);
       const groups = [...menu.matchAll(/role="group"[^>]*aria-labelledby="([^"]+)"/g)];
-      expect(groups).toHaveLength(count);
+      expect(groups.length).toBeGreaterThan(2);
       for (const [, id] of groups) expect(menu).toContain(`id="${id}"`);
+      expect(groupLabels(menu)).not.toContain('');
     }
     expect(labelled(render(''), 'Settings for Development')).toContain('aria-haspopup="menu"');
   });
 
-  it('shows no Manage group to somebody who may use none of its items', () => {
+  it('shows no project items to somebody who may use none of them', () => {
     viewer.role = 'viewer';
     try {
       const menu = settingsMenu('');
-      expect(menu).not.toContain('>Manage<');
+      expect(menu).not.toContain('>Manage project<');
       expect(menu).not.toContain('Rename project…');
+      expect(menu).not.toContain('Delete project…');
       // The environment's own acts are still there.
       expect(menu).toContain('Environment settings…');
     } finally {

@@ -13,7 +13,7 @@ import { SecretPolicyProvider, useOrgPolicies } from '@/components/policies/secr
 import { EnvironmentBadge } from '@/components/projects/environment-badge';
 import { listNames } from '@/components/projects/environment-view';
 import { ProjectActions } from '@/components/projects/project-actions';
-import type { ProjectActionsProps } from '@/components/projects/project-actions';
+import type { ProjectActionsProps, ProjectMenuItems } from '@/components/projects/project-actions';
 import type { Environment, ProjectResponse } from '@/components/projects/types';
 import { secretPermissions } from '@/components/secrets/environment-stack-model';
 import { ExportDialog } from '@/components/secrets/export-dialog';
@@ -155,7 +155,7 @@ export function MultiEnvironmentView({
   }
 
   /** The one menu at the top of the page, with the project's items in it. */
-  const settingsMenu = (projectItems: ReactNode) => (
+  const settingsMenu = (project: ProjectMenuItems | null) => (
     <StackedEnvironmentMenu
       shown={shown}
       ioMode={(slug) => columnOf(slug)?.io?.mode ?? null}
@@ -169,7 +169,7 @@ export function MultiEnvironmentView({
         return column?.status === 'ready' && column.io !== null;
       }}
       onPick={pick}
-      projectItems={projectItems}
+      project={project}
       triggerRef={menuButton}
     />
   );

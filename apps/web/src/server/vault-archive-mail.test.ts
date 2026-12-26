@@ -43,10 +43,14 @@ describe('vaultArchiveMail', () => {
     expect(mail.text).toContain('xecret vault open-archive');
   });
 
-  it('says where in a project "Import archive" is: its Manage menu', () => {
+  it('says where in a project "Import archive" is: its Settings menu, under Manage project', () => {
     const mail = vaultArchiveMail(params);
-    expect(mail.text).toContain('open a project and choose "Import archive" in its Manage menu');
-    expect(mail.html).toContain('open a project and choose “Import archive” in its Manage menu');
+    expect(mail.text).toContain(
+      'open a project and choose "Import archive" in its Settings menu, under Manage project',
+    );
+    expect(mail.html).toContain(
+      'open a project and choose “Import archive” in its Settings menu, under Manage project',
+    );
   });
 
   it('attaches the zip and nothing else', () => {

@@ -380,14 +380,17 @@ describe('the project’s Manage menu edits the description in place', () => {
     const text = source('../../../components/projects/project-actions.tsx');
     // The items, built once: for the Manage button, and for the environment
     // page's Settings menu.
-    const menu = text.slice(text.indexOf('const items = hasItems ? ('), text.indexOf(') : null;'));
+    const menu = text.slice(text.indexOf('const manage = hasItems ? ('), text.indexOf(') : null;'));
 
     const rename = menu.indexOf('Rename project…');
     const description = menu.indexOf('Edit description…');
-    const remove = menu.indexOf('Delete project…');
     expect(rename).toBeGreaterThan(-1);
     expect(description).toBeGreaterThan(rename);
-    expect(remove).toBeGreaterThan(description);
+    // Delete project is apart, so a menu can put it last.
+    expect(menu).not.toContain('Delete project…');
+    expect(text.slice(text.indexOf('const remove = canDelete ? ('))).toMatch(
+      /^const remove = canDelete \? \(\s*<DropdownMenuItem destructive onSelect=\{\(\) => setDeleting\(true\)\}>\s*Delete project…/,
+    );
 
     const between = menu.slice(rename, description + 'Edit description…'.length);
     expect(between).not.toContain('DropdownMenuSeparator');
@@ -396,7 +399,9 @@ describe('the project’s Manage menu edits the description in place', () => {
       /\{canEditDescription \? \(\s*<DropdownMenuItem onSelect=\{\(\) => setEditingDescription\(true\)\}>\s*Edit description…/,
     );
     // And handed to a screen's own menu where it takes them.
-    expect(text).toMatch(/\{children !== undefined \? \(\s*children\(items\)/);
+    expect(text).toMatch(
+      /\{children !== undefined \? \(\s*children\(hasItems \? \{ manage, remove \} : null\)/,
+    );
   });
 
   it('through a dialog that tells the screen, so the heading re-reads', () => {
@@ -427,7 +432,7 @@ describe('the project’s Manage menu edits the description in place', () => {
   // under the heading of a project with no environment yet.
   it('shown at the top of the Manage menu, and under an empty project’s heading', () => {
     const text = source('../../../components/projects/project-actions.tsx');
-    const menu = text.slice(text.indexOf('const items = hasItems ? ('), text.indexOf(') : null;'));
+    const menu = text.slice(text.indexOf('const manage = hasItems ? ('), text.indexOf(') : null;'));
     expect(menu.indexOf('{project.description}')).toBeGreaterThan(-1);
     expect(menu.indexOf('{project.description}')).toBeLessThan(menu.indexOf('Members…'));
     const screen = source('./project-screen.tsx');
@@ -602,8 +607,10 @@ describe('the first personal override is set from the environment’s menu', () 
     expect(attribute(screen, 'onOverride')).toBe("() => setOverrideFor('')");
     // Behind the plan's lock: a plan without personal overrides draws the item
     // locked rather than opening a dialog that ends in a refusal.
+    expect(menus).toMatch(/override=\{offersOverride\}/);
+    expect(menus).toMatch(/override: onOverride,/);
     expect(menus).toMatch(
-      /\{offersOverride \? \([\s\S]*?<LockedMenuItem lock=\{overrideLock\} onSelect=\{onOverride\}>[\s\S]*?Set a personal override…/,
+      /\{override \? \([\s\S]*?<LockedMenuItem lock=\{overrideLock\} onSelect=\{\(\) => onAct\('override'\)\}>[\s\S]*?Set a personal override…/,
     );
     expect(menus).toMatch(/const overrideLock = usePlanFeature\('personalOverrides'\);/);
   });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import type { ReactNode, Ref } from 'react';
 
 import {
@@ -12,9 +12,10 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   HistoryIcon,
   LayersIcon,
@@ -24,30 +25,33 @@ import {
 } from '@/components/ui';
 import { useControlPlaneLock, usePlanFeature } from '@/components/plans/plan-entitlements';
 import { LockedMenuItem } from '@/components/plans/plan-lock';
+import type { ProjectMenuItems } from '@/components/projects/project-actions';
 import type { Environment } from '@/components/projects/types';
 
 /**
  * The environment page's one menu: "Settings", at the top of the page.
  *
- * Everything that acts on the environment as a whole, or on the project, in
+ * Everything that acts on the project, or on an environment as a whole, in
  * one place, so the heading carries one button and the table's toolbar keeps
  * only what works on its rows (the filter, Reveal all, Reveal on hover, Add
- * secret). In labelled groups:
+ * secret). In order of what it is about:
  *
- *  - **Changes**: promotion and point-in-time restore, where this browser
- *    holds the key, and a personal override, in an end-to-end encrypted
- *    environment. Each drawn locked, with the plan that includes it, where the
- *    plan lacks it.
- *  - **Import and export**: a file in, a file out. Import is locked while the
- *    organisation waits for a paid plan.
- *  - **Environment settings**: the settings dialog, with its selector of
- *    environments at the top.
- *  - **Manage**: the project's own menu (members, invite, import archive,
- *    rename, description, delete), each item shown only to a role that can
- *    use it, as the Manage button showed them.
+ *  - **Manage project**, first: the project's own items (its name and
+ *    description, members, invite, import archive, rename, description), each
+ *    shown only to a role that can use it, as the Manage button showed them.
+ *  - **Environment**, second: one item per environment on screen, each opening
+ *    a menu of its own with everything about that environment. Its settings
+ *    (the dialog, with its selector of environments at the top), its changes
+ *    (promotion and point-in-time restore, where this browser holds the key,
+ *    and a personal override, in an end-to-end encrypted environment, each
+ *    drawn locked, with the plan that includes it, where the plan lacks it),
+ *    and its import and export (import locked while the organisation waits
+ *    for a paid plan).
+ *  - **Delete project**, last, apart from everything else.
  *
  * A menu built from Radix's, so it is a `menu` to a screen reader, with its
- * groups labelled and its items reached with the arrow keys.
+ * groups labelled, its items reached with the arrow keys, and an
+ * environment's menu opened with the right arrow and closed with the left.
  */
 
 /** The button that opens the menu, in the heading's one button style. */
@@ -84,13 +88,142 @@ function MenuGroup({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-/** The project's items, under their own label, after everything about the environment. */
-function ManageGroup({ items }: { items: ReactNode }) {
-  if (items === null || items === undefined || items === false) return null;
+/** The project's items, first, under their own label. */
+function ManageProjectGroup({ project }: { project: ProjectMenuItems | null }) {
+  if (project === null || project.manage === null) return null;
+  return (
+    <>
+      <MenuGroup label="Manage project">{project.manage}</MenuGroup>
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+/** Delete project, last in the menu, apart from everything else. */
+function DeleteProjectItem({ project }: { project: ProjectMenuItems | null }) {
+  if (project === null || project.remove === null) return null;
   return (
     <>
       <DropdownMenuSeparator />
-      <MenuGroup label="Manage">{items}</MenuGroup>
+      {project.remove}
+    </>
+  );
+}
+
+/** One environment's item: its name, opening the menu of everything about it. */
+function EnvironmentSubmenu({
+  name,
+  isProduction,
+  children,
+}: {
+  name: string;
+  isProduction: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        {isProduction ? (
+          <span
+            aria-hidden="true"
+            className="bg-production inline-block size-1.5 shrink-0 rounded-full"
+          />
+        ) : (
+          <LayersIcon className="size-4" />
+        )}
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {isProduction ? <span className="sr-only">, production</span> : null}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-72">{children}</DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+/** One of the acts on an environment. */
+export type EnvironmentActKind =
+  'promote' | 'restore' | 'override' | 'import' | 'export' | 'settings';
+
+/** Everything about one environment, in its own menu: its settings, its changes, its files. */
+function EnvironmentActions({
+  inBulk,
+  override,
+  canImport,
+  canExport,
+  bulkNote,
+  onAct,
+}: {
+  /** Promotion and restore are re-encryptions here, offered where the key is open. */
+  inBulk: boolean;
+  /** A personal override exists only in an end-to-end encrypted environment. */
+  override: boolean;
+  canImport: boolean;
+  canExport: boolean;
+  /** Said in place of the changes where neither applies, or `null` to say nothing. */
+  bulkNote: string | null;
+  onAct: (kind: EnvironmentActKind) => void;
+}) {
+  const promoteLock = usePlanFeature('environmentPromotion');
+  const restoreLock = usePlanFeature('pointInTimeRestore');
+  const overrideLock = usePlanFeature('personalOverrides');
+  const importLock = useControlPlaneLock();
+
+  return (
+    <>
+      <DropdownMenuItem onSelect={() => onAct('settings')}>
+        <SettingsIcon className="size-4" />
+        Environment settings…
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+
+      {inBulk ? (
+        <MenuGroup label="Changes">
+          <LockedMenuItem lock={promoteLock} onSelect={() => onAct('promote')}>
+            <LayersIcon className="size-4" />
+            Promote from another environment…
+          </LockedMenuItem>
+          <LockedMenuItem lock={restoreLock} onSelect={() => onAct('restore')}>
+            <HistoryIcon className="size-4" />
+            Restore to a point in time…
+          </LockedMenuItem>
+        </MenuGroup>
+      ) : null}
+      {/* Everything above changes what the whole team reads; this changes
+          what nobody else does. */}
+      {override ? (
+        <>
+          {inBulk ? <DropdownMenuSeparator /> : null}
+          <MenuGroup label="Only for you">
+            <LockedMenuItem lock={overrideLock} onSelect={() => onAct('override')}>
+              <UserIcon className="size-4" />
+              Set a personal override…
+            </LockedMenuItem>
+          </MenuGroup>
+        </>
+      ) : null}
+      {!inBulk && !override && bulkNote !== null ? (
+        <MenuGroup label="Changes">
+          <p className="text-fg-subtle px-2 py-1.5 text-sm leading-5">{bulkNote}</p>
+        </MenuGroup>
+      ) : null}
+      {inBulk || override || bulkNote !== null ? <DropdownMenuSeparator /> : null}
+
+      <MenuGroup label="Import and export">
+        {canImport ? (
+          <LockedMenuItem lock={importLock} onSelect={() => onAct('import')}>
+            <UploadIcon className="size-4" />
+            Import…
+          </LockedMenuItem>
+        ) : (
+          <DropdownMenuItem disabled>
+            <UploadIcon className="size-4" />
+            Import…
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem disabled={!canExport} onSelect={() => onAct('export')}>
+          <DownloadIcon className="size-4" />
+          Export…
+        </DropdownMenuItem>
+      </MenuGroup>
     </>
   );
 }
@@ -98,6 +231,7 @@ function ManageGroup({ items }: { items: ReactNode }) {
 /** The menu of one environment's page. */
 export function SingleEnvironmentMenu({
   environmentName,
+  isProduction,
   canChangeInBulk,
   offersOverride,
   onPromote,
@@ -106,10 +240,11 @@ export function SingleEnvironmentMenu({
   onImport,
   onExport,
   onSettings,
-  projectItems,
+  project,
   triggerRef,
 }: {
   environmentName: string;
+  isProduction: boolean;
   /** Promotion and restore are re-encryptions here, offered where the key is open. */
   canChangeInBulk: boolean;
   /** A personal override exists only in an end-to-end encrypted environment. */
@@ -120,78 +255,48 @@ export function SingleEnvironmentMenu({
   onImport: () => void;
   onExport: () => void;
   onSettings: () => void;
-  /** The project's Manage items, or `null` where the viewer may use none. */
-  projectItems: ReactNode;
+  /** The project's items, or `null` where the viewer may use none. */
+  project: ProjectMenuItems | null;
   triggerRef?: Ref<HTMLButtonElement> | undefined;
 }) {
-  const promoteLock = usePlanFeature('environmentPromotion');
-  const restoreLock = usePlanFeature('pointInTimeRestore');
-  const overrideLock = usePlanFeature('personalOverrides');
-  const importLock = useControlPlaneLock();
+  const acts: Record<EnvironmentActKind, () => void> = {
+    promote: onPromote,
+    restore: onRestore,
+    override: onOverride,
+    import: onImport,
+    export: onExport,
+    settings: onSettings,
+  };
 
   return (
     <DropdownMenu>
       <SettingsTrigger label={`Settings for ${environmentName}`} triggerRef={triggerRef} />
       <DropdownMenuContent align="end" className="w-72">
-        {canChangeInBulk ? (
-          <MenuGroup label="Changes">
-            <LockedMenuItem lock={promoteLock} onSelect={onPromote}>
-              <LayersIcon className="size-4" />
-              Promote from another environment…
-            </LockedMenuItem>
-            <LockedMenuItem lock={restoreLock} onSelect={onRestore}>
-              <HistoryIcon className="size-4" />
-              Restore to a point in time…
-            </LockedMenuItem>
-          </MenuGroup>
-        ) : null}
-        {/* Everything above changes what the whole team reads; this changes
-            what nobody else does. */}
-        {offersOverride ? (
-          <>
-            {canChangeInBulk ? <DropdownMenuSeparator /> : null}
-            <MenuGroup label="Only for you">
-              <LockedMenuItem lock={overrideLock} onSelect={onOverride}>
-                <UserIcon className="size-4" />
-                Set a personal override…
-              </LockedMenuItem>
-            </MenuGroup>
-          </>
-        ) : null}
-        {canChangeInBulk || offersOverride ? <DropdownMenuSeparator /> : null}
-
-        <MenuGroup label="Import and export">
-          <LockedMenuItem lock={importLock} onSelect={onImport}>
-            <UploadIcon className="size-4" />
-            Import…
-          </LockedMenuItem>
-          <DropdownMenuItem onSelect={onExport}>
-            <DownloadIcon className="size-4" />
-            Export…
-          </DropdownMenuItem>
+        <ManageProjectGroup project={project} />
+        <MenuGroup label="Environment">
+          <EnvironmentSubmenu name={environmentName} isProduction={isProduction}>
+            <EnvironmentActions
+              inBulk={canChangeInBulk}
+              override={offersOverride}
+              canImport
+              canExport
+              bulkNote={null}
+              onAct={(kind) => acts[kind]()}
+            />
+          </EnvironmentSubmenu>
         </MenuGroup>
-
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onSettings}>
-          <SettingsIcon className="size-4" />
-          Environment settings…
-        </DropdownMenuItem>
-
-        <ManageGroup items={projectItems} />
+        <DeleteProjectItem project={project} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 /** One of the stacked view's acts, on one environment. */
-export type StackedAct = {
-  kind: 'promote' | 'restore' | 'override' | 'import' | 'export' | 'settings';
-  slug: string;
-};
+export type StackedAct = { kind: EnvironmentActKind; slug: string };
 
 /**
- * The menu over several environments: the same groups, for the environment
- * chosen at its top. Choosing it keeps the menu open on its acts.
+ * The menu over several environments: the same menu, with an item for each
+ * environment on screen, each opening the same acts for that environment.
  */
 export function StackedEnvironmentMenu({
   shown,
@@ -200,7 +305,7 @@ export function StackedEnvironmentMenu({
   canImport,
   canExport,
   onPick,
-  projectItems,
+  project,
   triggerRef,
 }: {
   shown: readonly Environment[];
@@ -213,112 +318,43 @@ export function StackedEnvironmentMenu({
   /** Whether this environment can be exported from here. */
   canExport: (slug: string) => boolean;
   onPick: (act: StackedAct) => void;
-  projectItems: ReactNode;
+  project: ProjectMenuItems | null;
   triggerRef?: Ref<HTMLButtonElement> | undefined;
 }) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const environmentLabel = useId();
-  const promoteLock = usePlanFeature('environmentPromotion');
-  const restoreLock = usePlanFeature('pointInTimeRestore');
-  const overrideLock = usePlanFeature('personalOverrides');
-  const importLock = useControlPlaneLock();
-
-  const environment = shown.find((entry) => entry.slug === chosen) ?? shown[0];
-  if (environment === undefined) return null;
-  const slug = environment.slug;
-  // Promotion and point-in-time restore are re-encryptions made in this
-  // browser under the environment's key: offered where that key is open here.
-  const inBulk = canAct && ioMode(slug) === 'e2ee';
-  const override = environment.encryptionMode === 'e2ee';
+  if (shown.length === 0) return null;
 
   return (
     <DropdownMenu>
       <SettingsTrigger label="Settings for these environments" triggerRef={triggerRef} />
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuRadioGroup
-          aria-labelledby={environmentLabel}
-          value={slug}
-          onValueChange={setChosen}
-        >
-          <DropdownMenuLabel id={environmentLabel}>Environment</DropdownMenuLabel>
-          {shown.map((entry) => (
-            <DropdownMenuRadioItem
-              key={entry.slug}
-              value={entry.slug}
-              // Choosing the environment is the first of two steps, so the
-              // menu stays open on the acts for it.
-              onSelect={(event) => event.preventDefault()}
-            >
-              {entry.name}
-              {entry.isProduction ? <span className="sr-only">, production</span> : null}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-
-        {inBulk ? (
-          <MenuGroup label="Changes">
-            <LockedMenuItem lock={promoteLock} onSelect={() => onPick({ kind: 'promote', slug })}>
-              <LayersIcon className="size-4" />
-              Promote into {environment.name}…
-            </LockedMenuItem>
-            <LockedMenuItem lock={restoreLock} onSelect={() => onPick({ kind: 'restore', slug })}>
-              <HistoryIcon className="size-4" />
-              Restore {environment.name} to a point in time…
-            </LockedMenuItem>
-          </MenuGroup>
-        ) : null}
-        {override ? (
-          <>
-            {inBulk ? <DropdownMenuSeparator /> : null}
-            <MenuGroup label="Only for you">
-              <LockedMenuItem
-                lock={overrideLock}
-                onSelect={() => onPick({ kind: 'override', slug })}
+        <ManageProjectGroup project={project} />
+        <MenuGroup label="Environments">
+          {shown.map((environment) => {
+            const slug = environment.slug;
+            // Promotion and point-in-time restore are re-encryptions made in
+            // this browser under the environment's key: offered where that key
+            // is open here.
+            const inBulk = canAct && ioMode(slug) === 'e2ee';
+            const override = environment.encryptionMode === 'e2ee';
+            return (
+              <EnvironmentSubmenu
+                key={slug}
+                name={environment.name}
+                isProduction={environment.isProduction}
               >
-                <UserIcon className="size-4" />
-                Set a personal override in {environment.name}…
-              </LockedMenuItem>
-            </MenuGroup>
-          </>
-        ) : null}
-        {!inBulk && !override ? (
-          <MenuGroup label="Changes">
-            <p className="text-fg-subtle px-2 py-1.5 text-sm leading-5">
-              {`Nothing here changes ${environment.name} in bulk: promotion and restore need its key open in this browser, and it uses server-side encryption.`}
-            </p>
-          </MenuGroup>
-        ) : null}
-        <DropdownMenuSeparator />
-
-        <MenuGroup label="Import and export">
-          {canImport(slug) ? (
-            <LockedMenuItem lock={importLock} onSelect={() => onPick({ kind: 'import', slug })}>
-              <UploadIcon className="size-4" />
-              Import into {environment.name}…
-            </LockedMenuItem>
-          ) : (
-            <DropdownMenuItem disabled>
-              <UploadIcon className="size-4" />
-              Import into {environment.name}…
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem
-            disabled={!canExport(slug)}
-            onSelect={() => onPick({ kind: 'export', slug })}
-          >
-            <DownloadIcon className="size-4" />
-            Export from {environment.name}…
-          </DropdownMenuItem>
+                <EnvironmentActions
+                  inBulk={inBulk}
+                  override={override}
+                  canImport={canImport(slug)}
+                  canExport={canExport(slug)}
+                  bulkNote={`Nothing here changes ${environment.name} in bulk: promotion and restore need its key open in this browser, and it uses server-side encryption.`}
+                  onAct={(kind) => onPick({ kind, slug })}
+                />
+              </EnvironmentSubmenu>
+            );
+          })}
         </MenuGroup>
-        <DropdownMenuSeparator />
-
-        <DropdownMenuItem onSelect={() => onPick({ kind: 'settings', slug })}>
-          <SettingsIcon className="size-4" />
-          Settings for {environment.name}…
-        </DropdownMenuItem>
-
-        <ManageGroup items={projectItems} />
+        <DeleteProjectItem project={project} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

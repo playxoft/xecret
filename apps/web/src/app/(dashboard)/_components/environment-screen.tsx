@@ -34,7 +34,7 @@ import {
   viewHref,
 } from '@/components/projects/environment-view';
 import { ProjectActions } from '@/components/projects/project-actions';
-import type { ProjectActionsProps } from '@/components/projects/project-actions';
+import type { ProjectActionsProps, ProjectMenuItems } from '@/components/projects/project-actions';
 import type { ProjectResponse } from '@/components/projects/types';
 import { ExportDialog } from '@/components/secrets/export-dialog';
 import { ImportDialog } from '@/components/secrets/import-dialog';
@@ -584,9 +584,10 @@ function SingleEnvironmentView({
    * The one menu at the top of the page, with the project's items in it.
    * The plan's locks on its acts are drawn on the items themselves.
    */
-  const settingsMenu = (projectItems: ReactNode) => (
+  const settingsMenu = (project: ProjectMenuItems | null) => (
     <SingleEnvironmentMenu
       environmentName={environment?.name ?? envSlug}
+      isProduction={environment?.isProduction ?? false}
       canChangeInBulk={canChangeInBulk}
       offersOverride={offersOverride}
       onPromote={() => setPromoting(true)}
@@ -598,7 +599,7 @@ function SingleEnvironmentView({
         openSettings();
         setSettingsRequest((current) => ({ id: (current?.id ?? 0) + 1, environment: null }));
       }}
-      projectItems={projectItems}
+      project={project}
       triggerRef={menuButton}
     />
   );

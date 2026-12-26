@@ -3,6 +3,7 @@ import { createElement, isValidElement } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import type { ProjectMenuItems } from '@/components/projects/project-actions';
 import type { Environment } from '@/components/projects/types';
 
 /**
@@ -11,10 +12,12 @@ import type { Environment } from '@/components/projects/types';
  *
  * Radix draws a closed menu's content nowhere, and a server render cannot open
  * one, so the menu primitives are stood in for by plain elements that draw the
- * items as the open menu lists them, with their roles, and keep each item's
- * `onSelect` to act on. What is pinned is the menu's own decisions: which
- * groups and items there are, under which label, which are locked by the plan
- * or disabled by what this browser holds, and what each item does.
+ * items as the open menu lists them, with their roles, every environment's own
+ * menu open beside it, and keep each item's `onSelect` to act on. What is
+ * pinned is the menu's own decisions: what comes first and what last, which
+ * groups and items there are, under which label and which environment, which
+ * are locked by the plan or disabled by what this browser holds, and what each
+ * item does.
  */
 
 vi.mock('next/navigation', () => ({
@@ -25,9 +28,13 @@ vi.mock('next/navigation', () => ({
 
 type Props = Record<string, unknown> & { children?: ReactNode };
 
-/** Every item drawn, with its text and what selecting it does. */
+/**
+ * Every item drawn, with its text, what selecting it does, and the
+ * environment whose menu it is in (the last one opened before it).
+ */
 const drawn = vi.hoisted(() => ({
-  items: [] as { text: string; props: Record<string, unknown> }[],
+  items: [] as { text: string; under: string | null; props: Record<string, unknown> }[],
+  under: null as string | null,
 }));
 
 /** The text of a tree of React children, as a reader would see it. */
@@ -41,8 +48,7 @@ function textOf(node: ReactNode): string {
 
 vi.mock('@/components/ui', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/components/ui')>();
-  const { createContext, createElement: h, Fragment, useContext } = await import('react');
-  const Checked = createContext<unknown>(undefined);
+  const { createElement: h, Fragment } = await import('react');
   const named = (props: Props) => ({ id: props.id, 'aria-labelledby': props['aria-labelledby'] });
   return {
     ...real,
@@ -53,7 +59,7 @@ vi.mock('@/components/ui', async (importOriginal) => {
       h('div', { role: 'group', ...named(props) }, props.children),
     DropdownMenuLabel: (props: Props) => h('div', named(props), props.children),
     DropdownMenuItem: (props: Props) => {
-      drawn.items.push({ text: textOf(props.children).trim(), props });
+      drawn.items.push({ text: textOf(props.children).trim(), under: drawn.under, props });
       const disabled = props.disabled === true || props['aria-disabled'] === true;
       return h(
         'div',
@@ -65,21 +71,14 @@ vi.mock('@/components/ui', async (importOriginal) => {
         props.children as ReactNode,
       );
     },
-    DropdownMenuRadioGroup: (props: Props) =>
-      h(
-        Checked.Provider,
-        { value: props.value },
-        h('div', { role: 'group', ...named(props) }, props.children),
-      ),
-    DropdownMenuRadioItem: function RadioItem(props: Props) {
-      const checked = useContext(Checked) === props.value;
-      drawn.items.push({ text: textOf(props.children).trim(), props });
-      return h(
-        'div',
-        { role: 'menuitemradio', 'aria-checked': String(checked) },
-        props.children as ReactNode,
-      );
+    DropdownMenuSub: ({ children }: Props) => h(Fragment, null, children),
+    DropdownMenuSubTrigger: (props: Props) => {
+      // The production dot and the words for it aside, the environment's name.
+      drawn.under = textOf(props.children).replace(', production', '').trim();
+      return h('div', { role: 'menuitem', 'aria-haspopup': 'menu' }, props.children as ReactNode);
     },
+    DropdownMenuSubContent: ({ children }: Props) =>
+      h('div', { role: 'menu', 'data-for': drawn.under }, children),
     DropdownMenuSeparator: () => h('hr'),
   };
 });
@@ -94,23 +93,42 @@ const WAITING = planView({
   entitlements: entitlementsFor('free', { awaitingPaidPlan: true, controlPlaneActive: false }),
 });
 
+/** The project's items as `ProjectActions` hands them over, as plain items. */
+const PROJECT: ProjectMenuItems = {
+  manage: createElement('div', { role: 'menuitem' }, 'Rename project…'),
+  remove: createElement('div', { role: 'menuitem' }, 'Delete project…'),
+};
+
 beforeEach(() => {
   drawn.items = [];
+  drawn.under = null;
 });
 
 function draw(element: ReactElement, plan = PRO): string {
   drawn.items = [];
+  drawn.under = null;
   return renderToStaticMarkup(withPlan(plan, element));
 }
 
-/** The item whose text is `text`: what it says, and its props. */
-function item(text: string) {
-  const found = drawn.items.find((entry) => entry.text.startsWith(text));
-  expect(found, `an item "${text}"`).toBeDefined();
+/** The item whose text is `text`, in the menu of `under` where given: what it says, and its props. */
+function item(text: string, under?: string) {
+  const found = drawn.items.find(
+    (entry) => entry.text.startsWith(text) && (under === undefined || entry.under === under),
+  );
+  expect(found, `an item "${text}"${under === undefined ? '' : ` under ${under}`}`).toBeDefined();
   return found!;
 }
 
-/** Every group of the menu: its label, and the text of what is in it. */
+/** The markup of one environment's own menu. */
+function submenu(html: string, name: string): string {
+  const marker = `<div role="menu" data-for="${name}">`;
+  const at = html.indexOf(marker);
+  expect(at, `a menu for ${name}`).toBeGreaterThan(-1);
+  const next = html.indexOf('<div role="menu" data-for=', at + marker.length);
+  return html.slice(at, next === -1 ? undefined : next);
+}
+
+/** Every group of the markup: its label, and the text of what is in it. */
 function groups(html: string): { label: string; body: string }[] {
   return [
     ...html.matchAll(/<div role="group" aria-labelledby="([^"]+)">([\s\S]*?)(?=<hr\/>|$)/g),
@@ -137,6 +155,13 @@ function disabled(html: string, text: string): boolean {
   return html.slice(open, html.indexOf('>', open)).includes('aria-disabled="true"');
 }
 
+/** Where `text` is in the markup, which must hold it. */
+function at(html: string, text: string): number {
+  const found = html.indexOf(text);
+  expect(found, text).toBeGreaterThan(-1);
+  return found;
+}
+
 /* ── One environment's page ─────────────────────────────────────────────── */
 
 describe('one environment’s Settings menu', () => {
@@ -149,6 +174,7 @@ describe('one environment’s Settings menu', () => {
     return draw(
       createElement(SingleEnvironmentMenu, {
         environmentName: 'Production',
+        isProduction: true,
         canChangeInBulk: true,
         offersOverride: true,
         onPromote: () => calls.push('promote'),
@@ -157,7 +183,7 @@ describe('one environment’s Settings menu', () => {
         onImport: () => calls.push('import'),
         onExport: () => calls.push('export'),
         onSettings: () => calls.push('settings'),
-        projectItems: createElement('div', { role: 'menuitem' }, 'Rename project…'),
+        project: PROJECT,
         ...over,
       }),
       plan,
@@ -171,24 +197,44 @@ describe('one environment’s Settings menu', () => {
     expect(html).toContain('Settings');
   });
 
-  it('holds the changes, import and export, the settings, then Manage, each under its label', () => {
+  it('puts the project first, the environment second, and Delete project last', () => {
     const html = single();
+    expect(at(html, '>Manage project<')).toBeLessThan(at(html, 'Rename project…'));
+    expect(at(html, 'Rename project…')).toBeLessThan(at(html, '>Environment<'));
+    expect(at(html, '>Environment<')).toBeLessThan(at(html, 'Environment settings…'));
+    expect(at(html, 'Export…')).toBeLessThan(at(html, 'Delete project…'));
+    // Nothing comes after it but the end of the menu.
+    expect(html.slice(at(html, 'Delete project…'))).not.toContain('role="menuitem"');
+    expect(drawn.items.at(-1)?.text).toBe('Export…');
+  });
+
+  it('opens the environment’s own menu from an item named for it, production said in words', () => {
+    const html = single();
+    expect(html).toContain('<div role="menuitem" aria-haspopup="menu">');
+    expect(html).toContain('<span class="sr-only">, production</span>');
+    submenu(html, 'Production');
+    expect(single({ environmentName: 'Staging', isProduction: false })).not.toContain(
+      ', production',
+    );
+  });
+
+  it('holds everything about the environment in its own menu: settings first, then changes, then files', () => {
+    const html = submenu(single(), 'Production');
     expect(groups(html).map((group) => group.label)).toEqual([
       'Changes',
       'Only for you',
       'Import and export',
-      'Manage',
     ]);
-    const [changes, mine, io, manage] = groups(html);
+    const [changes, mine, io] = groups(html);
     expect(changes?.body).toContain('Promote from another environment…');
     expect(changes?.body).toContain('Restore to a point in time…');
     expect(mine?.body).toContain('Set a personal override…');
     expect(io?.body).toContain('Import…');
     expect(io?.body).toContain('Export…');
-    expect(manage?.body).toContain('Rename project…');
-    // The settings are an item of their own, between the two.
-    expect(html.indexOf('Export…')).toBeLessThan(html.indexOf('Environment settings…'));
-    expect(html.indexOf('Environment settings…')).toBeLessThan(html.indexOf('>Manage<'));
+    expect(at(html, 'Environment settings…')).toBeLessThan(at(html, '>Changes<'));
+    for (const text of ['Environment settings…', 'Promote from', 'Import…', 'Export…']) {
+      expect(item(text).under, text).toBe('Production');
+    }
   });
 
   it('names each group by its visible label', () => {
@@ -215,36 +261,37 @@ describe('one environment’s Settings menu', () => {
   });
 
   it('offers promotion and restore only where the key is open here', () => {
-    const html = single({ canChangeInBulk: false });
+    const html = submenu(single({ canChangeInBulk: false }), 'Production');
     expect(html).not.toContain('Promote from another environment…');
     expect(html).not.toContain('Restore to a point in time…');
-    expect(groups(html).map((group) => group.label)).toEqual([
-      'Only for you',
-      'Import and export',
-      'Manage',
-    ]);
+    expect(groups(html).map((group) => group.label)).toEqual(['Only for you', 'Import and export']);
   });
 
   it('offers a personal override only in an end-to-end encrypted environment', () => {
-    const html = single({ offersOverride: false });
+    const html = submenu(single({ offersOverride: false }), 'Production');
     expect(html).not.toContain('Set a personal override…');
-    expect(groups(html).map((group) => group.label)).toEqual([
-      'Changes',
-      'Import and export',
-      'Manage',
-    ]);
+    expect(groups(html).map((group) => group.label)).toEqual(['Changes', 'Import and export']);
   });
 
   it('leaves out the changes altogether where none applies, keeping the rest', () => {
-    const html = single({ canChangeInBulk: false, offersOverride: false });
-    expect(groups(html).map((group) => group.label)).toEqual(['Import and export', 'Manage']);
+    const html = submenu(single({ canChangeInBulk: false, offersOverride: false }), 'Production');
+    expect(groups(html).map((group) => group.label)).toEqual(['Import and export']);
     expect(html).toContain('Environment settings…');
   });
 
-  it('draws no Manage group for somebody who may use none of the project’s items', () => {
-    const html = single({ projectItems: null });
-    expect(html).not.toContain('>Manage<');
+  it('draws no project items for somebody who may use none of them', () => {
+    const html = single({ project: null });
+    expect(html).not.toContain('>Manage project<');
+    expect(html).not.toContain('Delete project…');
     expect(html).toContain('Environment settings…');
+    // The environment is then first.
+    expect(groups(html)[0]?.label).toBe('Environment');
+  });
+
+  it('keeps Delete project last for somebody who may delete and do nothing else', () => {
+    const html = single({ project: { manage: null, remove: PROJECT.remove } });
+    expect(html).not.toContain('>Manage project<');
+    expect(at(html, 'Export…')).toBeLessThan(at(html, 'Delete project…'));
   });
 
   it('locks each change the plan lacks, with the plan that includes it', () => {
@@ -303,7 +350,7 @@ describe('the stacked view’s Settings menu', () => {
         canImport: () => true,
         canExport: () => true,
         onPick: (act: StackedAct) => void picked.push(act),
-        projectItems: createElement('div', { role: 'menuitem' }, 'Rename project…'),
+        project: PROJECT,
         ...over,
       }),
       plan,
@@ -316,46 +363,40 @@ describe('the stacked view’s Settings menu', () => {
     expect(html.match(/<button/g)).toHaveLength(1);
   });
 
-  it('asks which environment first, the first shown chosen, production said in words', () => {
+  it('puts the project first, the environments second, and Delete project last', () => {
     const html = stacked();
-    const [first] = groups(html);
-    expect(first?.label).toBe('Environment');
-    const radios = [...html.matchAll(/role="menuitemradio" aria-checked="(true|false)">([^<]*)/g)];
-    expect(radios.map((match) => [match[2], match[1]])).toEqual([
-      ['Development', 'true'],
-      ['Legacy', 'false'],
-      ['Production', 'false'],
-    ]);
-    expect(html).toContain('<span class="sr-only">, production</span>');
+    expect(at(html, '>Manage project<')).toBeLessThan(at(html, '>Environments<'));
+    expect(at(html, '>Environments<')).toBeLessThan(at(html, 'data-for="Development"'));
+    expect(at(html, 'data-for="Production"')).toBeLessThan(at(html, 'Delete project…'));
+    expect(html.slice(at(html, 'Delete project…'))).not.toContain('role="menuitem"');
   });
 
-  it('keeps the menu open when an environment is chosen, for the second step', () => {
-    stacked();
-    let prevented = false;
-    (item('Legacy').props.onSelect as (event: { preventDefault: () => void }) => void)({
-      preventDefault: () => {
-        prevented = true;
-      },
-    });
-    expect(prevented).toBe(true);
+  it('has an item for each environment on screen, in order, production said in words', () => {
+    const html = stacked();
+    const opened = [...html.matchAll(/<div role="menu" data-for="([^"]+)">/g)].map(
+      (match) => match[1],
+    );
+    expect(opened).toEqual(['Development', 'Legacy', 'Production']);
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(3);
+    expect(html.match(/<span class="sr-only">, production<\/span>/g)).toHaveLength(1);
+    // No choosing first: each environment's acts are behind its own item.
+    expect(html).not.toContain('menuitemradio');
   });
 
-  it('holds, for the chosen environment, its changes, import and export, its settings, and Manage', () => {
-    const html = stacked();
+  it('holds, for each environment, its settings, its changes, and its import and export', () => {
+    const html = submenu(stacked(), 'Development');
     expect(groups(html).map((group) => group.label)).toEqual([
-      'Environment',
       'Changes',
       'Only for you',
       'Import and export',
-      'Manage',
     ]);
     for (const text of [
-      'Promote into Development…',
-      'Restore Development to a point in time…',
-      'Set a personal override in Development…',
-      'Import into Development…',
-      'Export from Development…',
-      'Settings for Development…',
+      'Environment settings…',
+      'Promote from another environment…',
+      'Restore to a point in time…',
+      'Set a personal override…',
+      'Import…',
+      'Export…',
     ]) {
       expect(html).toContain(text);
     }
@@ -363,63 +404,75 @@ describe('the stacked view’s Settings menu', () => {
 
   it('hands each act its environment', () => {
     stacked();
-    for (const [text, kind] of [
-      ['Promote into Development…', 'promote'],
-      ['Restore Development to a point in time…', 'restore'],
-      ['Set a personal override in Development…', 'override'],
-      ['Import into Development…', 'import'],
-      ['Export from Development…', 'export'],
-      ['Settings for Development…', 'settings'],
-    ] as const) {
-      picked.length = 0;
-      (item(text).props.onSelect as () => void)();
-      expect(picked, text).toEqual([{ kind, slug: 'development' }]);
+    for (const name of ['Development', 'Production'] as const) {
+      const slug = name.toLowerCase();
+      for (const [text, kind] of [
+        ['Promote from another environment…', 'promote'],
+        ['Restore to a point in time…', 'restore'],
+        ['Set a personal override…', 'override'],
+        ['Import…', 'import'],
+        ['Export…', 'export'],
+        ['Environment settings…', 'settings'],
+      ] as const) {
+        picked.length = 0;
+        (item(text, name).props.onSelect as () => void)();
+        expect(picked, `${text} under ${name}`).toEqual([{ kind, slug }]);
+      }
     }
   });
 
   it('says why nothing changes a server-encrypted environment in bulk', () => {
-    // As if Legacy had been chosen: the first shown is the one acted on.
-    const html = stacked({ shown: [LEGACY, DEVELOPMENT] });
-    expect(html).not.toContain('Promote into Legacy…');
-    expect(html).not.toContain('Set a personal override in Legacy…');
+    const html = submenu(stacked(), 'Legacy');
+    expect(html).not.toContain('Promote from another environment…');
+    expect(html).not.toContain('Set a personal override…');
     expect(html).toContain(
       'Nothing here changes Legacy in bulk: promotion and restore need its key open in this browser, and it uses server-side encryption.',
     );
     // Its import, export and settings are still offered.
-    expect(html).toContain('Import into Legacy…');
-    expect(html).toContain('Settings for Legacy…');
+    expect(html).toContain('Import…');
+    expect(html).toContain('Environment settings…');
+    // And the note is Legacy's alone.
+    expect(submenu(stacked(), 'Development')).not.toContain('Nothing here changes');
   });
 
   it('offers promotion and restore only where the key is open here, and only to a viewer who may act', () => {
-    const closed = stacked({ ioMode: () => null });
-    expect(closed).not.toContain('Promote into Development…');
-    expect(closed).toContain('Set a personal override in Development…');
-    const viewer = stacked({ canAct: false });
-    expect(viewer).not.toContain('Promote into Development…');
+    const closed = submenu(stacked({ ioMode: () => null }), 'Development');
+    expect(closed).not.toContain('Promote from another environment…');
+    expect(closed).toContain('Set a personal override…');
+    const viewer = submenu(stacked({ canAct: false }), 'Development');
+    expect(viewer).not.toContain('Promote from another environment…');
   });
 
-  it('disables Import and Export where they cannot be done from here', () => {
-    const html = stacked({ canImport: () => false, canExport: () => false });
-    expect(disabled(html, 'Import into Development…')).toBe(true);
-    expect(disabled(html, 'Export from Development…')).toBe(true);
-    expect(disabled(html, 'Settings for Development…')).toBe(false);
+  it('disables Import and Export where they cannot be done from here, environment by environment', () => {
+    const html = stacked({
+      canImport: (slug) => slug !== 'development',
+      canExport: (slug) => slug !== 'development',
+    });
+    const development = submenu(html, 'Development');
+    expect(disabled(development, 'Import…')).toBe(true);
+    expect(disabled(development, 'Export…')).toBe(true);
+    expect(disabled(development, 'Environment settings…')).toBe(false);
+    const production = submenu(html, 'Production');
+    expect(disabled(production, 'Import…')).toBe(false);
+    expect(disabled(production, 'Export…')).toBe(false);
   });
 
   it('locks the changes the plan lacks, and Import while the organisation waits for a plan', () => {
-    const free = stacked({}, FREE);
-    expect(locked(free, 'Promote into Development…')).toBe(true);
-    expect(locked(free, 'Restore Development to a point in time…')).toBe(true);
-    expect(locked(free, 'Set a personal override in Development…')).toBe(true);
-    expect(locked(free, 'Import into Development…')).toBe(false);
-    const waiting = stacked({}, WAITING);
-    expect(locked(waiting, 'Import into Development…')).toBe(true);
-    expect(locked(waiting, 'Export from Development…')).toBe(false);
+    const free = submenu(stacked({}, FREE), 'Development');
+    expect(locked(free, 'Promote from another environment…')).toBe(true);
+    expect(locked(free, 'Restore to a point in time…')).toBe(true);
+    expect(locked(free, 'Set a personal override…')).toBe(true);
+    expect(locked(free, 'Import…')).toBe(false);
+    const waiting = submenu(stacked({}, WAITING), 'Development');
+    expect(locked(waiting, 'Import…')).toBe(true);
+    expect(locked(waiting, 'Export…')).toBe(false);
   });
 
-  it('draws no Manage group where the viewer may use none of its items', () => {
-    const html = stacked({ projectItems: null });
-    expect(html).not.toContain('>Manage<');
-    expect(html).toContain('Settings for Development…');
+  it('draws no project items where the viewer may use none of them', () => {
+    const html = stacked({ project: null });
+    expect(html).not.toContain('>Manage project<');
+    expect(html).not.toContain('Delete project…');
+    expect(html).toContain('Environment settings…');
   });
 
   it('draws nothing over no environment at all', () => {

@@ -4,7 +4,7 @@ import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
 import type { ComponentProps } from 'react';
 
 import { cn } from '@/lib/cn';
-import { CheckIcon } from './icons';
+import { CheckIcon, ChevronRightIcon } from './icons';
 
 export const DropdownMenu = DropdownMenuPrimitive.Root;
 export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
@@ -130,5 +130,56 @@ export function DropdownMenuSeparator({
 }: ComponentProps<typeof DropdownMenuPrimitive.Separator>) {
   return (
     <DropdownMenuPrimitive.Separator className={cn('bg-line my-1 h-px', className)} {...props} />
+  );
+}
+
+export const DropdownMenuSub = DropdownMenuPrimitive.Sub;
+
+/**
+ * An item that opens a menu of its own, beside this one: on hover, on a click
+ * or a tap, and with the right arrow key (the left one closes it again).
+ *
+ * The chevron says there is more behind it; Radix gives the item
+ * `aria-haspopup` and `aria-expanded`, so a screen reader says so too.
+ */
+export function DropdownMenuSubTrigger({
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>) {
+  return (
+    <DropdownMenuPrimitive.SubTrigger
+      className={cn(
+        ITEM_BASE,
+        'text-fg-muted data-[highlighted]:text-fg data-[state=open]:bg-surface-hover data-[state=open]:text-fg',
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      <ChevronRightIcon aria-hidden="true" className="text-fg-subtle ml-auto size-4" />
+    </DropdownMenuPrimitive.SubTrigger>
+  );
+}
+
+/** The menu a `DropdownMenuSubTrigger` opens, drawn like the menu it came from. */
+export function DropdownMenuSubContent({
+  className,
+  sideOffset = 4,
+  ...props
+}: ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+  return (
+    <DropdownMenuPrimitive.Portal>
+      <DropdownMenuPrimitive.SubContent
+        sideOffset={sideOffset}
+        className={cn(
+          'border-line bg-surface shadow-overlay z-50 min-w-52 rounded-lg border p-1',
+          'max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto',
+          'data-[state=open]:animate-enter data-[state=closed]:animate-exit',
+          className,
+        )}
+        {...props}
+      />
+    </DropdownMenuPrimitive.Portal>
   );
 }
