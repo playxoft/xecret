@@ -88,7 +88,7 @@ function UserDetail({ userId }: { userId: string }) {
     );
   }
 
-  const { user, organizations } = detail.data;
+  const { user, organizations, notes } = detail.data;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
@@ -125,6 +125,13 @@ function UserDetail({ userId }: { userId: string }) {
           <div>
             <dt className="text-fg-muted">Organisations</dt>
             <dd className="text-fg mt-1 tabular-nums">{count(user.organizationCount)}</dd>
+          </div>
+          <div>
+            <dt className="text-fg-muted">Secret Notes</dt>
+            <dd className="text-fg mt-1 tabular-nums">
+              {count(notes.pages)} pages, {count(notes.trashed)} in the Trash,{' '}
+              {Math.ceil(notes.storageBytes / (1024 * 1024))} MB of files
+            </dd>
           </div>
         </dl>
       </Card>

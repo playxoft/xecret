@@ -6,6 +6,7 @@ import {
   listOrganizationsForAdmin,
   listUserOrganizationsForAdmin,
   listUsersForAdmin,
+  noteUsageCounts,
 } from '@xecret/db/repositories';
 import type { AdminUserListing } from '@xecret/db/repositories';
 import type { Principal } from './actor';
@@ -209,6 +210,7 @@ export async function accountDetail(
     userId,
     ADMIN_MEMBERSHIPS_SHOWN,
   );
+  const notes = await noteUsageCounts(services.db, { kind: 'personal', userId });
 
   services.log.at('accountDetail').info('An admin looked at an account', {
     adminUserId: admin.user.id,
@@ -223,5 +225,6 @@ export async function accountDetail(
       role: org.role,
       joinedAt: org.joinedAt.toISOString(),
     })),
+    notes,
   });
 }

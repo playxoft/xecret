@@ -705,7 +705,8 @@ describe('one account', () => {
     const answer = await user(person.id);
 
     expect(answer.status).toBe(200);
-    expect(keysOf(answer.body)).toEqual(['organizations', 'user']);
+    expect(keysOf(answer.body)).toEqual(['notes', 'organizations', 'user']);
+    expect(answer.body['notes']).toEqual({ pages: 0, trashed: 0, storageBytes: 0 });
     expect(keysOf(answer.body['user'])).toEqual(ACCOUNT_KEYS);
     expect(answer.body['user']).toMatchObject({ id: person.id, organizationCount: 2 });
     const memberships = answer.body['organizations'] as Row[];

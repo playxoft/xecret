@@ -128,6 +128,13 @@ in §4; `HKDF` info strings in §3.
 | 11 | CLI hand-off UK wrap | **nowhere**: loopback URL only (§13.2) | `xk2.x25519.` | sealed box to the CLI's ephemeral X25519 public key | `cli-handoff` |
 | 12 | Device PIN UK wrap | **one browser's `localStorage`** only (§13.3), never this server | `xk2.gcm.` | `HKDF(pinKey ‖ pepper, "xecret.v2.pin-wrap", 32)` | `pin-wrap` |
 | 13 | Personal override value | `personal_overrides.ciphertext` | `xk2.gcm.` | `HKDF(ownerX25519PrivateKey, "xecret.v2.override-key", 32)`, the **owner's own** override key | `override-value` |
+| 14 | Notebook key (NK) | `note_notebooks.sealed_key` (and `previous_sealed_key` during a re-key) | `xk2.x25519.` | sealed box to the owner's X25519 public key | `notebook-key` |
+| 15 | Personal page key, under the NK | `note_pages.wrapped_key` | `xk2.gcm.` | `NK` | `note-page-key` |
+| 16 | Shared page key, sealed to one member | `note_page_grants.sealed_key` | `xk2.x25519.` | sealed box to the member's X25519 public key | `note-page-grant` |
+| 17 | Page title (`{ title, icon }` as JSON) | `note_pages.enc_title` | `xk2.gcm.` | the page key | `note-title` |
+| 18 | Page body (the editor's JSON) | `note_pages.enc_body` | `xk2.gcm.` | the page key | `note-body` |
+| 19 | Picture or attachment | R2 `files/<fileId>` | `xkf2` bytes (below) | the file's own key, carried in the page body | `note-file` |
+| 20 | One-time link payload | R2 `shares/<shareId>` | `xkf2` bytes (below) | `HKDF(secret [‖ passcodeKey], "xecret.v2.share-link-key", 32)` | `note-share` |
 
 Types 6 and 7 are the same construction to the same public key with different AAD and
 different plaintext. They are stored in separate columns rather than as one sealed pair
@@ -163,6 +170,36 @@ one it cannot open and MUST NOT fall back silently to the shared value, because 
 override precisely so as not to get that value. The server bounds the blob as
 `MAX_OVERRIDE_BLOB_LENGTH = MAX_SECRET_BLOB_LENGTH` (below): the same construction over the same
 plaintext bound.
+
+**Types 14–20 are Secret Notes.** A person's notebook key (14) is a random 32-byte key sealed
+to their own public key, so a vault reset can be followed by a reseal from whoever still holds
+it; each personal page has a random page key wrapped under it (15), and each shared page a page
+key sealed to every member it is shared with (16). A page's title and body (17–18) are
+NFC-normalised UTF-8 JSON under the page key, bounded at `MAX_NOTE_TITLE_BYTES` (2 KiB) and
+`MAX_NOTE_BODY_BYTES` (640 KiB) of plaintext, which `crypto/client/notes.ts` exports with the
+blob bounds derived from them exactly as `MAX_SECRET_BLOB_LENGTH` is. A page's earlier versions
+are the stored title and body ciphertext copied as they were, so they need no type of their own:
+they open under the page key of their `keyVersion`, and a re-key deletes them.
+
+Types 19 and 20 are the only artifacts in this specification stored as **bytes rather than an
+`xk2.` string**, because they are measured in megabytes against a paid quota and base64url would
+add a third. Their container is the four ASCII bytes `xkf2` (`78 6b 66 32`) followed by the
+`gcm` payload exactly, `iv(12) ‖ ciphertext‖tag`; a parser MUST refuse anything without the
+magic or shorter than 32 bytes. A file's key is a fresh random 32 bytes per file, carried with
+the file's id in the page body that shows it, so re-keying a page never touches its pictures.
+A one-time link's key is derived from a 32-byte secret that travels only in the link's URL
+fragment, followed, when the link has a passcode, by the passcode's 32-byte Argon2id output at
+`DEVICE_PIN_KDF_PARAMS` under a 16-byte salt stored with the link; the sibling branch
+`xecret.v2.share-link-verifier` of the same input yields the value a recipient presents to open
+the link, whose SHA-256 is all the server stores (§3.3).
+
+**A recoverable notebook** additionally has its NK escrowed under the Root KEK — v1, not v2:
+`AES-256-GCM(rootKey, NK)` with AAD `xecret.aad.v1.user-escrow|notebook-key|<userId>|<keyVersion>`
+in `note_notebooks.escrow_*` — and **a recoverable organisation** escrows each shared page key as
+an org value (`orgValueAad`, purpose `note-page-key`, resource the page id). These are the only
+v2 keys this server can open, and only because the person or the organisation chose it; a
+private notebook has neither, and switching to private deletes the escrow in the statement that
+starts re-keying every page under a fresh NK.
 
 **A plaintext that authenticates and is not valid UTF-8 is a format error.** Types 9–10 are
 defined as UTF-8, so a decryptor MUST validate the recovered bytes and MUST NOT substitute
@@ -281,6 +318,8 @@ appear here**, and every string is written exactly as shown, ASCII, no trailing 
 | `xecret.v2.value-hmac` | `EHK` (32B) | empty | 32 | HMAC-SHA256 key for `valueHmac` (§9) |
 | `xecret.v2.invite-key` | invite fragment seed (16B, §10) | empty | 32 | The invite keypair's X25519 private scalar |
 | `xecret.v2.override-key` | the member's own X25519 private scalar (32B) | empty | 32 | The AES-256-GCM key of that member's **personal overrides** (blob type 13) |
+| `xecret.v2.share-link-key` | a link's 32-byte fragment secret, then the passcode's 32-byte Argon2id output when it has one (32B or 64B) | empty | 32 | The AES-256-GCM key of a one-time link's payload (blob type 20) |
+| `xecret.v2.share-link-verifier` | the same input as `share-link-key` | empty | 32 | The verifier a recipient presents to open a link; the server stores its SHA-256 |
 | *(the blob's full AAD string)* | X25519 shared secret (32B) | `ephemeralPub ‖ recipientPub` (64B) | 32 | AES-256-GCM key for one sealed box (§5) |
 
 Two branches from `SK` (the wrap key and the verifier) is the reason `SK` is HKDF input
@@ -372,6 +411,13 @@ no separators, and MUST be non-negative.
 | `cli-handoff` | `xecret.aad.v2.cli-handoff\|<codeChallengeB64Url>\|<handoffPublicKeyB64Url>` | 11 |
 | `pin-wrap` | `xecret.aad.v2.pin-wrap\|<userId>\|<deviceId>` | 12 |
 | `override-value` | `xecret.aad.v2.override-value\|<orgId>\|<environmentId>\|<userId>\|<name>` | 13 |
+| `notebook-key` | `xecret.aad.v2.notebook-key\|<userId>\|<keyVersion>` | 14 |
+| `note-page-key` | `xecret.aad.v2.note-page-key\|<pageId>\|<keyVersion>\|<notebookKeyVersion>` | 15 |
+| `note-page-grant` | `xecret.aad.v2.note-page-grant\|<pageId>\|<keyVersion>\|<userId>` | 16 |
+| `note-title` | `xecret.aad.v2.note-title\|<pageId>\|<keyVersion>` | 17 |
+| `note-body` | `xecret.aad.v2.note-body\|<pageId>\|<keyVersion>` | 18 |
+| `note-file` | `xecret.aad.v2.note-file\|<fileId>` | 19 |
+| `note-share` | `xecret.aad.v2.note-share\|<shareId>` | 20 |
 
 Notes on the less obvious choices:
 
@@ -400,6 +446,11 @@ Notes on the less obvious choices:
   is a secret name (`[A-Za-z_][A-Za-z0-9_]*`), which the component pattern admits. It is the
   first purpose whose last component is not an identifier minted by this system, and that is
   deliberate: the name is what the override *means*, so a box moved to another name must fail.
+- **Secret Notes bind generations, not revisions.** `keyVersion` (the page key's) and
+  `notebookKeyVersion` move on a re-key, so a box from one generation never opens as another;
+  a page body is replaced in place, like an override, so a server could serve an earlier body
+  again, the residual risk the threat model states. A file is bound to its id alone: its key
+  is its own and is never reused.
 
 
 ### 4.3 The client-write contract
@@ -1632,5 +1683,6 @@ validator, and cheap enough that the suite does not get skipped.
 | 2026-09-10 | Review fixes, second batch: lifecycle. §10 moves invite-grant consumption from acceptance to the write that stores the re-sealed grant, per environment and in one transaction, and states the residual window that buys: deleting the grants on the acceptance response bounded a leaked fragment but destroyed the flow for the people it exists for, who arrive with no vault and therefore no key to re-seal to. §7.1 enumerates the whitespace class a parser must strip, because JavaScript's `\s` and Go's `unicode.IsSpace` miss opposite halves of it (U+FEFF and U+0085) and a recovery code that one side prints and the other refuses has nothing on screen to explain itself. §2.2 assigns authenticated-but-invalid-UTF-8 to the format-error class and forbids U+FFFD substitution. §13.2 states what the hand-off AAD does *not* bind (which process holds the recipient key), specifies the fingerprint both sides display so a person can compare them, records that the sealed blob persists in browser history, and documents the vault material the CLI keeps in the OS keyring so that `--offline` is offline. No format, no derivation, and no byte layout changed; the fingerprint is a display format and everything else is prose about existing bytes. |
 | 2026-09-11 | Phase 3 of the unlock-convenience work (device PIN). Adds §13.3, blob type 12 to §2.2, two branches to §3.3 and the `pin-wrap` purpose to §4.2. The one construction here that is new in kind is a wrap key whose input keying material is split between two parties (`HKDF(pinKey ‖ pepper)`, with the pepper held only by the server and released only under a five-attempt counter), which is what makes it defensible to wrap a User Key under six digits. §13.3 states the concession this makes and the exact adversary it makes it to: a server colluding with whoever holds the device, and nobody else. No existing format, derivation, or byte layout changed; the additions are additive, and blob type 12 is the first in §2.2 that is never stored by or transmitted to this server. |
 | 2026-09-10 | Review fixes. Adds §4.3, the client-write contract: every client-encrypted write states the `secretId` and version its ciphertext is bound to, and the server refuses rather than substitutes, closing a class of silent, unrepairable data loss reachable from an ordinary double-restore or an import planned against a truncated listing. §6.1 now requires `recipientPublicKey` to be stored on the grant row, because every other source for it is mutable and a deferred verifier reading one would report honest grants as forged. §13.1 states where a service token is split, after a client was found sending both halves in the `Authorization` header. No format, no derivation, and no byte layout changed; the additions are request fields and one column. |
+| 2026-12-29 | Secret Notes. Adds blob types 14–20 to §2.2, two HKDF branches to §3.3 (`share-link-key` and its sibling `share-link-verifier`), seven purposes to §4.2, the `xkf2` byte container for files and one-time links (the first artifacts stored as bytes rather than an `xk2.` string, because they are measured against a paid quota), and the v1 `user-escrow` AAD under which a notebook the person chose to keep recoverable has its key escrowed under the Root KEK. Every construction is an existing one: the sealed box of §5, AES-256-GCM, HKDF. No existing format, derivation or byte layout changed. |
 | 2026-10-12 | P23 (vault escape archive). Adds §14, written before the code that implements it: the archive's ZIP container byte for byte, the `archive.json` document field by field, the opening procedure with its three per-value outcomes (`ok`, `no-key`, `damaged`), split archives, and the security considerations, above all that an archive is a permanent offline target, which the product owner accepted when deciding to email it, and that it is confidential but not authenticated. No new blob type, AAD purpose or HKDF branch: an archive is a container of existing blobs, opened by existing constructions. The review log moves to §15. |
 | 2026-10-20 | P19 (paid secret features). Adds blob type 13 to §2.2, the `override-value` purpose to §4.2 and one branch to §3.3's registry, `xecret.v2.override-key`: a personal override is AES-256-GCM under a key HKDF-derived from its owner's *own* X25519 private scalar, so no teammate holding the EDK can open it, no rotation has to touch it, and (the reason it is not a sealed box to the owner's public key, which an earlier draft of this entry specified) nobody but the owner, the server included, can *make* one the owner's client will accept. Two `override-value` vectors join §12, carrying the derived key so a second implementation can tell a derivation fault from an encryption fault. Secret references and environment inheritance add **no** construction: a reference is plaintext metadata the writer declares beside an ordinary type 9 ciphertext, and resolution happens after each value is opened under its own environment's key, so every ciphertext stays bound to the row that holds it. No existing format, derivation, or byte layout changed. |

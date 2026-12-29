@@ -489,10 +489,13 @@ describe('an account’s page', () => {
           joinedAt: '2026-01-02T00:00:00Z',
         },
       ],
+      notes: { pages: 3, trashed: 1, storageBytes: 2 * 1024 * 1024 },
     });
     const html = render(createElement(AdminUserScreen, { userId: 'user-1' }));
 
     expect(served.paths).toEqual([DETAIL]);
+    // Secret Notes as counts only: the page could not show a title if it tried.
+    expect(html).toContain('3 pages, 1 in the Trash, 2 MB of files');
     expect(html).toContain('href="/app/admin?tab=users"');
     expect(html).toContain('All users');
     expect(html).toContain('ada@example.com');

@@ -964,6 +964,48 @@ residuals are a server that misbehaves (T7, T9), and are accepted as such:
   one the owner deleted, and the owner's client will open it. It cannot forge a new one, or one
   for another person or name. A per-override counter the client checks would close it.
 
+### T16: Secret Notes (personal notebooks, shared pages, one-time links)
+
+A notebook of backup codes, two-step setup keys and recovery phrases is a higher-value target
+than most environments: one page can be the second factor of every account a person has. What
+each part could have become, and what stops it:
+
+- **The server reading a page** (T6, T7, T9). Every title, body, picture and attachment is
+  encrypted in the browser under a page key (spec §2.2 types 14–20); titles too, so the server
+  does not even learn what a page is called, and search runs in the browser. The server sees
+  sizes, dates, the tree's shape and who a shared page is shared with.
+- **Recoverable notebooks, by design an exception** (T9, T11). A person who chooses recoverable
+  has their notebook key escrowed under the Root KEK (an organisation that chooses it, each page
+  key under its org key), so an operator with the root key, or anybody who takes over the
+  account and resets the vault, can open it. That is the product: recovery without the user's
+  secrets is impossible, and the choice is put to the person in those words before their first
+  page. Private notebooks hold no escrow. Switching to private deletes it at once and re-keys
+  every page and the notebook key in the browser, so a later copy of the old escrow opens
+  nothing written afterwards; a database backup from before the switch still holds the old copy
+  until it rotates, and pictures keep their own keys, since re-encrypting unchanged bytes would
+  protect nothing an old copy had not seen.
+- **Replay of an earlier body** (T7). A page body is replaced in place and its AAD binds the
+  page and key generation, not a revision, so a server could serve an earlier body; the
+  residual risk is the same as an override's (T15), and the same counter would close it.
+- **A member who lost access** (T3). Removing a grant, or the member leaving the organisation,
+  marks the page due a re-key; no content is accepted until an editor's browser gives it a new
+  key sealed to everyone who keeps access. They keep whatever they read before, as with any
+  shared secret.
+- **Pictures as a leak** (privacy). A phone photo carries GPS and device details; pictures are
+  decoded and re-encoded from pixels before encryption, which drops every metadata byte, and
+  the editor never accepts a remote `<img>`, so a pasted page cannot plant a tracking pixel.
+- **One-time links** (T1). The payload key derives from a secret in the URL fragment, which
+  browsers never send, plus an optional passcode stretched with Argon2id. Opening needs a
+  verifier only the fragment yields, checked before a view is spent, so a crawler or chat
+  preview cannot burn a link, and five wrong passcodes end it. The payload is deleted at its
+  last view, on expiry (at most 30 days) or on revocation. A link forwarded whole, passcode
+  and all, opens for whoever has it: that is what a link is.
+- **Somebody at the unlocked laptop** (T11). The vault's auto-lock applies, decrypted keys and
+  pictures are wiped from memory on lock, hidden text is blurred until hovered, a page can
+  demand the passphrase again, and the notes can blur whenever the window loses focus.
+  Clipboard clearing is best effort: a browser lets a page write the clipboard only while it
+  has focus.
+
 ---
 
 ## 4. Risk summary
@@ -985,6 +1027,7 @@ residuals are a server that misbehaves (T7, T9), and are accepted as such:
 | T13 | A customer's identity provider, or whoever can rewire it | Critical (one org) | Low–Med | Low–Medium |
 | T14 | Forged, replayed or misplaced billing events; wrong charges | High | Medium | Low–Medium |
 | T15 | The paid secret features (references, overrides, promotion, restore, webhooks, policies) | High | Low–Med | Low |
+| T16 | Secret Notes: a server, an operator or an account takeover reading a notebook | High | Low–Med | Low (private); **Medium (recoverable, by choice)** |
 
 **Where to spend effort, in order:** T2 (test matrix as a CI gate) · T10 (escrow drills) ·
 T7 (dependency discipline, anomaly detection) · T5 (blast-radius limits, OIDC in v2).
@@ -1018,3 +1061,4 @@ customer's own systems after legitimate secret delivery.
 | 2026-10-21 | not recorded | P19, review round 2 (F1): T15 restated. `is_production` flipped on an environment that already holds a crossing link bypassed M3 entirely; turning it on now asks about an existing parent or template reference into one that is not production, and turning it off now asks about every still-production environment, in this project or another, that depends on it; a confirmed flip files `environment.link_crosses_protection` the same as a confirmed new link |
 | 2026-11-22 | not recorded | ADR 0009 reflected in the asset table, T6, T7, T9 and T10: the Root KEK opens only webhook signing secrets and server-mode environments; a dump is an offline Argon2id oracle against passphrases; a Worker or an insider can no longer decrypt end-to-end encrypted values, and their remaining reach is the client code served and the unverified-key trade-offs |
 | 2026-12-24 | not recorded | Calmer read alerts: in T15, the read-alert throttle is one email a day per organisation (was an hour), an IPv4 address is stored and compared as its /24 (a whole address stored before it is matched as its /24 and folded by the scheduled prune after the deploy; migration 0038 rewrites no sighting, since the build before it matches by exact address), and each owner and admin may switch the email off for themselves, which the switch audits and which leaves sightings recorded. |
+| 2026-12-29 | not recorded | Secret Notes: T16 added (end-to-end encrypted pages, titles and files; recoverable notebooks as a chosen exception escrowed under the Root KEK, and what switching to private does and does not undo; body replay; re-key on lost access; picture metadata; one-time links and their verifier) |
