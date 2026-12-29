@@ -28,6 +28,9 @@ import {
   recordShareOpenFailure,
   rekeyPersonalPage,
   removeMemberNoteGrants,
+  setNotePageGrantRole,
+  setOrgPageEscrow,
+  insertNoteVersion,
   removeNotePageGrant,
   restoreNotePage,
   saveNoteOrgSettings,
@@ -60,11 +63,26 @@ afterAll(async () => {
 const ascii = (value: string) => new TextEncoder().encode(value);
 const key32 = () => new Uint8Array(32).fill(7);
 
+/** An account with a vault whose public key is `key32()`, which every box here claims. */
 async function user(): Promise<string> {
   const id = randomUUID();
   await t.pg.query(
     `insert into users (id, workos_user_id, email, email_verified) values ($1, $2, $3, true)`,
     [id, `user_${id.slice(0, 8)}`, `notes-${id.slice(0, 8)}@example.com`],
+  );
+  await t.pg.query(
+    `insert into user_keys
+       (user_id, enc_public_key, enc_private_key_enc, sign_public_key, sign_private_key_enc,
+        kdf_salt, kdf_params, unlock_verifier_hash, uk_unlock_verifier_hash)
+     values ($1, $2, $3, $4, $3, $5, $6, $4, $4)`,
+    [
+      id,
+      key32(),
+      ascii('xk2.gcm.private'),
+      new Uint8Array(32),
+      new Uint8Array(16),
+      JSON.stringify({ alg: 'argon2id', v: 19, m: 19456, t: 1, p: 1, len: 32 }),
+    ],
   );
   return id;
 }
@@ -190,9 +208,24 @@ describe('a notebook', () => {
       ),
     ).toBe('conflict');
 
+    // A save since the client read the page is not overwritten by the re-key.
+    expect(
+      await attempt(() =>
+        rekeyPersonalPage(t.db, userId, pageId, {
+          fromNotebookKeyVersion: 1,
+          toNotebookKeyVersion: 2,
+          expectedRevision: 7,
+          wrappedKey: ascii('xk2.gcm.k2'),
+          encTitle: ascii('xk2.gcm.t2'),
+          encBody: ascii('xk2.gcm.b2'),
+        }),
+      ),
+    ).toBe('conflict');
+
     await rekeyPersonalPage(t.db, userId, pageId, {
       fromNotebookKeyVersion: 1,
       toNotebookKeyVersion: 2,
+      expectedRevision: 1,
       wrappedKey: ascii('xk2.gcm.k2'),
       encTitle: ascii('xk2.gcm.t2'),
       encBody: ascii('xk2.gcm.b2'),
@@ -244,6 +277,7 @@ describe('personal pages', () => {
 
     const saved = await updateNotePageContent(t.db, space, pageId, {
       expectedRevision: 1,
+      keyVersion: 1,
       encBody: ascii('xk2.gcm.new'),
     });
     expect(saved.revision).toBe(2);
@@ -251,7 +285,18 @@ describe('personal pages', () => {
       await attempt(() =>
         updateNotePageContent(t.db, space, pageId, {
           expectedRevision: 1,
+          keyVersion: 1,
           encBody: ascii('xk2.gcm.stale'),
+        }),
+      ),
+    ).toBe('conflict');
+    // Nor under a key generation that is not the page's.
+    expect(
+      await attempt(() =>
+        updateNotePageContent(t.db, space, pageId, {
+          expectedRevision: 2,
+          keyVersion: 2,
+          encBody: ascii('xk2.gcm.wrong-key'),
         }),
       ),
     ).toBe('conflict');
@@ -322,7 +367,7 @@ describe('personal pages', () => {
 });
 
 describe('the storage quota', () => {
-  it('counts named files and fresh uploads, and stops counting a file taken out', async () => {
+  it('counts every stored file until the purge deletes it', async () => {
     const space: NoteSpace = { kind: 'personal', userId: await user() };
     const pageId = await personalPage(space);
     const named = uuidv7();
@@ -330,14 +375,40 @@ describe('the storage quota', () => {
     await insertNoteFile(t.db, space, { id: named, pageId, kind: 'image', sizeBytes: 1000 });
     await insertNoteFile(t.db, space, { id: removed, pageId, kind: 'image', sizeBytes: 500 });
 
-    // Both fresh uploads count before any save names them.
+    // Uploads count before any save names them, and after one stops naming
+    // them: otherwise a quota could be filled, forgotten, and filled again.
     expect(await noteStorageBytes(t.db, space)).toBe(1500);
-
-    await markNoteFilesReferenced(t.db, pageId, [named, removed]);
-    expect(await noteStorageBytes(t.db, space)).toBe(1500);
-
     await markNoteFilesReferenced(t.db, pageId, [named]);
+    expect(await noteStorageBytes(t.db, space)).toBe(1500);
+
+    await t.pg.query(
+      `update note_files set unreferenced_since = now() - interval '25 hours' where id = $1`,
+      [removed],
+    );
+    await purgeNotesData(t.db, new Date());
     expect(await noteStorageBytes(t.db, space)).toBe(1000);
+  });
+
+  it('keeps a file a kept version still shows', async () => {
+    const space: NoteSpace = { kind: 'personal', userId: await user() };
+    const pageId = await personalPage(space);
+    const fileId = uuidv7();
+    await insertNoteFile(t.db, space, { id: fileId, pageId, kind: 'image', sizeBytes: 10 });
+    await insertNoteVersion(t.db, {
+      id: uuidv7(),
+      pageId,
+      keyVersion: 1,
+      revision: 1,
+      sizeBytes: 10,
+      createdBy: space.userId,
+      fileIds: [fileId],
+    });
+    await t.pg.query(
+      `update note_files set unreferenced_since = now() - interval '25 hours' where id = $1`,
+      [fileId],
+    );
+    await purgeNotesData(t.db, new Date());
+    expect(await noteStorageBytes(t.db, space)).toBe(10);
   });
 });
 
@@ -419,6 +490,7 @@ describe('organisation pages', () => {
       await attempt(() =>
         updateNotePageContent(t.db, space, pageId, {
           expectedRevision: 1,
+          keyVersion: 1,
           encBody: ascii('xk2.gcm.n'),
         }),
       ),
@@ -498,6 +570,141 @@ describe('organisation pages', () => {
   });
 });
 
+describe('what one organisation member can do to another’s pages', () => {
+  async function orgWithMembers() {
+    const ownerId = await user();
+    const orgId = await org(ownerId);
+    const editorId = await user();
+    await join(orgId, editorId);
+    return { ownerId, orgId, editorId };
+  }
+
+  async function orgPageAs(orgId: string, userId: string, parentId: string | null = null) {
+    const id = uuidv7();
+    await insertNotePage(
+      t.db,
+      { kind: 'org', orgId, userId },
+      { id, parentId, position: 0, encTitle: ascii('t'), encBody: ascii('b') },
+      { sealedKey: ascii('xk2.x25519.k'), sealedTo: key32() },
+    );
+    return id;
+  }
+
+  async function share(
+    orgId: string,
+    pageId: string,
+    by: string,
+    to: string,
+    role: 'viewer' | 'editor' | 'manager',
+  ) {
+    await upsertNotePageGrants(
+      t.db,
+      orgId,
+      pageId,
+      [{ userId: to, role, keyVersion: 1, sealedKey: ascii('xk2.x25519.g'), sealedTo: key32() }],
+      by,
+    );
+  }
+
+  it('deleting a page never reaches a page beneath it the deleter does not manage', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    const parent = await orgPageAs(orgId, ownerId);
+    await share(orgId, parent, ownerId, editorId, 'editor');
+    // The editor puts a page of their own under it, shared with nobody else.
+    const theirs = await orgPageAs(orgId, editorId, parent);
+
+    const asOwner: NoteSpace = { kind: 'org', orgId, userId: ownerId };
+    expect(await trashNotePage(t.db, asOwner, parent, ownerId)).toBe(1);
+    expect(await purgeNotePage(t.db, asOwner, parent)).toBe(1);
+
+    const survivor = await findNotePage(t.db, { kind: 'org', orgId, userId: editorId }, theirs);
+    expect(survivor).toMatchObject({ deletedAt: null, parentId: null });
+  });
+
+  it('a page goes under another only for somebody who may edit the other', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    const viewed = await orgPageAs(orgId, ownerId);
+    await share(orgId, viewed, ownerId, editorId, 'viewer');
+    const asEditor: NoteSpace = { kind: 'org', orgId, userId: editorId };
+    const own = await orgPageAs(orgId, editorId);
+
+    expect(
+      await attempt(() => moveNotePage(t.db, asEditor, own, { parentId: viewed, position: 0 })),
+    ).toBe('notFound');
+    expect(await attempt(() => orgPageAs(orgId, editorId, viewed))).toBe('notFound');
+  });
+
+  it('a share is refused when the box is not sealed to the member’s real key', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    const pageId = await orgPageAs(orgId, ownerId);
+    const refused = await attempt(() =>
+      upsertNotePageGrants(
+        t.db,
+        orgId,
+        pageId,
+        [
+          {
+            userId: editorId,
+            role: 'editor',
+            keyVersion: 1,
+            sealedKey: ascii('xk2.x25519.g'),
+            sealedTo: new Uint8Array(32).fill(9),
+          },
+        ],
+        ownerId,
+      ),
+    );
+    expect(refused).toBe('conflict');
+  });
+
+  it('the last manager cannot be demoted', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    const pageId = await orgPageAs(orgId, ownerId);
+    await share(orgId, pageId, ownerId, editorId, 'editor');
+    expect(await attempt(() => setNotePageGrantRole(t.db, orgId, pageId, ownerId, 'viewer'))).toBe(
+      'conflict',
+    );
+    await setNotePageGrantRole(t.db, orgId, pageId, editorId, 'manager');
+    await setNotePageGrantRole(t.db, orgId, pageId, ownerId, 'viewer');
+  });
+
+  it('a page shared with a departing member alone goes with them', async () => {
+    const { orgId, editorId } = await orgWithMembers();
+    const theirs = await orgPageAs(orgId, editorId);
+    await removeMemberNoteGrants(t.db, orgId, editorId);
+    const [row] = (
+      await t.pg.query<{ n: number }>(`select count(*)::int as n from note_pages where id = $1`, [
+        theirs,
+      ])
+    ).rows;
+    expect(row?.n).toBe(0);
+  });
+
+  it('an escrow copy is written once, and never while the organisation is private', async () => {
+    const { ownerId, orgId } = await orgWithMembers();
+    await saveNoteOrgSettings(t.db, {
+      orgId,
+      recoveryMode: 'recoverable',
+      allowShareLinks: true,
+      updatedBy: ownerId,
+    });
+    const pageId = await orgPageAs(orgId, ownerId);
+    const copy = { ciphertext: ascii('c1'), iv: ascii('i'), keyVersion: 1 };
+    expect(await setOrgPageEscrow(t.db, orgId, pageId, 1, copy)).toBe(true);
+    expect(
+      await setOrgPageEscrow(t.db, orgId, pageId, 1, { ...copy, ciphertext: ascii('planted') }),
+    ).toBe(false);
+
+    await saveNoteOrgSettings(t.db, {
+      orgId,
+      recoveryMode: 'private',
+      allowShareLinks: true,
+      updatedBy: ownerId,
+    });
+    expect(await setOrgPageEscrow(t.db, orgId, pageId, 1, copy)).toBe(false);
+  });
+});
+
 describe('a one-time link', () => {
   it('gives exactly its views, then nothing', async () => {
     const creator = await user();
@@ -510,6 +717,7 @@ describe('a one-time link', () => {
       sizeBytes: 10,
       passcodeSalt: null,
       openVerifierHash: new Uint8Array(32).fill(1),
+      passcodeVerifierHash: null,
       maxViews: 2,
       expiresAt: new Date(Date.now() + 3_600_000),
     });
@@ -530,6 +738,7 @@ describe('a one-time link', () => {
       sizeBytes: 10,
       passcodeSalt: new Uint8Array(16),
       openVerifierHash: new Uint8Array(32).fill(2),
+      passcodeVerifierHash: new Uint8Array(32).fill(3),
       maxViews: 1,
       expiresAt: new Date(Date.now() + 3_600_000),
     });
@@ -549,6 +758,7 @@ describe('a one-time link', () => {
       sizeBytes: 10,
       passcodeSalt: null,
       openVerifierHash: new Uint8Array(32).fill(1),
+      passcodeVerifierHash: null,
       maxViews: 1,
       expiresAt: new Date(Date.now() - 1000),
     });

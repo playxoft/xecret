@@ -5,6 +5,12 @@ import type { NoteBody, NoteDoc, NoteTitle } from './types';
  * a person to know what to write; a template that says "Backup codes" with a
  * hidden line ready for each one does not. Every value a template expects to be
  * secret is already marked hidden, so the safe way is also the obvious one.
+ *
+ * Each hidden value starts as a placeholder word, hidden: typing over it keeps
+ * what is typed hidden (see `secret-mark.ts`). A field with nothing to suggest
+ * has no text node at all — an empty one is invalid, and a page that fails the
+ * schema opens blank. `templates.test.ts` loads every template through the
+ * editor's own schema.
  */
 
 export interface NoteTemplate {
@@ -21,7 +27,10 @@ const hidden = (value: string): NoteDoc => ({
   marks: [{ type: 'secret' }],
 });
 const bold = (value: string): NoteDoc => ({ type: 'text', text: value, marks: [{ type: 'bold' }] });
-const p = (...content: NoteDoc[]): NoteDoc => ({ type: 'paragraph', content });
+const p = (...content: NoteDoc[]): NoteDoc => ({
+  type: 'paragraph',
+  content: content.filter((node) => node.type !== 'text' || (node.text ?? '') !== ''),
+});
 const h2 = (value: string): NoteDoc => ({
   type: 'heading',
   attrs: { level: 2 },
@@ -131,10 +140,10 @@ export const NOTE_TEMPLATES: readonly NoteTemplate[] = [
     title: { title: 'ID documents', icon: '🪪' },
     description: 'Passport, licence and national ID numbers, with a picture of each.',
     body: body(
-      field('Passport number', ''),
+      field('Passport number', 'number'),
       plainField('Passport expires', ''),
-      field('Driving licence number', ''),
-      field('National ID number', ''),
+      field('Driving licence number', 'number'),
+      field('National ID number', 'number'),
       p(
         text(
           'Add pictures of each document below — they are encrypted before they leave your device.',

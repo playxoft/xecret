@@ -21,7 +21,7 @@ import {
   unwrapPageKey,
   wrapPageKey,
 } from '@xecret/core/crypto/client';
-import type { KeyPair } from '@xecret/core/crypto/client';
+import type { Bytes, KeyPair } from '@xecret/core/crypto/client';
 import { uuidv7 } from '@xecret/core/ids';
 import { createTestDatabase, TEST_DATABASE_TIMEOUT_MS } from '@xecret/db/testing';
 import type { TestDatabase } from '@xecret/db/testing';
@@ -37,7 +37,11 @@ import type { Org, User } from './testing/route-fixtures';
  * client's real cryptography on both sides of every request and an in-memory
  * R2 bucket. What is pinned: who may reach which page, the plan's ceilings, the
  * revision check, recoverable against private (and the switch between them),
- * organisation sharing and the re-key it forces, files, and one-time links.
+ * organisation sharing and the re-key it forces, files, and one-time links —
+ * and the review's findings: a page beneath another stays its manager's, a
+ * re-key is a manager's unless the page is due one, an escrow copy is an
+ * editor's to give and never replaced, a link id cannot be taken over, and a
+ * link is used up by wrong passcodes only, never by a wrong link.
  */
 
 const context = vi.hoisted(() => ({ workerContext: vi.fn(), createServiceContext: vi.fn() }));
@@ -92,6 +96,7 @@ const modules = {
   orgGrants: (await import('@/app/api/orgs/[orgSlug]/notes/pages/[pageId]/grants/route')) as Module,
   orgGrant:
     (await import('@/app/api/orgs/[orgSlug]/notes/pages/[pageId]/grants/[userId]/route')) as Module,
+  orgEscrow: (await import('@/app/api/orgs/[orgSlug]/notes/pages/[pageId]/escrow/route')) as Module,
 };
 
 let t: TestDatabase;
@@ -374,7 +379,7 @@ describe('a personal notebook', () => {
     const { notebookKey } = await personWithNotebook('private');
     const { pageId, pageKey } = await createPersonalPage(notebookKey);
     const page = { pageId, keyVersion: 1 };
-    const save = async (expectedRevision: number) =>
+    const save = async (expectedRevision: number, keyVersion = 1) =>
       call(
         modules.page,
         'PATCH',
@@ -382,6 +387,7 @@ describe('a personal notebook', () => {
         {
           body: {
             expectedRevision,
+            keyVersion,
             encBody: await encryptNoteField({ pageKey, page, field: 'body', text: bodyOf('new') }),
             fileIds: [],
           },
@@ -392,6 +398,12 @@ describe('a personal notebook', () => {
     const stale = await save(1);
     expect(stale.status).toBe(409);
     expect(stale.json.error?.message).toMatch(/changed somewhere else/);
+
+    // A body under a key generation the page does not have is one nobody can
+    // open: refused before the revision is even looked at.
+    const wrongKey = await save(2, 2);
+    expect(wrongKey.status).toBe(409);
+    expect(wrongKey.json.error?.message).toMatch(/^key_changed:/);
   });
 
   it('refuses the page past the plan’s ceiling, and not one sooner', async () => {
@@ -552,6 +564,7 @@ describe('recoverable against private', () => {
         body: {
           fromNotebookKeyVersion: 1,
           toNotebookKeyVersion: 2,
+          expectedRevision: 1,
           wrappedKey: await wrapPageKey({
             notebookKey: newKey,
             notebookKeyVersion: 2,
@@ -619,6 +632,56 @@ async function orgPage(org: Org, owner: KeyPair, escrow: boolean) {
     },
   );
   return { pageId, pageKey, answer };
+}
+
+/** Shares an organisation page with a member, sealed to their real vault key. */
+async function shareWith(
+  org: Org,
+  pageId: string,
+  pageKey: Uint8Array,
+  member: User,
+  memberPair: KeyPair,
+  role: 'viewer' | 'editor' | 'manager',
+) {
+  return call(
+    modules.orgGrants,
+    'PUT',
+    { orgSlug: org.orgId, pageId },
+    {
+      body: {
+        grants: [
+          {
+            userId: member.id,
+            role,
+            keyVersion: 1,
+            sealedKey: await sealPageGrant({
+              recipientPublicKey: memberPair.publicKey,
+              recipientUserId: member.id,
+              page: { pageId, keyVersion: 1 },
+              pageKey: pageKey as Uint8Array<ArrayBuffer>,
+            }),
+            sealedTo: toBase64Url(memberPair.publicKey),
+          },
+        ],
+      },
+    },
+  );
+}
+
+/** An organisation kept private, its owner and one member, each with a vault. */
+async function privateOrgWithMember() {
+  const org = await f.seedOrg('free');
+  const ownerPair = await vaultFor(org.owner);
+  const member = await f.seedMember(org, 'developer');
+  const memberPair = await vaultFor(member);
+  caller = f.sessionOf(org.owner);
+  await call(
+    modules.orgSettings,
+    'PUT',
+    { orgSlug: org.orgId },
+    { body: { recoveryMode: 'private', allowShareLinks: true } },
+  );
+  return { org, ownerPair, member, memberPair };
 }
 
 describe('an organisation’s shared notes', () => {
@@ -701,6 +764,7 @@ describe('an organisation’s shared notes', () => {
       {
         body: {
           expectedRevision: 1,
+          keyVersion: 1,
           encBody: await encryptNoteField({
             pageKey,
             page: { pageId, keyVersion: 1 },
@@ -723,6 +787,7 @@ describe('an organisation’s shared notes', () => {
       {
         body: {
           expectedRevision: 1,
+          keyVersion: 1,
           encBody: await encryptNoteField({
             pageKey,
             page: { pageId, keyVersion: 1 },
@@ -734,6 +799,7 @@ describe('an organisation’s shared notes', () => {
       },
     );
     expect(blocked.status).toBe(409);
+    expect(blocked.json.error?.message).toMatch(/^rekey_due:/);
 
     const freshKey = generateNoteKey();
     const next = { pageId, keyVersion: 2 };
@@ -744,6 +810,7 @@ describe('an organisation’s shared notes', () => {
       {
         body: {
           fromKeyVersion: 1,
+          expectedRevision: 1,
           encTitle: await encryptNoteField({
             pageKey: freshKey,
             page: next,
@@ -772,6 +839,201 @@ describe('an organisation’s shared notes', () => {
       },
     );
     expect(rekeyed.json).toMatchObject({ keyVersion: 2 });
+  });
+
+  it('keeps a page beneath another its own manager’s: deleting the parent does not reach it', async () => {
+    const { org, ownerPair, member, memberPair } = await privateOrgWithMember();
+    // The owner's page X, shared with the member to edit.
+    const { pageId: x, pageKey: xKey } = await orgPage(org, ownerPair, false);
+    expect((await shareWith(org, x, xKey, member, memberPair, 'editor')).status).toBe(200);
+
+    // The member makes a page P of their own and moves X under it — an editor
+    // of both may — then deletes P.
+    caller = f.sessionOf(member);
+    const { pageId: p, answer } = await orgPage({ ...org, owner: member }, memberPair, false);
+    expect(answer.status).toBe(201);
+    expect(
+      (
+        await call(
+          modules.orgPage,
+          'PATCH',
+          { orgSlug: org.orgId, pageId: x },
+          { body: { parentId: p, position: 1 } },
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await call(modules.orgPage, 'DELETE', { orgSlug: org.orgId, pageId: p })).json,
+    ).toMatchObject({ trashed: 1 });
+    expect(
+      (
+        await call(
+          modules.orgPage,
+          'DELETE',
+          { orgSlug: org.orgId, pageId: p },
+          { query: { permanent: '1' } },
+        )
+      ).status,
+    ).toBe(200);
+
+    // X is the owner's to delete, not theirs: it lives on, at the top level.
+    caller = f.sessionOf(org.owner);
+    const seen = await call(modules.orgPage, 'GET', { orgSlug: org.orgId, pageId: x });
+    expect(seen.status).toBe(200);
+    expect(seen.json['page']).toMatchObject({ parentId: null, deletedAt: null });
+  });
+
+  it('puts a page under another only for somebody who can edit that other', async () => {
+    const { org, ownerPair, member, memberPair } = await privateOrgWithMember();
+    const { pageId: viewed, pageKey } = await orgPage(org, ownerPair, false);
+    await shareWith(org, viewed, pageKey, member, memberPair, 'viewer');
+
+    caller = f.sessionOf(member);
+    const { pageId: mine, answer } = await orgPage({ ...org, owner: member }, memberPair, false);
+    expect(answer.status).toBe(201);
+    const moved = await call(
+      modules.orgPage,
+      'PATCH',
+      { orgSlug: org.orgId, pageId: mine },
+      { body: { parentId: viewed, position: 1 } },
+    );
+    expect(moved.status).toBe(404);
+  });
+
+  it('is re-keyed by a manager, or by an editor only when it is due one, and only to real vault keys', async () => {
+    const { org, ownerPair, member, memberPair } = await privateOrgWithMember();
+    const { pageId, pageKey } = await orgPage(org, ownerPair, false);
+    await shareWith(org, pageId, pageKey, member, memberPair, 'editor');
+
+    const rekeyBody = async (grants: { userId: string; pair: KeyPair; sealedTo: Bytes }[]) => {
+      const freshKey = generateNoteKey();
+      const next = { pageId, keyVersion: 2 };
+      return {
+        fromKeyVersion: 1,
+        expectedRevision: 1,
+        encTitle: await encryptNoteField({
+          pageKey: freshKey,
+          page: next,
+          field: 'title',
+          text: titleOf('Root account'),
+        }),
+        encBody: await encryptNoteField({
+          pageKey: freshKey,
+          page: next,
+          field: 'body',
+          text: bodyOf('codes'),
+        }),
+        grants: await Promise.all(
+          grants.map(async (grant) => ({
+            userId: grant.userId,
+            sealedKey: await sealPageGrant({
+              recipientPublicKey: grant.pair.publicKey,
+              recipientUserId: grant.userId,
+              page: next,
+              pageKey: freshKey,
+            }),
+            sealedTo: toBase64Url(grant.sealedTo),
+          })),
+        ),
+      };
+    };
+
+    // An editor cannot re-key a page nobody lost access to: that would lock
+    // the managers out on a whim.
+    caller = f.sessionOf(member);
+    const byEditor = await call(
+      modules.orgRekey,
+      'POST',
+      { orgSlug: org.orgId, pageId },
+      {
+        body: await rekeyBody([
+          { userId: member.id, pair: memberPair, sealedTo: memberPair.publicKey },
+        ]),
+      },
+    );
+    expect(byEditor.status).toBe(403);
+
+    // A manager's re-key must seal to each member's real vault key: a box
+    // claimed "current" over a key the member does not hold is refused.
+    caller = f.sessionOf(org.owner);
+    const impostor = generateEncryptionKeyPair();
+    const forged = await call(
+      modules.orgRekey,
+      'POST',
+      { orgSlug: org.orgId, pageId },
+      {
+        body: await rekeyBody([
+          { userId: org.owner.id, pair: ownerPair, sealedTo: ownerPair.publicKey },
+          { userId: member.id, pair: impostor, sealedTo: impostor.publicKey },
+        ]),
+      },
+    );
+    expect(forged.status).toBe(409);
+    expect(forged.json.error?.message).toMatch(/^vault_changed:/);
+
+    const real = await call(
+      modules.orgRekey,
+      'POST',
+      { orgSlug: org.orgId, pageId },
+      {
+        body: await rekeyBody([
+          { userId: org.owner.id, pair: ownerPair, sealedTo: ownerPair.publicKey },
+          { userId: member.id, pair: memberPair, sealedTo: memberPair.publicKey },
+        ]),
+      },
+    );
+    expect(real.json).toMatchObject({ keyVersion: 2 });
+  });
+
+  it('takes an escrow copy from an editor alone, and never replaces one', async () => {
+    const org = await f.seedOrg('free');
+    const orgKey = await envelope.createOrgKey(org.orgId);
+    await t.pg.query(
+      `insert into org_keys (id, org_id, version, wrapped_key, wrap_iv, root_key_version) values ($1, $2, 1, $3, $4, $5)`,
+      [crypto.randomUUID(), org.orgId, orgKey.ciphertext, orgKey.iv, orgKey.rootKeyVersion],
+    );
+    const ownerPair = await vaultFor(org.owner);
+    const member = await f.seedMember(org, 'developer');
+    const memberPair = await vaultFor(member);
+    caller = f.sessionOf(org.owner);
+    await call(
+      modules.orgSettings,
+      'PUT',
+      { orgSlug: org.orgId },
+      { body: { recoveryMode: 'recoverable', allowShareLinks: true } },
+    );
+    const { pageId, pageKey } = await orgPage(org, ownerPair, true);
+    await shareWith(org, pageId, pageKey, member, memberPair, 'viewer');
+    const stored = async () =>
+      (
+        await t.pg.query<{ escrow_ciphertext: Uint8Array }>(
+          `select escrow_ciphertext from note_pages where id = $1`,
+          [pageId],
+        )
+      ).rows[0]?.escrow_ciphertext;
+    const before = await stored();
+    expect(before).toBeTruthy();
+
+    // A viewer cannot plant a key of their own for a later recovery to hand out.
+    caller = f.sessionOf(member);
+    const planted = await call(
+      modules.orgEscrow,
+      'POST',
+      { orgSlug: org.orgId, pageId },
+      { body: { keyVersion: 1, pageKey: toBase64Url(generateNoteKey()) } },
+    );
+    expect(planted.status).toBe(403);
+
+    // And the manager offering a different key changes nothing: a copy stays.
+    caller = f.sessionOf(org.owner);
+    const again = await call(
+      modules.orgEscrow,
+      'POST',
+      { orgSlug: org.orgId, pageId },
+      { body: { keyVersion: 1, pageKey: toBase64Url(generateNoteKey()) } },
+    );
+    expect(again.json).toMatchObject({ escrowed: false });
+    expect(await stored()).toEqual(before);
   });
 
   it('kept recoverable, gives a member whose vault was reset their pages back', async () => {
@@ -815,34 +1077,63 @@ describe('an organisation’s shared notes', () => {
 
 /* ── one-time links ───────────────────────────────────────────────────────── */
 
+/** Makes a one-time link on a fresh page, with or without a passcode. */
+async function makeLink(options: { passcode?: boolean; shareId?: string } = {}) {
+  const { notebookKey } = await personWithNotebook('private');
+  const { pageId } = await createPersonalPage(notebookKey);
+  const shareId = options.shareId ?? uuidv7();
+  const secret = generateNoteKey();
+  // The Argon2id output a passcode stretches to; any 32 bytes stand in here.
+  const passcodeKey = options.passcode ? generateNoteKey() : null;
+  const secrets = await deriveShareSecrets({ secret, passcodeKey });
+  const object = await encryptSharePayload({
+    shareKey: secrets.key,
+    shareId,
+    bytes: new TextEncoder().encode('{"v":1}'),
+  });
+  const digest = async (bytes: Uint8Array) =>
+    toBase64Url(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)),
+    );
+  const made = await call(
+    modules.share,
+    'PUT',
+    { shareId },
+    {
+      bytes: object,
+      query: {
+        expiresInHours: '24',
+        maxViews: '1',
+        verifierHash: await digest(secrets.verifier),
+        pageId,
+        ...(secrets.passcodeVerifier
+          ? {
+              passcodeSalt: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+              passcodeVerifierHash: await digest(secrets.passcodeVerifier),
+            }
+          : {}),
+      },
+    },
+  );
+  return { shareId, secrets, object, made, pageId };
+}
+
+const openWith = (shareId: string, verifier: Bytes, passcodeVerifier?: Bytes) =>
+  call(
+    modules.publicOpen,
+    'POST',
+    { shareId },
+    {
+      body: {
+        verifier: toBase64Url(verifier),
+        ...(passcodeVerifier ? { passcodeVerifier: toBase64Url(passcodeVerifier) } : {}),
+      },
+    },
+  );
+
 describe('a one-time link', () => {
   it('opens once, for the fragment-holder alone, and its payload goes with it', async () => {
-    const { notebookKey } = await personWithNotebook('private');
-    const { pageId } = await createPersonalPage(notebookKey);
-    const shareId = uuidv7();
-    const secret = generateNoteKey();
-    const secrets = await deriveShareSecrets({ secret });
-    const object = await encryptSharePayload({
-      shareKey: secrets.key,
-      shareId,
-      bytes: new TextEncoder().encode('{"v":1}'),
-    });
-    const verifierHash = new Uint8Array(await crypto.subtle.digest('SHA-256', secrets.verifier));
-
-    const made = await call(
-      modules.share,
-      'PUT',
-      { shareId },
-      {
-        bytes: object,
-        query: {
-          expiresInHours: '24',
-          maxViews: '1',
-          verifierHash: toBase64Url(verifierHash),
-          pageId,
-        },
-      },
-    );
+    const { shareId, secrets, object, made } = await makeLink();
     expect(made.status).toBe(201);
 
     caller = null;
@@ -851,37 +1142,72 @@ describe('a one-time link', () => {
       viewsLeft: 1,
     });
 
-    const wrong = await call(
-      modules.publicOpen,
-      'POST',
-      { shareId },
-      { body: { verifier: toBase64Url(generateNoteKey()) } },
-    );
-    expect(wrong.status).toBe(403);
-    expect(wrong.json.error).toMatchObject({ attemptsLeft: 4 });
+    // A wrong link verifier — the id without its fragment — is refused, and
+    // costs the link nothing however often it is tried.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const wrong = await openWith(shareId, generateNoteKey());
+      expect(wrong.status).toBe(403);
+      expect(wrong.json.error).toMatchObject({ reason: 'incomplete' });
+      expect(wrong.json.error).not.toHaveProperty('attemptsLeft');
+    }
+    expect((await call(modules.publicShare, 'GET', { shareId })).json).toMatchObject({
+      available: true,
+    });
 
-    const opened = await call(
-      modules.publicOpen,
-      'POST',
-      { shareId },
-      { body: { verifier: toBase64Url(secrets.verifier) } },
-    );
+    const opened = await openWith(shareId, secrets.verifier);
     expect(opened.status).toBe(200);
     expect(opened.bytes).toEqual(object);
     expect(bucket.has(`shares/${shareId}`)).toBe(false);
 
-    expect(
-      (
-        await call(
-          modules.publicOpen,
-          'POST',
-          { shareId },
-          { body: { verifier: toBase64Url(secrets.verifier) } },
-        )
-      ).status,
-    ).toBe(404);
+    expect((await openWith(shareId, secrets.verifier)).status).toBe(404);
     expect((await call(modules.publicShare, 'GET', { shareId })).json).toEqual({
       available: false,
     });
+  });
+
+  it('counts wrong passcodes, from somebody holding the whole link, and the fifth ends it', async () => {
+    const { shareId, secrets, made } = await makeLink({ passcode: true });
+    expect(made.status).toBe(201);
+    caller = null;
+
+    // The right link with no passcode at all is a wrong passcode.
+    const none = await openWith(shareId, secrets.verifier);
+    expect(none.status).toBe(403);
+    expect(none.json.error).toMatchObject({ reason: 'passcode', attemptsLeft: 4 });
+
+    for (const left of [3, 2, 1]) {
+      const wrong = await openWith(shareId, secrets.verifier, generateNoteKey());
+      expect(wrong.json.error).toMatchObject({ reason: 'passcode', attemptsLeft: left });
+    }
+    const last = await openWith(shareId, secrets.verifier, generateNoteKey());
+    expect(last.json.error).toMatchObject({ attemptsLeft: 0 });
+    expect(bucket.has(`shares/${shareId}`)).toBe(false);
+
+    // Ended: even the right passcode opens nothing now.
+    expect((await openWith(shareId, secrets.verifier, secrets.passcodeVerifier!)).status).toBe(404);
+  });
+
+  it('opens with the right passcode', async () => {
+    const { shareId, secrets, object } = await makeLink({ passcode: true });
+    caller = null;
+    const opened = await openWith(shareId, secrets.verifier, secrets.passcodeVerifier!);
+    expect(opened.status).toBe(200);
+    expect(opened.bytes).toEqual(object);
+  });
+
+  it('cannot be taken over by somebody else naming the same id', async () => {
+    const first = await makeLink();
+    expect(first.made.status).toBe(201);
+
+    // Another person picks the same id: refused before anything is stored,
+    // so the first link's payload is neither replaced nor deleted.
+    const second = await makeLink({ shareId: first.shareId });
+    expect(second.made.status).toBe(409);
+    expect(bucket.get(`shares/${first.shareId}`)).toEqual(first.object);
+
+    caller = null;
+    const opened = await openWith(first.shareId, first.secrets.verifier);
+    expect(opened.status).toBe(200);
+    expect(opened.bytes).toEqual(first.object);
   });
 });

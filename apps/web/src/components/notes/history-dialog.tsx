@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 
 import type { Bytes } from '@xecret/core/crypto/client';
-import { errorMessage } from '@/lib/api';
 import { formatAbsoluteTime, formatRelativeTime } from '@/lib/format';
 import {
   Alert,
@@ -20,6 +19,7 @@ import {
 import { cn } from '@/lib/cn';
 import { DocView } from './doc-view';
 import * as notesApi from './notes-api';
+import { notesError } from './notes-errors';
 import { decryptBody, decryptTitle } from './notes-crypto';
 import type { FileRef } from './notes-crypto';
 import type { Notebook } from './use-notebook';
@@ -103,7 +103,7 @@ export function HistoryDialog({
         <DialogBody>
           {error !== null ? (
             <Alert tone="danger" className="mb-3">
-              {error instanceof Error ? error.message : errorMessage(error)}
+              {notesError(error)}
             </Alert>
           ) : null}
           {versions === null ? (

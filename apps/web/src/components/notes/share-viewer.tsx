@@ -14,6 +14,7 @@ import { formatRelativeTime } from '@/lib/format';
 import { apiPath } from '@/app/(dashboard)/_lib/paths';
 import { Alert, Button, Input, LockIcon, Spinner } from '@/components/ui';
 import { DocView } from './doc-view';
+import { inertBlob } from './files';
 import { passcodeKey } from './security';
 import type { SharePayload } from './share-link-dialog';
 
@@ -26,8 +27,17 @@ import type { SharePayload } from './share-link-dialog';
  * did could not spend a view, because opening needs the verifier only the
  * link's fragment yields. The fragment is read once and then removed from the
  * address bar, so it is not left in the tab's history for the next person at
- * the keyboard.
+ * the keyboard. The history entry keeps a note that it was read, so a reload —
+ * which finds no fragment — says why, rather than calling the link incomplete.
+ *
+ * Two verifiers: the link's, from the fragment alone, which only proves the
+ * whole link was copied and costs nothing when wrong; and, for a link with a
+ * passcode, the passcode's, whose wrong answers are counted and end the link
+ * at the fifth.
  */
+
+/** Marks a history entry whose fragment was read and removed. */
+const FRAGMENT_READ = 'xecretShareFragmentRead';
 
 interface ShareMeta {
   available: boolean;
@@ -39,6 +49,7 @@ interface ShareMeta {
 type Phase =
   | { kind: 'loading' }
   | { kind: 'incomplete' }
+  | { kind: 'reloaded' }
   | { kind: 'gone' }
   | { kind: 'ready'; meta: ShareMeta }
   | { kind: 'opening' }
@@ -56,6 +67,13 @@ export function ShareViewer({ shareId }: { shareId: string }) {
     () => true,
     () => false,
   );
+  // A reload of a link already read here: the fragment is gone on purpose.
+  const [reloaded] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      window.location.hash === '' &&
+      (window.history.state as Record<string, unknown> | null)?.[FRAGMENT_READ] === true,
+  );
   const [fetched, setFetched] = useState<Phase | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [passcode, setPasscode] = useState('');
@@ -65,7 +83,8 @@ export function ShareViewer({ shareId }: { shareId: string }) {
   useEffect(() => {
     if (!complete) return;
     // Out of the address bar and the tab's history, now that it has been read.
-    window.history.replaceState(null, '', window.location.pathname);
+    // Next.js keeps its own router state alongside the note.
+    window.history.replaceState({ [FRAGMENT_READ]: true }, '', window.location.pathname);
     let cancelled = false;
     api
       .get<ShareMeta>(apiPath.publicShare(shareId), { redirectOnUnauthenticated: false })
@@ -83,7 +102,7 @@ export function ShareViewer({ shareId }: { shareId: string }) {
   const shown: Phase = !hydrated
     ? { kind: 'loading' }
     : !complete
-      ? { kind: 'incomplete' }
+      ? { kind: reloaded ? 'reloaded' : 'incomplete' }
       : (phase ?? fetched ?? { kind: 'loading' });
 
   async function open(meta: ShareMeta): Promise<void> {
@@ -99,7 +118,12 @@ export function ShareViewer({ shareId }: { shareId: string }) {
       try {
         const object = await api.post<Uint8Array<ArrayBuffer>>(
           apiPath.publicShareOpen(shareId),
-          { verifier: toBase64Url(secrets.verifier) },
+          {
+            verifier: toBase64Url(secrets.verifier),
+            ...(secrets.passcodeVerifier
+              ? { passcodeVerifier: toBase64Url(secrets.passcodeVerifier) }
+              : {}),
+          },
           { bytes: true, redirectOnUnauthenticated: false },
         );
         const plaintext = await decryptSharePayload({ shareKey: secrets.key, shareId, object });
@@ -109,11 +133,19 @@ export function ShareViewer({ shareId }: { shareId: string }) {
       } finally {
         zeroize(secrets.key);
         zeroize(secrets.verifier);
+        if (secrets.passcodeVerifier) zeroize(secrets.passcodeVerifier);
       }
     } catch (cause) {
       if (isApiError(cause) && cause.status === 403) {
-        setProblem(cause.message);
-        setPhase({ kind: 'ready', meta });
+        // The link's own verifier was wrong: the fragment was cut short or
+        // altered, and no passcode will help. Otherwise the passcode was wrong
+        // — and the fifth wrong one has ended the link.
+        if (/incomplete/i.test(cause.message)) setPhase({ kind: 'incomplete' });
+        else if (/no longer opens/i.test(cause.message)) setPhase({ kind: 'gone' });
+        else {
+          setProblem(cause.message);
+          setPhase({ kind: 'ready', meta });
+        }
       } else if (isApiError(cause) && cause.status === 404) {
         setPhase({ kind: 'gone' });
       } else {
@@ -173,7 +205,17 @@ function Content({
     case 'incomplete':
       return (
         <Alert tone="warning" title="This link is incomplete">
-          The part after the # is missing. Ask the person who sent it to copy the whole link again.
+          The part after the # is missing or cut short. Ask the person who sent it to copy the whole
+          link again.
+        </Alert>
+      );
+    case 'reloaded':
+      return (
+        <Alert tone="info" title="Open the link again to see this note">
+          For your safety, the secret part of the link was removed from the address bar when this
+          tab first read it, so a reload cannot open the note. Open the link again from the message
+          it came in. If it could be opened only once and was opened already, ask the sender for a
+          new one.
         </Alert>
       );
     case 'gone':
@@ -236,7 +278,8 @@ function OpenedNote({ payload, viewsLeft }: { payload: SharePayload; viewsLeft: 
   const blobs = useMemo(() => {
     const map = new Map<string, Blob>();
     for (const [fileId, file] of Object.entries(payload.files)) {
-      map.set(fileId, new Blob([fromBase64Url(file.data)], { type: file.mime }));
+      // The sender's page body named the type; only an inert one is kept.
+      map.set(fileId, inertBlob(fromBase64Url(file.data), file.mime));
     }
     return map;
   }, [payload]);

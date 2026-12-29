@@ -300,6 +300,9 @@ CREATE TABLE "note_versions" (
 	"key_version" integer NOT NULL,
 	"revision" integer NOT NULL,
 	"size_bytes" integer NOT NULL,
+	-- The files the page named when this version was taken. The purge keeps a
+	-- file any kept version names, so restoring the version brings it back.
+	"file_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
 	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );--> statement-breakpoint
@@ -328,12 +331,16 @@ CREATE TABLE "note_share_links" (
 	-- The Argon2id salt of the link's passcode, when it has one. The passcode
 	-- itself never reaches this server: it is half of the payload key.
 	"passcode_salt" bytea,
-	-- SHA-256 of the open verifier (`xecret.v2.share-link-verifier`), which
-	-- only somebody holding the fragment — and the passcode, when there is one —
-	-- can derive. Checked before a view is spent, so a crawler or a preview bot
-	-- that finds the link cannot use it up, and a mistyped passcode costs one of
-	-- `failed_attempts` rather than the link.
+	-- SHA-256 of the link verifier (`xecret.v2.share-link-verifier` of the
+	-- fragment's secret alone), which only somebody holding the whole link can
+	-- derive. Checked before anything else, and a wrong one costs nothing but a
+	-- rate-limited request: somebody with the link's id and not its fragment —
+	-- a crawler, a preview bot, a guesser — can neither open nor use it up.
 	"open_verifier_hash" bytea NOT NULL,
+	-- SHA-256 of the passcode verifier (the same branch over the secret and the
+	-- passcode's Argon2id output), when the link has a passcode. A wrong one
+	-- counts against `failed_attempts`, and the fifth ends the link.
+	"passcode_verifier_hash" bytea,
 	"failed_attempts" integer DEFAULT 0 NOT NULL,
 	"max_views" integer NOT NULL,
 	"view_count" integer DEFAULT 0 NOT NULL,
@@ -353,7 +360,11 @@ CREATE TABLE "note_share_links" (
 	CONSTRAINT "note_share_links_salt_check" CHECK (
 		"passcode_salt" is null or octet_length("passcode_salt") = 16
 	),
-	CONSTRAINT "note_share_links_verifier_check" CHECK (octet_length("open_verifier_hash") = 32),
+	CONSTRAINT "note_share_links_verifier_check" CHECK (
+		octet_length("open_verifier_hash") = 32
+		and ("passcode_verifier_hash" is null) = ("passcode_salt" is null)
+		and ("passcode_verifier_hash" is null or octet_length("passcode_verifier_hash") = 32)
+	),
 	CONSTRAINT "note_share_links_attempts_check" CHECK ("failed_attempts" >= 0)
 );--> statement-breakpoint
 

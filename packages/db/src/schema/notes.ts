@@ -185,6 +185,11 @@ export const noteVersions = pgTable(
     keyVersion: integer('key_version').notNull(),
     revision: integer('revision').notNull(),
     sizeBytes: integer('size_bytes').notNull(),
+    /** The files the page named when the version was taken; the purge keeps them. */
+    fileIds: uuid('file_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -204,6 +209,7 @@ export const noteShareLinks = pgTable(
     sizeBytes: integer('size_bytes').notNull(),
     passcodeSalt: bytea('passcode_salt'),
     openVerifierHash: bytea('open_verifier_hash').notNull(),
+    passcodeVerifierHash: bytea('passcode_verifier_hash'),
     failedAttempts: integer('failed_attempts').notNull().default(0),
     maxViews: integer('max_views').notNull(),
     viewCount: integer('view_count').notNull().default(0),

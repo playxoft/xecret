@@ -6,6 +6,7 @@ import type { NodeViewProps } from '@tiptap/react';
 import { createContext, use, useEffect, useState } from 'react';
 
 import { DownloadIcon, ExternalLinkIcon, FileTextIcon, Spinner } from '@/components/ui';
+import { canPreview, RASTER_IMAGE_TYPES } from '../files';
 import { formatBytes } from '../image-processing';
 import type { FileRef } from '../notes-crypto';
 
@@ -64,6 +65,20 @@ function useDecryptedUrl(
   return state;
 }
 
+/** A string attribute carried as `data-<name>` in the block's markup. */
+function dataAttribute(name: string, fallback: string | null) {
+  const attribute = `data-${name}`;
+  const camel = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  return {
+    default: fallback,
+    parseHTML: (element: HTMLElement) => element.getAttribute(attribute) ?? fallback,
+    renderHTML: (attributes: Record<string, unknown>) => {
+      const value = attributes[camel];
+      return value === null || value === undefined ? {} : { [attribute]: String(value) };
+    },
+  };
+}
+
 function refOf(attrs: Record<string, unknown>): FileRef | null {
   const fileId = attrs['fileId'];
   const key = attrs['key'];
@@ -85,7 +100,10 @@ function ImageView({ node, selected, updateAttributes, editor }: NodeViewProps) 
   const load = use(FileLoaderContext);
   const attrs = node.attrs as Record<string, unknown>;
   const ref = refOf(attrs);
-  const mime = typeof attrs['mime'] === 'string' ? attrs['mime'] : 'image/webp';
+  // A picture is always shown as a raster image: a claimed SVG or HTML type is
+  // never given to the browser, whatever the page body says.
+  const claimed = typeof attrs['mime'] === 'string' ? attrs['mime'] : 'image/webp';
+  const mime = RASTER_IMAGE_TYPES.has(claimed) ? claimed : 'image/webp';
   const { url, error } = useDecryptedUrl(load, ref, mime);
   const width = (IMAGE_WIDTHS as readonly string[]).includes(String(attrs['width']))
     ? (attrs['width'] as ImageWidth)
@@ -182,27 +200,26 @@ export const SecureImage = Node.create({
 
   addAttributes() {
     return {
-      fileId: { default: null },
-      key: { default: null },
-      mime: { default: 'image/webp' },
-      width: { default: 'medium' },
-      caption: { default: '' },
-      alt: { default: '' },
+      fileId: dataAttribute('file-id', null),
+      key: dataAttribute('key', null),
+      mime: dataAttribute('mime', 'image/webp'),
+      width: dataAttribute('width', 'medium'),
+      caption: dataAttribute('caption', ''),
+      alt: dataAttribute('alt', ''),
     };
   },
 
   // Parsed only from our own markup, so a page pasted from the web can never
   // bring in an `<img>` pointing at somebody's server — a tracking pixel in a
   // notebook of secrets. Pictures arrive as files, and are encrypted first.
+  // The markup carries every attribute, so a picture cut and pasted back on its
+  // page round-trips through the clipboard whole.
   parseHTML() {
     return [{ tag: 'div[data-secure-image]' }];
   },
 
   renderHTML({ HTMLAttributes }) {
-    return [
-      'div',
-      mergeAttributes({ 'data-secure-image': '' }, { 'data-file': HTMLAttributes['fileId'] }),
-    ];
+    return ['div', mergeAttributes({ 'data-secure-image': '' }, HTMLAttributes)];
   },
 
   addNodeView() {
@@ -246,8 +263,9 @@ function AttachmentView({ node, selected }: NodeViewProps) {
     }
   }
 
-  const previewable =
-    mime === 'application/pdf' || mime.startsWith('image/') || mime.startsWith('text/');
+  // Only what a browser shows without running anything opens in a tab; the
+  // rest downloads. See `files.ts`.
+  const previewable = canPreview(mime);
 
   return (
     <NodeViewWrapper className="note-file my-2" data-drag-handle="">
@@ -298,11 +316,17 @@ export const Attachment = Node.create({
 
   addAttributes() {
     return {
-      fileId: { default: null },
-      key: { default: null },
-      name: { default: 'Attachment' },
-      mime: { default: 'application/octet-stream' },
-      size: { default: 0 },
+      fileId: dataAttribute('file-id', null),
+      key: dataAttribute('key', null),
+      name: dataAttribute('name', 'Attachment'),
+      mime: dataAttribute('mime', 'application/octet-stream'),
+      size: {
+        default: 0,
+        parseHTML: (element: HTMLElement) => Number(element.getAttribute('data-size') ?? 0) || 0,
+        renderHTML: (attributes: Record<string, unknown>) => ({
+          'data-size': String(attributes['size'] ?? 0),
+        }),
+      },
     };
   },
 
@@ -311,10 +335,7 @@ export const Attachment = Node.create({
   },
 
   renderHTML({ HTMLAttributes }) {
-    return [
-      'div',
-      mergeAttributes({ 'data-attachment': '' }, { 'data-file': HTMLAttributes['fileId'] }),
-    ];
+    return ['div', mergeAttributes({ 'data-attachment': '' }, HTMLAttributes)];
   },
 
   addNodeView() {

@@ -105,14 +105,16 @@ export const HKDF_INFO = {
    */
   shareLinkKey: 'xecret.v2.share-link-key',
   /**
-   * The same input as `shareLinkKey` → the value a recipient presents to open
-   * the link, whose SHA-256 the server stores.
+   * A link's verifiers, whose SHA-256 digests the server stores: over the
+   * fragment's secret alone, the *link* verifier, which proves the opener holds
+   * the whole link and costs nothing when wrong; over the secret and the
+   * passcode's Argon2id output, the *passcode* verifier, whose failures count
+   * and end the link at the fifth.
    *
-   * A sibling branch, as the unlock verifier is a sibling of the wrap key: the
-   * server compares it before it spends a view, so a link-preview bot, a
-   * crawler or anybody holding the link's id without its fragment cannot use a
-   * one-time link up, and a mistyped passcode costs an attempt rather than the
-   * link. The server holding its digest learns nothing about the payload key.
+   * Sibling branches of the payload key, as the unlock verifier is a sibling of
+   * the wrap key: a server holding the digests learns nothing about the key,
+   * and somebody holding a link's id without its fragment — a crawler, a
+   * preview bot — can neither open a one-time link nor use it up.
    */
   shareLinkVerifier: 'xecret.v2.share-link-verifier',
 } as const;

@@ -28,7 +28,9 @@ export const PATCH = authenticatedRoute<Params>(
       throw errors.conflict('Make somebody else a manager, then change your own role.');
     }
 
-    await setNotePageGrantRole(services.db, pageId, userId, body.role).catch(repositoryAnswer);
+    await setNotePageGrantRole(services.db, notes.space.orgId, pageId, userId, body.role).catch(
+      repositoryAnswer,
+    );
     record(
       audit(notes.space.orgId).success(
         'note.page_shared',

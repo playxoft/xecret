@@ -29,6 +29,7 @@ import type { ServiceContext } from './context';
 import { errors } from './errors';
 import { json, parseWith, readBinaryBody } from './http';
 import {
+  deleteNoteObjects,
   getNoteObject,
   keepVersionIfDue,
   objectResponse,
@@ -144,30 +145,43 @@ export async function patchPage(
     if (change.encBody !== undefined && change.fileIds === undefined) {
       throw errors.badRequest('A save of the body names the files it shows (fileIds).');
     }
-    if (notes.kind === 'org' && page.rekeyDue) {
-      throw errors.conflict('rekey_due: this page needs a new key before it can be changed.');
-    }
     const limits = await limitsFor(services, notes);
+    let versionWritten: string | null = null;
     const saved = await services.db
       .transaction(async (tx) => {
         const locked = await findNotePage(tx, notes.space, pageId, { lock: true });
         if (!locked) throw errors.notFound('page deleted concurrently');
+        // Checked on the locked row, before anything is written: a page due a
+        // new key takes no content, and a save under another key generation
+        // would be a body nobody — or the wrong somebody — can open.
+        if (notes.kind === 'org' && locked.rekeyDue) {
+          throw errors.conflict('rekey_due: this page needs a new key before it can be changed.');
+        }
+        if (locked.keyVersion !== change.keyVersion) {
+          throw errors.conflict('key_changed: this page was given a new key. Reload it.');
+        }
         if (locked.revision !== change.expectedRevision) {
           throw new RepositoryError(
             'conflict',
             'This page was changed somewhere else since you opened it.',
           );
         }
-        await keepVersionIfDue(services, tx, locked, limits, notes.userId);
+        versionWritten = await keepVersionIfDue(services, tx, locked, limits, notes.userId);
         const result = await updateNotePageContent(tx, notes.space, pageId, {
           expectedRevision: change.expectedRevision,
+          keyVersion: change.keyVersion,
           encTitle: change.encTitle === undefined ? undefined : encodeBlob(change.encTitle),
           encBody: change.encBody === undefined ? undefined : encodeBlob(change.encBody),
         });
         if (change.fileIds !== undefined) await markNoteFilesReferenced(tx, pageId, change.fileIds);
         return result;
       })
-      .catch(repositoryAnswer);
+      .catch(async (cause: unknown) => {
+        if (versionWritten !== null) {
+          await deleteNoteObjects(services, [versionWritten]).catch(() => undefined);
+        }
+        return repositoryAnswer(cause);
+      });
     return json({ revision: saved.revision, updatedAt: saved.updatedAt.toISOString() });
   }
 

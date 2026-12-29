@@ -264,12 +264,18 @@ describe('a share link', () => {
     expect((await decryptSharePayload({ shareKey: again.key, shareId, object })).length).toBe(100);
   });
 
-  it('gives a verifier unrelated to the key, and different with a passcode', async () => {
+  it('gives a link verifier from the fragment alone, and a passcode verifier only with one', async () => {
     const secret = generateNoteKey();
     const plain = await deriveShareSecrets({ secret });
     const guarded = await deriveShareSecrets({ secret, passcodeKey: randomBytes(32) });
     expect(plain.verifier).not.toEqual(plain.key);
-    expect(guarded.verifier).not.toEqual(plain.verifier);
+    expect(plain.passcodeVerifier).toBeNull();
+    // The link verifier does not depend on the passcode: holding the whole link
+    // is proved before a passcode is ever asked about.
+    expect(guarded.verifier).toEqual(plain.verifier);
+    expect(guarded.passcodeVerifier).not.toBeNull();
+    expect(guarded.passcodeVerifier).not.toEqual(guarded.verifier);
+    expect(guarded.key).not.toEqual(plain.key);
   });
 
   it('needs the passcode when it has one', async () => {

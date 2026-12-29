@@ -19,7 +19,7 @@ import {
   zeroize,
 } from '@xecret/core/crypto/client';
 import type { Bytes } from '@xecret/core/crypto/client';
-import { readVaultKeys, subscribeVaultKeys } from '@/components/vault/key-store';
+import { readVaultKeys, subscribeVaultKeys, withVaultKeys } from '@/components/vault/key-store';
 import type { VaultKeyMaterial } from '@/components/vault/key-store';
 import type {
   NotebookWire,
@@ -37,6 +37,13 @@ import { EMPTY_BODY } from './types';
  * files. Every key is held in this module's cache only while the vault is
  * unlocked; the cache empties the moment the vault's keys change or go, so a
  * lock leaves no notebook or page key behind in memory to find.
+ *
+ * ── Copies, not shared arrays ──
+ * The cache keeps its own copy of every key and hands each caller a copy of
+ * that. Emptying the cache zeroes only its own copies: a page open on screen
+ * holds its key in its own array, and a cache emptied under it — a vault
+ * handoff, a notebook re-key resumed in the settings — must never turn that
+ * key into zeros the next autosave would encrypt under.
  */
 
 /* ── The key cache ─────────────────────────────────────────────────────────── */
@@ -49,6 +56,11 @@ function wipeCache(): void {
   cache.clear();
 }
 
+/** Whether `vault` is still the key set the cache was filled from — a save checks it first. */
+export function vaultIsCurrent(vault: VaultKeyMaterial): boolean {
+  return readVaultKeys() === vault;
+}
+
 if (typeof window !== 'undefined') {
   subscribeVaultKeys(() => {
     if (readVaultKeys() !== cachedFor) {
@@ -58,15 +70,20 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/**
+ * A key from the cache, or opened and cached. Opening reads the vault's private
+ * key across awaits, so it runs under a lease: a lock that lands meanwhile
+ * waits for it, and one that landed before refuses it outright.
+ */
 function cached(vault: VaultKeyMaterial, id: string, open: () => Promise<Bytes>): Promise<Bytes> {
   if (cachedFor !== vault) {
     wipeCache();
     cachedFor = vault;
   }
   const hit = cache.get(id);
-  if (hit) return Promise.resolve(hit);
-  return open().then((key) => {
-    if (cachedFor === vault) cache.set(id, key);
+  if (hit) return Promise.resolve(new Uint8Array(hit));
+  return withVaultKeys(vault, open).then((key) => {
+    if (cachedFor === vault) cache.set(id, new Uint8Array(key));
     return key;
   });
 }
@@ -78,7 +95,7 @@ export function forgetKey(id: string): void {
   cache.delete(id);
 }
 
-/** Forgets every cached key. */
+/** Forgets every cached key. Keys callers hold are their own copies, and stay whole. */
 export function forgetAllKeys(): void {
   wipeCache();
 }
@@ -149,12 +166,16 @@ export async function pageKey(
             : null;
       if (sealed === null) throw new Error('This page is under a notebook key that is gone.');
       const nk = await notebookKey(vault, sealed, page.notebookKeyVersion);
-      return unwrapPageKey({
-        notebookKey: nk,
-        notebookKeyVersion: page.notebookKeyVersion,
-        page: { pageId: page.id, keyVersion: page.keyVersion },
-        blob: page.wrappedKey,
-      });
+      try {
+        return await unwrapPageKey({
+          notebookKey: nk,
+          notebookKeyVersion: page.notebookKeyVersion,
+          page: { pageId: page.id, keyVersion: page.keyVersion },
+          blob: page.wrappedKey,
+        });
+      } finally {
+        zeroize(nk);
+      }
     }
     const sealedKey = page.grant?.sealedKey;
     if (!sealedKey) throw new Error('This page has not been shared with your current vault yet.');
@@ -248,6 +269,28 @@ export function fileIdsIn(doc: NoteDoc): string[] {
   return [...ids];
 }
 
+/**
+ * A body without its pictures and files, for a copy saved as a new page: a
+ * file belongs to the page it was uploaded to, and would show broken anywhere
+ * else. Answers the body and how many blocks were left out.
+ */
+export function withoutFiles(doc: NoteDoc): { doc: NoteDoc; removed: number } {
+  let removed = 0;
+  const strip = (node: NoteDoc): NoteDoc => {
+    if (!node.content) return node;
+    const content = node.content.flatMap((child) =>
+      child.type === 'secureImage' || child.type === 'attachment' ? [] : [strip(child)],
+    );
+    const here = node.content.length - content.length;
+    removed += here;
+    // Files are blocks, so their parent holds blocks — a document, a cell, a
+    // list item — and one left empty takes an empty paragraph to stay valid.
+    if (here > 0 && content.length === 0) content.push({ type: 'paragraph' });
+    return { ...node, content };
+  };
+  return { doc: strip(doc), removed };
+}
+
 /* ── New pages ─────────────────────────────────────────────────────────────── */
 
 export interface NewPageMaterial {
@@ -295,7 +338,7 @@ export async function newPage(params: {
       notebookKeyVersion: params.notebook.keyVersion,
       page,
       pageKey: key,
-    });
+    }).finally(() => zeroize(nk));
     return {
       pageKey: key,
       body: { ...common, wrappedKey, notebookKeyVersion: params.notebook.keyVersion },

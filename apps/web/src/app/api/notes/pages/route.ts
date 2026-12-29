@@ -30,6 +30,12 @@ export const POST = authenticatedRoute(async ({ request, principal, services }) 
   const limits = await personalNoteLimits(services.db, notes.userId);
   await services.db
     .transaction(async (tx) => {
+      // Again, locked: a re-key finishing while this request ran would drop
+      // the generation the page key is wrapped under, and the page with it.
+      const current = await findNotebook(tx, notes.userId, { lock: true });
+      if (current?.keyVersion !== body.notebookKeyVersion) {
+        throw errors.conflict('Your notebook was given a new key. Reload and try again.');
+      }
       await requirePageCapacity(tx, notes.space, limits, 1);
       await insertNotePage(tx, notes.space, {
         id: body.id,

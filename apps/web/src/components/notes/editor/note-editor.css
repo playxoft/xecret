@@ -187,9 +187,18 @@
   transition-delay: 450ms;
 }
 
+/*
+ * Shown: with the page's reveal toggle; when tapped in a read-only view; and in
+ * the editor while the caret is inside the hidden words, which `secret-mark.ts`
+ * marks with a decoration. The decoration's span is drawn inside the mark's, so
+ * the rule reaches the blurred mark through `:has()` — a filter on the outer
+ * span cannot be undone from inside it.
+ */
 .note-reveal .note-secret,
-.ProseMirror-focused .note-secret:focus-within,
-.note-secret.is-revealed {
+.note-secret.is-revealed,
+.note-secret.note-secret-revealed,
+.note-secret:has(.note-secret-revealed),
+.note-secret-revealed .note-secret {
   filter: none;
 }
 

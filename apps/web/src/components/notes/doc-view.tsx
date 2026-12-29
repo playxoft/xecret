@@ -4,6 +4,7 @@ import { Fragment, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
+import { RASTER_IMAGE_TYPES } from './files';
 import { formatBytes } from './image-processing';
 import type { FileRef } from './notes-crypto';
 import type { NoteDoc } from './types';
@@ -193,7 +194,9 @@ function ImageBlock({ node, load }: { node: NoteDoc; load: DocViewProps['load'] 
   const ref = refOf(node);
   const fileId = ref?.fileId;
   const key = ref?.key;
-  const mime = typeof node.attrs?.['mime'] === 'string' ? node.attrs['mime'] : 'image/webp';
+  // Shown as a raster image whatever type the body claims for it.
+  const claimed = typeof node.attrs?.['mime'] === 'string' ? node.attrs['mime'] : 'image/webp';
+  const mime = RASTER_IMAGE_TYPES.has(claimed) ? claimed : 'image/webp';
   const caption = typeof node.attrs?.['caption'] === 'string' ? node.attrs['caption'] : '';
 
   useEffect(() => {
@@ -243,14 +246,21 @@ function AttachmentBlock({ node, load }: { node: NoteDoc; load: DocViewProps['lo
   const mime =
     typeof node.attrs?.['mime'] === 'string' ? node.attrs['mime'] : 'application/octet-stream';
 
+  const [failed, setFailed] = useState(false);
+
   async function download(): Promise<void> {
     if (!load || !ref) return;
-    const url = URL.createObjectURL(await load(ref, mime));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    setFailed(false);
+    try {
+      const url = URL.createObjectURL(await load(ref, mime));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = name;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      setFailed(true);
+    }
   }
 
   return (
@@ -258,7 +268,9 @@ function AttachmentBlock({ node, load }: { node: NoteDoc; load: DocViewProps['lo
       <span aria-hidden>📎</span>
       <div className="min-w-0 flex-1">
         <div className="text-fg truncate text-sm font-medium">{name}</div>
-        <div className="text-fg-subtle text-xs">{formatBytes(size)}</div>
+        <div className="text-fg-subtle text-xs">
+          {failed ? 'Could not be downloaded' : formatBytes(size)}
+        </div>
       </div>
       {load && ref ? (
         <button

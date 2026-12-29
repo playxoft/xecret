@@ -55,18 +55,9 @@ export function blockCommands(context: BlockCommandContext): BlockCommand[] {
       label: 'Hidden text',
       keywords: 'secret password code mask blur private',
       hint: 'Blurred until you mean to see it',
-      run: (editor) => {
-        const { empty } = editor.state.selection;
-        if (empty) {
-          editor
-            .chain()
-            .focus()
-            .insertContent({ type: 'text', text: 'hidden', marks: [{ type: 'secret' }] })
-            .run();
-        } else {
-          editor.chain().focus().toggleSecret().run();
-        }
-      },
+      // With words selected, hides them; with none, hides what is typed next,
+      // until Hide is pressed again.
+      run: (editor) => editor.chain().focus().toggleSecret().run(),
     },
     {
       id: 'todo',

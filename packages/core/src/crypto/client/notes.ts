@@ -382,15 +382,27 @@ export const MAX_NOTE_SHARE_BYTES = 20 * 1024 * 1024;
 export interface ShareSecrets {
   /** The payload's AES-256-GCM key. Never leaves the browser. */
   key: Bytes;
-  /** Presented to the server to open the link; the server stores its SHA-256. */
+  /**
+   * The link verifier: what proves the opener holds the whole link. Derived from
+   * the fragment's secret alone. The server stores its SHA-256 and refuses a
+   * wrong one at no cost to the link, so an id without its fragment can neither
+   * open the link nor use it up.
+   */
   verifier: Bytes;
+  /**
+   * The passcode verifier, for a link with a passcode: the same branch over the
+   * secret and the passcode together. Only somebody who already holds the whole
+   * link can be wrong about it, so the server counts its failures, and the fifth
+   * ends the link.
+   */
+  passcodeVerifier: Bytes | null;
 }
 
 /**
- * Derives a share link's payload key and open verifier from the secret in its
+ * Derives a share link's payload key and verifiers from the secret in its
  * fragment and, when the link has one, the passcode's 32-byte Argon2id output.
- * Two sibling HKDF branches of one input, so the verifier the server sees says
- * nothing about the key it never sees.
+ * Sibling HKDF branches, so nothing the server sees says anything about the key
+ * it never sees.
  */
 export async function deriveShareSecrets(params: {
   secret: Bytes;
@@ -400,17 +412,20 @@ export async function deriveShareSecrets(params: {
   const withPasscode = params.passcodeKey !== null && params.passcodeKey !== undefined;
   if (withPasscode) assertKey(params.passcodeKey!, 'A passcode key');
 
-  const ikm = new Uint8Array(NOTE_KEY_BYTES * (withPasscode ? 2 : 1));
-  ikm.set(params.secret, 0);
-  if (withPasscode) ikm.set(params.passcodeKey!, NOTE_KEY_BYTES);
+  const full = new Uint8Array(NOTE_KEY_BYTES * (withPasscode ? 2 : 1));
+  full.set(params.secret, 0);
+  if (withPasscode) full.set(params.passcodeKey!, NOTE_KEY_BYTES);
   try {
-    const [key, verifier] = await Promise.all([
-      deriveKey({ ikm, info: HKDF_INFO.shareLinkKey }),
-      deriveKey({ ikm, info: HKDF_INFO.shareLinkVerifier }),
+    const [key, verifier, passcodeVerifier] = await Promise.all([
+      deriveKey({ ikm: full, info: HKDF_INFO.shareLinkKey }),
+      deriveKey({ ikm: params.secret, info: HKDF_INFO.shareLinkVerifier }),
+      withPasscode
+        ? deriveKey({ ikm: full, info: HKDF_INFO.shareLinkVerifier })
+        : Promise.resolve(null),
     ]);
-    return { key, verifier };
+    return { key, verifier, passcodeVerifier };
   } finally {
-    ikm.fill(0);
+    full.fill(0);
   }
 }
 

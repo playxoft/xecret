@@ -9,6 +9,7 @@ import {
   zeroize,
 } from '@xecret/core/crypto/client';
 import type { Bytes } from '@xecret/core/crypto/client';
+import { withVaultKeys } from '@/components/vault/key-store';
 import type { VaultKeyMaterial } from '@/components/vault/key-store';
 import * as notesApi from './notes-api';
 import {
@@ -71,10 +72,14 @@ export async function switchToRecoverable(
   notebook: NotebookWire,
 ): Promise<void> {
   const key = await notebookKey(vault, notebook.sealedKey, notebook.keyVersion);
-  await notesApi.makeRecoverable({
-    keyVersion: notebook.keyVersion,
-    notebookKey: toBase64Url(key),
-  });
+  try {
+    await notesApi.makeRecoverable({
+      keyVersion: notebook.keyVersion,
+      notebookKey: toBase64Url(key),
+    });
+  } finally {
+    zeroize(key);
+  }
 }
 
 /** Progress through a re-key: pages moved out of pages to move. */
@@ -127,12 +132,15 @@ async function moveRemainingPages(
   );
   if (waiting.length === 0) return;
 
-  const oldKey = await openNotebookKey({
-    ownerPrivateKey: vault.encPrivateKey,
-    userId: vault.userId,
-    keyVersion: previous.keyVersion,
-    blob: previous.sealedKey,
-  });
+  // Opened under a lease: it reads the vault's private key across an await.
+  const oldKey = await withVaultKeys(vault, () =>
+    openNotebookKey({
+      ownerPrivateKey: vault.encPrivateKey,
+      userId: vault.userId,
+      keyVersion: previous.keyVersion,
+      blob: previous.sealedKey,
+    }),
+  );
   const newKey = await notebookKey(vault, notebook.sealedKey, notebook.keyVersion);
 
   try {
@@ -145,6 +153,7 @@ async function moveRemainingPages(
     }
   } finally {
     zeroize(oldKey);
+    zeroize(newKey);
   }
 }
 
@@ -171,6 +180,9 @@ async function rekeyOnePage(
     await notesApi.rekeyPersonalPage(page.id, {
       fromNotebookKeyVersion: fromVersion,
       toNotebookKeyVersion: toVersion,
+      // The revision just read: a save made meanwhile in another tab is
+      // refused here, not overwritten, and the page is moved on the next pass.
+      expectedRevision: page.revision,
       wrappedKey: await wrapPageKey({
         notebookKey: newNotebookKey,
         notebookKeyVersion: toVersion,
@@ -274,6 +286,9 @@ export async function rekeyOrgPage(params: {
 
   await notesApi.rekeyOrgPage(params.orgId, params.page.id, {
     fromKeyVersion: params.page.keyVersion,
+    // The revision the title and body were read at: a save made since is
+    // refused rather than lost under the new key.
+    expectedRevision: params.page.revision,
     encTitle: await encryptTitle(freshKey, nextPage, title),
     encBody: await encryptBody(freshKey, nextPage, body),
     grants: sealed,

@@ -1,24 +1,21 @@
 'use client';
 
 import type { Editor } from '@tiptap/core';
-import Highlight from '@tiptap/extension-highlight';
-import { TaskItem, TaskList } from '@tiptap/extension-list';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
-import { Color, TextStyle } from '@tiptap/extension-text-style';
-import { Placeholder } from '@tiptap/extensions';
+import { Fragment, Slice } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
-import StarterKit from '@tiptap/starter-kit';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import type { NoteDoc } from '../types';
 import { blockCommands, filterCommands } from './commands';
 import type { BlockCommand } from './commands';
-import { Attachment, FileLoaderContext, SecureImage } from './file-nodes';
+import { buildExtensions } from './extensions';
+import { FileLoaderContext } from './file-nodes';
 import type { FileLoader } from './file-nodes';
-import { SecretMark } from './secret-mark';
+import { scheduleClipboardClear } from './clipboard';
 import './note-editor.css';
 
 /**
@@ -67,45 +64,46 @@ interface SlashState {
   left: number;
 }
 
-/** How long a copied secret stays on the clipboard. */
-const CLIPBOARD_CLEAR_MS = 30_000;
-
 const PROSE_ATTRIBUTES = { class: 'note-prose', 'aria-label': 'Page content', spellcheck: 'true' };
 
-/** The editor's schema and behaviour: the same for every page, built once per editor. */
-function buildExtensions() {
-  return [
-    StarterKit.configure({
-      heading: { levels: [1, 2, 3] },
-      link: {
-        openOnClick: false,
-        autolink: true,
-        defaultProtocol: 'https',
-        protocols: ['http', 'https', 'mailto'],
-        HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: '_blank' },
-        // http, https and mailto, and nothing else: no `javascript:`, no
-        // `data:`, and no scheme a pasted page might smuggle in.
-        isAllowedUri: (url, context) =>
-          Boolean(context.defaultValidate(url)) && /^(https?:\/\/|mailto:)/i.test(url),
-      },
-    }),
-    Placeholder.configure({
-      placeholder: ({ node }) =>
-        node.type.name === 'heading' ? 'Heading' : 'Write something, or type / for options',
-    }),
-    TaskList,
-    TaskItem.configure({ nested: true }),
-    Table.configure({ resizable: false }),
-    TableRow,
-    TableHeader,
-    TableCell,
-    TextStyle,
-    Color,
-    Highlight.configure({ multicolor: false }),
-    SecretMark,
-    SecureImage,
-    Attachment,
-  ];
+const FILE_NODES = new Set(['secureImage', 'attachment']);
+
+/**
+ * A pasted slice without the pictures and files it carries from another page.
+ * A file belongs to the page it was uploaded to — its object is fetched through
+ * that page, and kept or purged by that page's saves — so one pasted into
+ * another page would show as broken, and break for good when the first page let
+ * it go. Answers the slice, and whether anything was left out.
+ */
+function withoutForeignFiles(slice: Slice, known: ReadonlySet<string>): [Slice, boolean] {
+  let dropped = false;
+  const filter = (fragment: Fragment): Fragment => {
+    const kept: ProseMirrorNode[] = [];
+    fragment.forEach((node) => {
+      if (FILE_NODES.has(node.type.name)) {
+        const fileId = node.attrs['fileId'];
+        if (typeof fileId !== 'string' || !known.has(fileId)) {
+          dropped = true;
+          return;
+        }
+      }
+      kept.push(node.copy(filter(node.content)));
+    });
+    return Fragment.fromArray(kept);
+  };
+  const content = filter(slice.content);
+  return dropped ? [new Slice(content, slice.openStart, slice.openEnd), true] : [slice, false];
+}
+
+/** Every file id a document shows. */
+function fileIdsOf(doc: ProseMirrorNode): string[] {
+  const ids: string[] = [];
+  doc.descendants((node) => {
+    if (FILE_NODES.has(node.type.name) && typeof node.attrs['fileId'] === 'string') {
+      ids.push(node.attrs['fileId']);
+    }
+  });
+  return ids;
 }
 
 /** Uploads files, encrypted, and puts a block for each where they were dropped or pasted. */
@@ -163,9 +161,18 @@ export function NoteEditor({
     editor?.setEditable(editable);
   }, [editor, editable]);
 
+  // Every file this editor has shown — what it opened with and what was added
+  // since — so a picture cut and pasted back on this page is still its own, and
+  // one pasted from another page is not.
+  const seenFiles = useRef(new Set<string>());
+
   useEffect(() => {
     if (!editor) return;
-    const changed = () => onChange(editor.getJSON() as NoteDoc);
+    for (const id of fileIdsOf(editor.state.doc)) seenFiles.current.add(id);
+    const changed = () => {
+      for (const id of fileIdsOf(editor.state.doc)) seenFiles.current.add(id);
+      onChange(editor.getJSON() as NoteDoc);
+    };
     editor.on('update', changed);
     return () => {
       editor.off('update', changed);
@@ -245,6 +252,15 @@ export function NoteEditor({
     editor.setOptions({
       editorProps: {
         attributes: PROSE_ATTRIBUTES,
+        transformPasted: (slice) => {
+          const [cleaned, dropped] = withoutForeignFiles(slice, seenFiles.current);
+          if (dropped) {
+            onError(
+              'Pictures and files can’t be copied from one page to another yet. Add them again on this page.',
+            );
+          }
+          return cleaned;
+        },
         handlePaste: (_view, event) => {
           const list = Array.from(event.clipboardData?.files ?? []);
           if (list.length === 0) return false;
@@ -315,12 +331,14 @@ export function NoteEditor({
           <div
             role="listbox"
             aria-label="Insert a block"
+            aria-activedescendant={`${inputId}-slash-${activeIndex}`}
             className="border-line bg-surface fixed z-50 max-h-80 w-72 overflow-y-auto rounded-lg border p-1 shadow-lg"
             style={{ top: slash.top, left: slash.left }}
           >
             {slashItems.map((command, index) => (
               <button
                 key={command.id}
+                id={`${inputId}-slash-${index}`}
                 type="button"
                 role="option"
                 aria-selected={index === activeIndex}
@@ -733,25 +751,4 @@ function SelectionMenu({
       </ToolButton>
     </div>
   );
-}
-
-let clearTimer: number | null = null;
-
-/**
- * Clears the clipboard half a minute after a copy, if it still holds what was
- * copied. Best effort, and said to be: a browser lets a page write the
- * clipboard only while it has focus, and reading it back to compare needs a
- * permission most people never grant — so when the check cannot be made, the
- * clipboard is cleared only if this tab is focused at the time.
- */
-export function scheduleClipboardClear(copied: string): void {
-  if (clearTimer !== null) window.clearTimeout(clearTimer);
-  clearTimer = window.setTimeout(() => {
-    clearTimer = null;
-    if (!document.hasFocus()) return;
-    void navigator.clipboard
-      .readText()
-      .then((now) => (now === copied ? navigator.clipboard.writeText('') : undefined))
-      .catch(() => navigator.clipboard.writeText('').catch(() => undefined));
-  }, CLIPBOARD_CLEAR_MS);
 }

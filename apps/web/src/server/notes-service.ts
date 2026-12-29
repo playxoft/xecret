@@ -17,6 +17,7 @@ import {
   orgPagesToReseal,
   ownedOrganizationEntitlementRows,
   pruneNoteVersions,
+  referencedNoteFileIds,
   resealNotebook,
   resealNotePageGrant,
   entitlementsFromRow,
@@ -310,9 +311,9 @@ export async function keepVersionIfDue(
   page: NotePageRecord,
   limits: NoteLimits,
   userId: string,
-): Promise<void> {
+): Promise<string | null> {
   const last = await latestNoteVersionAt(tx, page.id);
-  if (last !== null && Date.now() - last.getTime() < NOTE_VERSION_INTERVAL_MS) return;
+  if (last !== null && Date.now() - last.getTime() < NOTE_VERSION_INTERVAL_MS) return null;
 
   const id = uuidv7();
   const snapshot = new TextEncoder().encode(
@@ -322,7 +323,8 @@ export async function keepVersionIfDue(
       encBody: new TextDecoder().decode(page.encBody),
     }),
   );
-  await putNoteObject(services, noteObjectKey('version', id), snapshot);
+  const key = noteObjectKey('version', id);
+  await putNoteObject(services, key, snapshot);
   await insertNoteVersion(tx, {
     id,
     pageId: page.id,
@@ -330,8 +332,14 @@ export async function keepVersionIfDue(
     revision: page.revision,
     sizeBytes: snapshot.byteLength,
     createdBy: userId,
+    // The pictures this version shows stay while it does, so restoring it
+    // brings them back rather than a page of broken images.
+    fileIds: await referencedNoteFileIds(tx, page.id),
   });
   await pruneNoteVersions(tx, page.id, limits.versionsRetained);
+  // Answered so the caller can delete the object if its transaction rolls back
+  // — otherwise an object nothing points at stays in the bucket for ever.
+  return key;
 }
 
 /* ── Escrow ────────────────────────────────────────────────────────────────── */

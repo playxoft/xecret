@@ -179,7 +179,11 @@ NFC-normalised UTF-8 JSON under the page key, bounded at `MAX_NOTE_TITLE_BYTES` 
 `MAX_NOTE_BODY_BYTES` (640 KiB) of plaintext, which `crypto/client/notes.ts` exports with the
 blob bounds derived from them exactly as `MAX_SECRET_BLOB_LENGTH` is. A page's earlier versions
 are the stored title and body ciphertext copied as they were, so they need no type of their own:
-they open under the page key of their `keyVersion`, and a re-key deletes them.
+they open under the page key of their `keyVersion`, and a re-key deletes them. Each version
+records the file ids its body named (`note_versions.file_ids`), and a file a retained version
+still names is kept, so restoring a version never brings back a broken picture. A save names the
+`keyVersion` its blobs are under, and the server refuses one that is not the page's current
+generation: a body under a retired key is one nobody can open.
 
 Types 19 and 20 are the only artifacts in this specification stored as **bytes rather than an
 `xk2.` string**, because they are measured in megabytes against a paid quota and base64url would
@@ -189,9 +193,19 @@ magic or shorter than 32 bytes. A file's key is a fresh random 32 bytes per file
 the file's id in the page body that shows it, so re-keying a page never touches its pictures.
 A one-time link's key is derived from a 32-byte secret that travels only in the link's URL
 fragment, followed, when the link has a passcode, by the passcode's 32-byte Argon2id output at
-`DEVICE_PIN_KDF_PARAMS` under a 16-byte salt stored with the link; the sibling branch
-`xecret.v2.share-link-verifier` of the same input yields the value a recipient presents to open
-the link, whose SHA-256 is all the server stores (§3.3).
+`DEVICE_PIN_KDF_PARAMS` under a 16-byte salt stored with the link. Two verifiers come from the
+sibling branch `xecret.v2.share-link-verifier`, and the server stores only the SHA-256 of each
+(§3.3):
+
+- the **link verifier**, `HKDF(secret, "xecret.v2.share-link-verifier")`, from the fragment's
+  secret alone. It proves the opener holds the whole link. A wrong one is refused and **not
+  counted**: somebody holding a link's id without its fragment can neither open it nor use it up.
+- the **passcode verifier**, `HKDF(secret ‖ passcodeKey, "xecret.v2.share-link-verifier")`, for a
+  link with a passcode. Only somebody who already presented the right link verifier can be wrong
+  about it, so the server counts its failures, and the fifth deletes the payload.
+
+The two are distinct values of one branch because their inputs differ in length and content;
+neither says anything about the payload key, whose info string is different.
 
 **A recoverable notebook** additionally has its NK escrowed under the Root KEK — v1, not v2:
 `AES-256-GCM(rootKey, NK)` with AAD `xecret.aad.v1.user-escrow|notebook-key|<userId>|<keyVersion>`
@@ -319,7 +333,7 @@ appear here**, and every string is written exactly as shown, ASCII, no trailing 
 | `xecret.v2.invite-key` | invite fragment seed (16B, §10) | empty | 32 | The invite keypair's X25519 private scalar |
 | `xecret.v2.override-key` | the member's own X25519 private scalar (32B) | empty | 32 | The AES-256-GCM key of that member's **personal overrides** (blob type 13) |
 | `xecret.v2.share-link-key` | a link's 32-byte fragment secret, then the passcode's 32-byte Argon2id output when it has one (32B or 64B) | empty | 32 | The AES-256-GCM key of a one-time link's payload (blob type 20) |
-| `xecret.v2.share-link-verifier` | the same input as `share-link-key` | empty | 32 | The verifier a recipient presents to open a link; the server stores its SHA-256 |
+| `xecret.v2.share-link-verifier` | the link's 32-byte fragment secret alone (the link verifier); and, for a link with a passcode, the same input as `share-link-key` (the passcode verifier) | empty | 32 | The two verifiers a recipient presents to open a link (§2.2); the server stores the SHA-256 of each, and counts failures of the passcode verifier only |
 | *(the blob's full AAD string)* | X25519 shared secret (32B) | `ephemeralPub ‖ recipientPub` (64B) | 32 | AES-256-GCM key for one sealed box (§5) |
 
 Two branches from `SK` (the wrap key and the verifier) is the reason `SK` is HKDF input

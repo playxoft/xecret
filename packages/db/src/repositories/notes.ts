@@ -10,7 +10,6 @@ import {
   lt,
   ne,
   notInArray,
-  or,
   sql,
   sum,
 } from 'drizzle-orm';
@@ -78,12 +77,15 @@ export interface EscrowColumns {
   keyVersion: number;
 }
 
-export async function findNotebook(exec: Executor, userId: string): Promise<NotebookRecord | null> {
-  const [row] = await exec
-    .select()
-    .from(noteNotebooks)
-    .where(eq(noteNotebooks.userId, userId))
-    .limit(1);
+export async function findNotebook(
+  exec: Executor,
+  userId: string,
+  options: { lock?: boolean } = {},
+): Promise<NotebookRecord | null> {
+  // Locked for share by a page being created, so a re-key cannot finish — and
+  // drop the generation the new page is wrapped under — before it commits.
+  const query = exec.select().from(noteNotebooks).where(eq(noteNotebooks.userId, userId)).limit(1);
+  const [row] = await (options.lock ? query.for('share') : query);
   return row ?? null;
 }
 
@@ -338,6 +340,10 @@ export async function saveNoteOrgSettings(
   },
 ): Promise<{ settings: NoteOrgSettingsRecord; becamePrivate: boolean }> {
   return exec.transaction(async (tx) => {
+    // Under the notebook's lock, which every page create and re-key also takes,
+    // so none of them can decide to escrow on a "recoverable" this switch is
+    // about to retire — and then land after it.
+    await lockNoteSpace(tx, { kind: 'org', orgId: input.orgId, userId: input.updatedBy });
     const [before] = await tx
       .select({ recoveryMode: noteOrgSettings.recoveryMode })
       .from(noteOrgSettings)
@@ -369,6 +375,21 @@ export async function saveNoteOrgSettings(
     }
     return { settings: settings!, becamePrivate };
   });
+}
+
+/**
+ * Whether an organisation keeps its notes recoverable *now*, read under the
+ * notebook's lock. Every write that would store an escrow copy asks this inside
+ * its own transaction and drops the copy on "private", so a switch to private
+ * that committed a moment earlier is never undone.
+ */
+export async function orgKeepsEscrow(exec: Executor, orgId: string): Promise<boolean> {
+  const [row] = await exec
+    .select({ recoveryMode: noteOrgSettings.recoveryMode })
+    .from(noteOrgSettings)
+    .where(eq(noteOrgSettings.orgId, orgId))
+    .limit(1);
+  return row?.recoveryMode === 'recoverable';
 }
 
 /* ── Pages ─────────────────────────────────────────────────────────────────── */
@@ -559,11 +580,11 @@ export async function countLiveNotePages(exec: Executor, space: NoteSpace): Prom
 }
 
 /**
- * Bytes of files a space holds — the `noteStorageMb` count. Every file a page
- * names counts, the Trash's included, because a restored page brings its
- * pictures back; so does an upload not yet saved into a page, for its first
- * hour, so a burst of uploads cannot slip past the quota before the save that
- * names them. A file taken out of a page stops counting at once.
+ * Bytes of files a space holds — the `noteStorageMb` count. Every stored file
+ * counts until it is deleted: the Trash's, because a restored page brings its
+ * pictures back, and an upload no page names yet, or names no longer, until the
+ * purge removes it a day later. Counting less would let a person upload past
+ * the quota, wait for the uploads to stop counting, then name them all.
  */
 export async function noteStorageBytes(exec: Executor, space: NoteSpace): Promise<number> {
   const owner =
@@ -573,15 +594,7 @@ export async function noteStorageBytes(exec: Executor, space: NoteSpace): Promis
   const [row] = await exec
     .select({ total: sum(noteFiles.sizeBytes).mapWith(Number) })
     .from(noteFiles)
-    .where(
-      and(
-        owner,
-        or(
-          eq(noteFiles.referenced, true),
-          sql`${noteFiles.createdAt} > now() - interval '1 hour' and ${noteFiles.unreferencedSince} = ${noteFiles.createdAt}`,
-        ),
-      ),
-    );
+    .where(owner);
   return row?.total ?? 0;
 }
 
@@ -624,6 +637,10 @@ export async function insertNotePage(
 ): Promise<void> {
   await exec.transaction(async (tx) => {
     if (page.parentId !== null) await requireParentInSpace(tx, space, page.parentId, null);
+    const escrow =
+      space.kind === 'org' && page.escrow && (await orgKeepsEscrow(tx, space.orgId))
+        ? page.escrow
+        : null;
 
     const inserted = await tx
       .insert(notePages)
@@ -638,9 +655,9 @@ export async function insertNotePage(
         encBody: page.encBody,
         wrappedKey: space.kind === 'personal' ? (page.wrappedKey ?? null) : null,
         notebookKeyVersion: space.kind === 'personal' ? (page.notebookKeyVersion ?? null) : null,
-        escrowCiphertext: page.escrow?.ciphertext ?? null,
-        escrowIv: page.escrow?.iv ?? null,
-        escrowKeyVersion: page.escrow?.keyVersion ?? null,
+        escrowCiphertext: escrow?.ciphertext ?? null,
+        escrowIv: escrow?.iv ?? null,
+        escrowKeyVersion: escrow?.keyVersion ?? null,
       })
       .onConflictDoNothing({ target: notePages.id })
       .returning({ id: notePages.id });
@@ -665,6 +682,10 @@ export async function insertNotePage(
  * Refuses a parent that is not a live page of the same space, or — when moving
  * `pageId` — one inside `pageId`'s own subtree, which would detach both from
  * the tree in a cycle.
+ *
+ * In an organisation the caller must also be able to edit the parent. Putting a
+ * page under another is a change to the other's place in the tree, and a page
+ * under a page somebody manages is one they could otherwise move to the Trash.
  */
 async function requireParentInSpace(
   exec: Executor,
@@ -672,10 +693,22 @@ async function requireParentInSpace(
   parentId: string,
   pageId: string | null,
 ): Promise<void> {
+  const editable =
+    space.kind === 'org'
+      ? [
+          sql`exists (
+            select 1 from note_page_grants g
+            where g.page_id = ${notePages.id} and g.user_id = ${space.userId}
+              and g.role in ('editor', 'manager')
+          )`,
+        ]
+      : [];
   const [parent] = await exec
     .select({ id: notePages.id })
     .from(notePages)
-    .where(and(eq(notePages.id, parentId), inSpace(space), isNull(notePages.deletedAt)))
+    .where(
+      and(eq(notePages.id, parentId), inSpace(space), isNull(notePages.deletedAt), ...editable),
+    )
     .limit(1);
   if (!parent) throw new RepositoryError('notFound', 'No such parent page.');
   if (pageId === null) return;
@@ -698,6 +731,8 @@ async function requireParentInSpace(
 /** A save of a page's title, body or both, made from `expectedRevision`. */
 export interface NotePageContentChange {
   expectedRevision: number;
+  /** The page-key generation the blobs are encrypted under. Must be the page's. */
+  keyVersion: number;
   encTitle?: Uint8Array | undefined;
   encBody?: Uint8Array | undefined;
 }
@@ -727,6 +762,10 @@ export async function updateNotePageContent(
         inSpace(space),
         isNull(notePages.deletedAt),
         eq(notePages.revision, change.expectedRevision),
+        // Encrypted under the generation the row says it is, or not at all: a
+        // body under an older key would open for nobody, and on a shared page
+        // would open again for whoever lost access.
+        eq(notePages.keyVersion, change.keyVersion),
         // An organisation page due a re-key takes no content until it has one:
         // a member who just lost access may still hold the old key.
         eq(notePages.rekeyDue, false),
@@ -783,17 +822,41 @@ export async function setNotePageFlags(
   if (updated.length === 0) throw new RepositoryError('notFound', 'No such page.');
 }
 
-/** A page and everything beneath it, as ids. Depth-bounded against a corrupt tree. */
+/**
+ * A page and the pages beneath it that a Trash, restore or purge of it reaches,
+ * as ids. Depth-bounded against a corrupt tree.
+ *
+ * In a personal notebook, everything beneath it. In an organisation, only pages
+ * the caller manages, down to the first one they do not: a page beneath that
+ * belongs to whoever manages it, and a manager of the parent — who may never
+ * have seen it — must not be able to delete it by deleting the parent.
+ */
 async function subtreeIds(exec: Executor, space: NoteSpace, pageId: string): Promise<string[]> {
-  const column = sql.raw(space.kind === 'personal' ? 'owner_user_id' : 'org_id');
-  const owner = space.kind === 'personal' ? space.userId : space.orgId;
+  if (space.kind === 'personal') {
+    const result = await exec.execute(sql`
+      with recursive subtree(id, depth) as (
+        select id, 0 from note_pages where id = ${pageId} and owner_user_id = ${space.userId}
+        union all
+        select p.id, s.depth + 1
+        from note_pages p join subtree s on p.parent_id = s.id
+        where s.depth < 64 and p.owner_user_id = ${space.userId}
+      )
+      select id from subtree
+    `);
+    return rowsOf<{ id: string }>(result).map((row) => row.id);
+  }
+
   const result = await exec.execute(sql`
     with recursive subtree(id, depth) as (
-      select id, 0 from note_pages where id = ${pageId} and ${column} = ${owner}
+      select p.id, 0 from note_pages p
+      join note_page_grants g on g.page_id = p.id and g.user_id = ${space.userId} and g.role = 'manager'
+      where p.id = ${pageId} and p.org_id = ${space.orgId}
       union all
       select p.id, s.depth + 1
-      from note_pages p join subtree s on p.parent_id = s.id
-      where s.depth < 64 and p.${column} = ${owner}
+      from note_pages p
+      join subtree s on p.parent_id = s.id
+      join note_page_grants g on g.page_id = p.id and g.user_id = ${space.userId} and g.role = 'manager'
+      where s.depth < 64 and p.org_id = ${space.orgId}
     )
     select id from subtree
   `);
@@ -801,9 +864,12 @@ async function subtreeIds(exec: Executor, space: NoteSpace, pageId: string): Pro
 }
 
 /**
- * Moves a page and every live page beneath it to the Trash, with one shared
- * timestamp — which is what lets a restore bring back exactly that set.
- * Answers how many pages moved; `notFound` when the page is not live.
+ * Moves a page and every live page beneath it that the caller may delete to
+ * the Trash, with one shared timestamp — which is what lets a restore bring
+ * back exactly that set. A live page beneath it that stays (another
+ * manager's, in an organisation) moves to the top level rather than hang under
+ * a page in the Trash. Answers how many pages moved; `notFound` when the page
+ * is not live, or not the caller's to delete.
  */
 export async function trashNotePage(
   exec: Executor,
@@ -822,14 +888,26 @@ export async function trashNotePage(
     if (!moved.some((row) => row.id === pageId)) {
       throw new RepositoryError('notFound', 'No such page.');
     }
+    await tx
+      .update(notePages)
+      .set({ parentId: null })
+      .where(
+        and(
+          inArray(notePages.parentId, ids),
+          notInArray(notePages.id, ids),
+          inSpace(space),
+          isNull(notePages.deletedAt),
+        ),
+      );
     return moved.length;
   });
 }
 
 /**
  * The pages a restore of `pageId` would bring back: it and every page beneath
- * it that went to the Trash at the same moment. Counted before the restore so
- * the plan's ceiling can weigh the whole set.
+ * it that went to the Trash at the same moment, and that the caller may
+ * restore. Counted before the restore so the plan's ceiling can weigh the
+ * whole set.
  */
 export async function pagesRestoredWith(
   exec: Executor,
@@ -843,6 +921,7 @@ export async function pagesRestoredWith(
     .limit(1);
   if (!page?.deletedAt) return [];
   const ids = await subtreeIds(exec, space, pageId);
+  if (ids.length === 0) return [];
   const rows = await exec
     .select({ id: notePages.id })
     .from(notePages)
@@ -880,8 +959,10 @@ export async function restoreNotePage(
 
 /**
  * Deletes a page from the Trash for good, with everything beneath it that is
- * also in the Trash. Its files and versions go by cascade, and their objects
- * are queued for the purge by the triggers. Answers the number deleted.
+ * also in the Trash and the caller's to delete. Its files and versions go by
+ * cascade, and their objects are queued for the purge by the triggers. A page
+ * beneath it that stays loses its parent (the foreign key sets it null) and
+ * sits at the top level. Answers the number deleted.
  */
 export async function purgeNotePage(
   exec: Executor,
@@ -915,6 +996,8 @@ export async function rekeyPersonalPage(
   input: {
     fromNotebookKeyVersion: number;
     toNotebookKeyVersion: number;
+    /** The revision the client read the title and body at; a save since is not overwritten. */
+    expectedRevision: number;
     wrappedKey: Uint8Array;
     encTitle: Uint8Array;
     encBody: Uint8Array;
@@ -936,11 +1019,15 @@ export async function rekeyPersonalPage(
           eq(notePages.id, pageId),
           eq(notePages.ownerUserId, userId),
           eq(notePages.notebookKeyVersion, input.fromNotebookKeyVersion),
+          eq(notePages.revision, input.expectedRevision),
         ),
       )
       .returning({ id: notePages.id });
     if (updated.length === 0) {
-      throw new RepositoryError('conflict', 'This page is not waiting to be re-encrypted.');
+      throw new RepositoryError(
+        'conflict',
+        'This page changed, or is not waiting to be re-encrypted. Try again.',
+      );
     }
     await tx.delete(noteVersions).where(eq(noteVersions.pageId, pageId));
   });
@@ -1035,9 +1122,37 @@ export interface NoteGrantWrite {
 }
 
 /**
+ * Refuses (`conflict`, `vault_changed`) a box claimed to be sealed to a key that
+ * is not the member's current vault key. The client says which key it sealed
+ * to; the server holds the truth, and a grant stored as "current" over a box
+ * nobody can open is a member locked out with nothing saying so.
+ */
+async function requireSealedToCurrent(
+  exec: Executor,
+  grants: readonly { userId: string; sealedTo: Uint8Array }[],
+): Promise<void> {
+  if (grants.length === 0) return;
+  const keys = await exec
+    .select({ userId: userKeys.userId, publicKey: userKeys.encPublicKey })
+    .from(userKeys)
+    .where(inArray(userKeys.userId, [...new Set(grants.map((grant) => grant.userId))]));
+  const byUser = new Map(keys.map((row) => [row.userId, row.publicKey]));
+  for (const grant of grants) {
+    const current = byUser.get(grant.userId);
+    if (!current || !bytesEqual(current, grant.sealedTo)) {
+      throw new RepositoryError(
+        'conflict',
+        'vault_changed: somebody’s vault changed. Reload and try again.',
+      );
+    }
+  }
+}
+
+/**
  * Adds or replaces grants on an organisation page. Every member named must be
- * an active member of the page's organisation (`notFound` otherwise), and the
- * key generation must be the page's current one (`conflict`).
+ * an active member of the page's organisation (`notFound` otherwise), the key
+ * generation must be the page's current one, and every box must be sealed to
+ * the member's current vault key (`conflict`).
  */
 export async function upsertNotePageGrants(
   exec: Executor,
@@ -1073,6 +1188,7 @@ export async function upsertNotePageGrants(
     if (members.length !== new Set(ids).size) {
       throw new RepositoryError('notFound', 'Every person shared with must be a member here.');
     }
+    await requireSealedToCurrent(tx, grants);
 
     for (const grant of grants) {
       await tx
@@ -1093,19 +1209,40 @@ export async function upsertNotePageGrants(
   });
 }
 
-/** Changes a member's role on a page without touching their sealed key. */
+/**
+ * Changes a member's role on a page without touching their sealed key. Refuses
+ * (`conflict`) to demote the page's last manager — checked with every grant on
+ * the page locked, so two managers demoting each other at once cannot both
+ * succeed and leave nobody able to share or delete it.
+ */
 export async function setNotePageGrantRole(
   exec: Executor,
+  orgId: string,
   pageId: string,
   userId: string,
   role: NotePageRole,
 ): Promise<void> {
-  const updated = await exec
-    .update(notePageGrants)
-    .set({ role, updatedAt: sql`now()` })
-    .where(and(eq(notePageGrants.pageId, pageId), eq(notePageGrants.userId, userId)))
-    .returning({ userId: notePageGrants.userId });
-  if (updated.length === 0) throw new RepositoryError('notFound', 'No such grant.');
+  await exec.transaction(async (tx) => {
+    const grants = await tx
+      .select({ userId: notePageGrants.userId, role: notePageGrants.role })
+      .from(notePageGrants)
+      .innerJoin(notePages, eq(notePages.id, notePageGrants.pageId))
+      .where(and(eq(notePageGrants.pageId, pageId), eq(notePages.orgId, orgId)))
+      .for('update', { of: notePageGrants });
+    const target = grants.find((grant) => grant.userId === userId);
+    if (!target) throw new RepositoryError('notFound', 'No such grant.');
+    const managers = grants.filter((grant) => grant.role === 'manager');
+    if (target.role === 'manager' && role !== 'manager' && managers.length === 1) {
+      throw new RepositoryError(
+        'conflict',
+        'A page needs at least one manager. Make somebody else a manager first.',
+      );
+    }
+    await tx
+      .update(notePageGrants)
+      .set({ role, updatedAt: sql`now()` })
+      .where(and(eq(notePageGrants.pageId, pageId), eq(notePageGrants.userId, userId)));
+  });
 }
 
 /**
@@ -1145,8 +1282,14 @@ export async function removeNotePageGrant(
 /**
  * Removes a departing member's grants on every page of an organisation and
  * marks those pages due a re-key. Called in the same transaction as the
- * membership's removal. A page whose only manager leaves passes management to
- * its longest-standing remaining editor, so no page is left unmanageable.
+ * membership's removal.
+ *
+ * A page that was shared with the departing member alone is deleted with its
+ * files and history: nobody left holds its key, nobody could list, open or
+ * delete it, and it would count against the organisation's plan for ever. A
+ * page whose only manager leaves passes management to its longest-standing
+ * remaining editor — or, when only viewers are left, its longest-standing
+ * viewer — so no page is left that nobody can share or delete.
  */
 export async function removeMemberNoteGrants(
   exec: Executor,
@@ -1173,6 +1316,11 @@ export async function removeMemberNoteGrants(
       pageIds.map((id) => sql`${id}`),
       sql`, `,
     );
+    await exec.execute(sql`
+      delete from note_pages p
+      where p.id in (${listed})
+        and not exists (select 1 from note_page_grants g where g.page_id = p.id)
+    `);
     await exec.execute(sql`
       update note_page_grants g set role = 'manager', updated_at = now()
       from (
@@ -1202,6 +1350,8 @@ export async function rekeyOrgPage(
   pageId: string,
   input: {
     fromKeyVersion: number;
+    /** The revision the client read the title and body at. */
+    expectedRevision: number;
     encTitle: Uint8Array;
     encBody: Uint8Array;
     grants: readonly { userId: string; sealedKey: Uint8Array; sealedTo: Uint8Array }[];
@@ -1209,15 +1359,16 @@ export async function rekeyOrgPage(
   },
 ): Promise<number> {
   return exec.transaction(async (tx) => {
+    await lockNoteSpace(tx, { kind: 'org', orgId, userId: '' });
     const [page] = await tx
-      .select({ keyVersion: notePages.keyVersion })
+      .select({ keyVersion: notePages.keyVersion, revision: notePages.revision })
       .from(notePages)
       .where(and(eq(notePages.id, pageId), eq(notePages.orgId, orgId)))
       .for('update')
       .limit(1);
     if (!page) throw new RepositoryError('notFound', 'No such page.');
-    if (page.keyVersion !== input.fromKeyVersion) {
-      throw new RepositoryError('conflict', 'The page was given a new key. Reload and try again.');
+    if (page.keyVersion !== input.fromKeyVersion || page.revision !== input.expectedRevision) {
+      throw new RepositoryError('conflict', 'The page changed. Reload and try again.');
     }
 
     const existing = await tx
@@ -1231,6 +1382,8 @@ export async function rekeyOrgPage(
         'Everybody the page is shared with must be given the new key. Reload and try again.',
       );
     }
+    await requireSealedToCurrent(tx, input.grants);
+    const escrow = input.escrow && (await orgKeepsEscrow(tx, orgId)) ? input.escrow : null;
 
     const keyVersion = page.keyVersion + 1;
     await tx
@@ -1241,9 +1394,9 @@ export async function rekeyOrgPage(
         encBody: input.encBody,
         revision: sql`${notePages.revision} + 1`,
         rekeyDue: false,
-        escrowCiphertext: input.escrow?.ciphertext ?? null,
-        escrowIv: input.escrow?.iv ?? null,
-        escrowKeyVersion: input.escrow?.keyVersion ?? null,
+        escrowCiphertext: escrow?.ciphertext ?? null,
+        escrowIv: escrow?.iv ?? null,
+        escrowKeyVersion: escrow?.keyVersion ?? null,
         updatedAt: sql`now()`,
       })
       .where(eq(notePages.id, pageId));
@@ -1263,31 +1416,42 @@ export async function rekeyOrgPage(
   });
 }
 
-/** Stores a page's escrow copy, for the generation it is of. */
+/**
+ * Stores a page's escrow copy, for the generation it is of — only where it has
+ * none, and only while the organisation keeps its notes recoverable. Never an
+ * overwrite: an escrow copy that already exists was made from the page key,
+ * and replacing it with whatever a member sends would let one member plant a
+ * key a later recovery seals to everybody. Answers whether it was stored.
+ */
 export async function setOrgPageEscrow(
   exec: Executor,
   orgId: string,
   pageId: string,
   keyVersion: number,
   escrow: EscrowColumns,
-): Promise<void> {
-  const updated = await exec
-    .update(notePages)
-    .set({
-      escrowCiphertext: escrow.ciphertext,
-      escrowIv: escrow.iv,
-      escrowKeyVersion: escrow.keyVersion,
-    })
-    .where(
-      and(
-        eq(notePages.id, pageId),
-        eq(notePages.orgId, orgId),
-        eq(notePages.keyVersion, keyVersion),
-        eq(notePages.rekeyDue, false),
-      ),
-    )
-    .returning({ id: notePages.id });
-  if (updated.length === 0) throw new RepositoryError('conflict', 'The page changed.');
+): Promise<boolean> {
+  return exec.transaction(async (tx) => {
+    await lockNoteSpace(tx, { kind: 'org', orgId, userId: '' });
+    if (!(await orgKeepsEscrow(tx, orgId))) return false;
+    const updated = await tx
+      .update(notePages)
+      .set({
+        escrowCiphertext: escrow.ciphertext,
+        escrowIv: escrow.iv,
+        escrowKeyVersion: escrow.keyVersion,
+      })
+      .where(
+        and(
+          eq(notePages.id, pageId),
+          eq(notePages.orgId, orgId),
+          eq(notePages.keyVersion, keyVersion),
+          eq(notePages.rekeyDue, false),
+          isNull(notePages.escrowCiphertext),
+        ),
+      )
+      .returning({ id: notePages.id });
+    return updated.length > 0;
+  });
 }
 
 /** The escrow copies of every organisation page a member holds a grant on but cannot open. */
@@ -1472,9 +1636,20 @@ export async function insertNoteVersion(
     revision: number;
     sizeBytes: number;
     createdBy: string;
+    /** The files the page named when this version was taken; kept while it is. */
+    fileIds: readonly string[];
   },
 ): Promise<void> {
-  await exec.insert(noteVersions).values(version);
+  await exec.insert(noteVersions).values({ ...version, fileIds: [...version.fileIds] });
+}
+
+/** The files a page's last save named. */
+export async function referencedNoteFileIds(exec: Executor, pageId: string): Promise<string[]> {
+  const rows = await exec
+    .select({ id: noteFiles.id })
+    .from(noteFiles)
+    .where(and(eq(noteFiles.pageId, pageId), eq(noteFiles.referenced, true)));
+  return rows.map((row) => row.id);
 }
 
 /** Keeps the newest `keep` versions of a page and deletes the rest. */
@@ -1535,6 +1710,11 @@ export async function countLiveShareLinks(exec: Executor, userId: string): Promi
   return row?.total ?? 0;
 }
 
+/**
+ * Records a link before its payload is stored. `conflict` when the id is taken:
+ * nothing about another person's link — its row or its payload — is touched by
+ * an attempt to reuse its id.
+ */
 export async function insertShareLink(
   exec: Executor,
   link: {
@@ -1545,18 +1725,47 @@ export async function insertShareLink(
     sizeBytes: number;
     passcodeSalt: Uint8Array | null;
     openVerifierHash: Uint8Array;
+    passcodeVerifierHash: Uint8Array | null;
     maxViews: number;
     expiresAt: Date;
   },
 ): Promise<void> {
-  await exec.insert(noteShareLinks).values(link);
+  const inserted = await exec
+    .insert(noteShareLinks)
+    .values(link)
+    .onConflictDoNothing({ target: noteShareLinks.id })
+    .returning({ id: noteShareLinks.id });
+  if (inserted.length === 0) throw new RepositoryError('conflict', 'That link id is taken.');
+}
+
+/** Marks a link's payload gone without it having been opened — its upload failed. */
+export async function abandonShareLink(exec: Executor, id: string): Promise<void> {
+  await exec
+    .update(noteShareLinks)
+    .set({ revokedAt: sql`now()`, payloadDeletedAt: sql`now()` })
+    .where(eq(noteShareLinks.id, id));
+}
+
+/** Bytes of payload a person's links hold in storage right now. */
+export async function liveShareLinkBytes(exec: Executor, userId: string): Promise<number> {
+  const [row] = await exec
+    .select({ total: sum(noteShareLinks.sizeBytes).mapWith(Number) })
+    .from(noteShareLinks)
+    .where(and(eq(noteShareLinks.createdBy, userId), isNull(noteShareLinks.payloadDeletedAt)));
+  return row?.total ?? 0;
+}
+
+/** Queues one R2 object for the purge, when deleting it now failed. */
+export async function queueNoteObjectDeletion(exec: Executor, objectKey: string): Promise<void> {
+  await exec.insert(noteObjectDeletions).values({ objectKey }).onConflictDoNothing();
 }
 
 /** Wrong verifiers a link tolerates before it is used up for good. */
 export const MAX_SHARE_OPEN_FAILURES = 5;
 
 /**
- * Counts a wrong verifier — a mistyped passcode, almost always — and, at the
+ * Counts a wrong passcode — from somebody who holds the link whole, fragment
+ * and all, since only they can present the right link verifier — and, at the
  * fifth, ends the link: somebody guessing passcodes against it is the one
  * person it must never open for. Answers the attempts left, `0` when this one
  * ended it.
@@ -1683,9 +1892,20 @@ export async function purgeNotesData(exec: Executor, now: Date): Promise<NotePur
     .where(and(isNotNull(notePages.deletedAt), lt(notePages.deletedAt, trashCutoff)))
     .returning({ id: notePages.id });
 
+  // A file no save names any more, unless a kept version of its page still
+  // shows it: restoring that version must bring the picture back with it.
   const unreferenced = await exec
     .delete(noteFiles)
-    .where(and(eq(noteFiles.referenced, false), lt(noteFiles.unreferencedSince, graceCutoff)))
+    .where(
+      and(
+        eq(noteFiles.referenced, false),
+        lt(noteFiles.unreferencedSince, graceCutoff),
+        sql`not exists (
+          select 1 from note_versions v
+          where v.page_id = ${noteFiles.pageId} and ${noteFiles.id} = any(v.file_ids)
+        )`,
+      ),
+    )
     .returning({ id: noteFiles.id });
 
   // An expired link's payload goes now, as does every live link of a deleted

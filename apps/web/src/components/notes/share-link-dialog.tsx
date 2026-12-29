@@ -11,7 +11,6 @@ import {
   toBase64Url,
   zeroize,
 } from '@xecret/core/crypto/client';
-import { errorMessage } from '@/lib/api';
 import { formatAbsoluteTime, formatRelativeTime } from '@/lib/format';
 import {
   Alert,
@@ -37,6 +36,7 @@ import { fileIdsIn } from './notes-crypto';
 import type { FileRef } from './notes-crypto';
 import { formatBytes } from './image-processing';
 import * as notesApi from './notes-api';
+import { notesError } from './notes-errors';
 import { passcodeKey } from './security';
 import type { NoteDoc, NotesTarget, NoteTitle, ShareLinkWire } from './types';
 
@@ -48,10 +48,13 @@ import type { NoteDoc, NotesTarget, NoteTitle, ShareLinkWire } from './types';
  * ── How it stays private ──
  * The page (and its pictures) is encrypted here under a key derived from a
  * random secret that goes in the link's `#` part, which browsers never send to
- * a server. The server stores the encrypted payload and a digest of the open
- * verifier, and deletes the payload the moment its last view is used — or when
+ * a server. The server stores the encrypted payload and digests of two
+ * verifiers — one from the link's secret, one from the secret and the passcode
+ * together — and deletes the payload the moment its last view is used, or when
  * it expires, or is revoked. An optional passcode is mixed into the key too, so
- * a link that leaks on its own (a forwarded chat) opens nothing.
+ * a link that leaks on its own (a forwarded chat) opens nothing. Only wrong
+ * passcodes count towards ending a link: somebody holding the link's id alone
+ * cannot use it up.
  *
  * ── What is shared ──
  * A snapshot of the page as it is now. Later edits do not reach the link.
@@ -142,13 +145,19 @@ export function ShareLinkDialog({
       if (stretched) zeroize(stretched);
       try {
         const object = await encryptSharePayload({ shareKey: secrets.key, shareId, bytes });
-        const verifierHash = new Uint8Array(
-          await crypto.subtle.digest('SHA-256', secrets.verifier),
-        );
+        const digest = async (verifier: Uint8Array) =>
+          toBase64Url(
+            new Uint8Array(
+              await crypto.subtle.digest('SHA-256', verifier as Uint8Array<ArrayBuffer>),
+            ),
+          );
         await notesApi.createShareLink(shareId, object, {
           expiresInHours: Number(hours),
           maxViews: Number(views),
-          verifierHash: toBase64Url(verifierHash),
+          verifierHash: await digest(secrets.verifier),
+          ...(secrets.passcodeVerifier
+            ? { passcodeVerifierHash: await digest(secrets.passcodeVerifier) }
+            : {}),
           pageId,
           ...(target.kind === 'org' ? { orgId: target.orgId } : {}),
           ...(salt ? { passcodeSalt: toBase64Url(salt) } : {}),
@@ -156,6 +165,7 @@ export function ShareLinkDialog({
       } finally {
         zeroize(secrets.key);
         zeroize(secrets.verifier);
+        if (secrets.passcodeVerifier) zeroize(secrets.passcodeVerifier);
       }
       setLink(`${window.location.origin}/share/${shareId}#${toBase64Url(secret)}`);
       void refreshLinks();
@@ -178,11 +188,7 @@ export function ShareLinkDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          {error !== null ? (
-            <Alert tone="danger">
-              {error instanceof Error ? error.message : errorMessage(error)}
-            </Alert>
-          ) : null}
+          {error !== null ? <Alert tone="danger">{notesError(error)}</Alert> : null}
 
           {link ? (
             <div className="space-y-3">

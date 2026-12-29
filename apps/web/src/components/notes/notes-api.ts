@@ -135,7 +135,14 @@ export function getPage(target: NotesTarget, pageId: string) {
 export function savePage(
   target: NotesTarget,
   pageId: string,
-  body: { expectedRevision: number; encTitle?: string; encBody?: string; fileIds?: string[] },
+  body: {
+    expectedRevision: number;
+    /** The page-key generation the blobs are encrypted under; a re-key since is refused. */
+    keyVersion: number;
+    encTitle?: string;
+    encBody?: string;
+    fileIds?: string[];
+  },
 ) {
   return api.patch<{ revision: number; updatedAt: string }>(pagePath(target, pageId), body);
 }
@@ -269,7 +276,10 @@ export function createShareLink(
   query: {
     expiresInHours: number;
     maxViews: number;
+    /** SHA-256 of the link verifier, from the link's secret alone. */
     verifierHash: string;
+    /** SHA-256 of the passcode verifier, when the link has a passcode. */
+    passcodeVerifierHash?: string;
     pageId?: string;
     orgId?: string;
     passcodeSalt?: string;
@@ -280,6 +290,7 @@ export function createShareLink(
       expiresInHours: String(query.expiresInHours),
       maxViews: String(query.maxViews),
       verifierHash: query.verifierHash,
+      passcodeVerifierHash: query.passcodeVerifierHash,
       pageId: query.pageId,
       orgId: query.orgId,
       passcodeSalt: query.passcodeSalt,

@@ -753,6 +753,7 @@ export type {
 } from './policies';
 
 export {
+  abandonShareLink,
   beginNotebookRekey,
   countLiveNotePages,
   countLiveShareLinks,
@@ -777,6 +778,7 @@ export {
   listNotePages,
   listNoteVersions,
   listShareLinks,
+  liveShareLinkBytes,
   lockNoteSpace,
   makeNotebookRecoverable,
   markNoteFilesReferenced,
@@ -791,14 +793,17 @@ export {
   noteObjectKey,
   noteStorageBytes,
   noteUsageCounts,
+  orgKeepsEscrow,
   orgPagesToReseal,
   ownedOrganizationEntitlementRows,
   pagesRestoredWith,
   pruneNoteVersions,
   purgeNotePage,
   purgeNotesData,
+  queueNoteObjectDeletion,
   rekeyOrgPage,
   recordShareOpenFailure,
+  referencedNoteFileIds,
   rekeyPersonalPage,
   removeMemberNoteGrants,
   removeNotePageGrant,

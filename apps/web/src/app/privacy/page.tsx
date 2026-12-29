@@ -442,8 +442,10 @@ const SECTIONS: readonly LegalSection[] = [
         <>
           <strong className="text-fg font-medium">Secret Notes</strong>: for as long as you keep
           them. A page moved to the Trash is kept there for 30 days, then deleted for good with its
-          pictures and files. A picture or file you add and then remove from a page, or never save,
-          is deleted within about a day and a half. Earlier versions of a page are kept up to your
+          pictures and files. A picture or file you add and never save is deleted within about a day
+          and a half; one you remove from a page is kept while an earlier version of the page still
+          shows it, so restoring that version brings it back, and deleted within about a day and a
+          half of the last such version going. Earlier versions of a page are kept up to your
           plan&rsquo;s number (5 on Free, 100 on Pro, 250 on Team, 1,000 on Enterprise), oldest out
           first, and all of them go when the page gets a new key. Deleting your account deletes your
           notebook within about twelve hours.

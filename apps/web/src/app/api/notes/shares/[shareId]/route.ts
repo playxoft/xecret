@@ -5,11 +5,14 @@ import {
   looksLikeNoteFile,
 } from '@xecret/core/crypto/client';
 import {
+  abandonShareLink,
   countLiveShareLinks,
   findNotePage,
   insertShareLink,
+  liveShareLinkBytes,
   MAX_LIVE_SHARE_LINKS,
   noteObjectKey,
+  queueNoteObjectDeletion,
   revokeShareLink,
 } from '@xecret/db/repositories';
 import { errors } from '@/server/errors';
@@ -18,6 +21,7 @@ import { repositoryAnswer } from '@/server/notes-handlers';
 import { deleteNoteObjects, notesUserId, orgNotes, putNoteObject } from '@/server/notes-service';
 import { authenticatedRoute } from '@/server/route';
 import {
+  MAX_LIVE_SHARE_BYTES,
   SHARE_LINK_MAX_HOURS,
   shareCreateQuerySchema,
   shareIdFromPath,
@@ -30,17 +34,20 @@ import { enforceSecretRateLimit } from '@/server/secrets-service';
  * `PUT` stores the payload — a page's text and pictures, encrypted in the
  * browser under a key derived from the link's fragment (and its passcode, when
  * it has one) — with how many views it allows and when it expires. The query
- * carries `verifierHash`, the SHA-256 of the open verifier: what lets the
- * public open route refuse anybody without the fragment before a view is
- * spent. A link made from an organisation's page needs the organisation to
- * allow links, and the maker to hold a grant on the page.
+ * carries the SHA-256 of the link verifier (`verifierHash`) and, for a link with
+ * a passcode, of the passcode verifier (`passcodeVerifierHash`): what lets the
+ * public open route tell somebody without the fragment from somebody who
+ * mistyped the passcode. A link made from an organisation's page needs the
+ * organisation to allow links, and the maker to hold a grant on the page.
+ *
+ * The row is written first, so an id that is taken is refused before anything
+ * is stored: nothing about another person's link can be touched by trying to
+ * reuse its id.
  *
  * `DELETE` revokes it, and its payload is deleted at once.
  */
 
 type Params = { shareId: string };
-
-const VERIFIER_HASH = /^[A-Za-z0-9_-]{43}$/;
 
 export const PUT = authenticatedRoute<Params>(
   async ({ request, params, principal, services, audit, record }) => {
@@ -49,12 +56,12 @@ export const PUT = authenticatedRoute<Params>(
     const shareId = shareIdFromPath(params.shareId);
     const query = parseQuery(request, shareCreateQuerySchema);
 
-    const verifierHash = new URL(request.url).searchParams.get('verifierHash') ?? '';
-    if (!VERIFIER_HASH.test(verifierHash)) throw errors.badRequest('verifierHash is required.');
-
     const hours = Number(query.expiresInHours);
     if (!Number.isInteger(hours) || hours < 1 || hours > SHARE_LINK_MAX_HOURS) {
       throw errors.badRequest(`A link lasts between 1 hour and ${SHARE_LINK_MAX_HOURS / 24} days.`);
+    }
+    if ((query.passcodeSalt === undefined) !== (query.passcodeVerifierHash === undefined)) {
+      throw errors.badRequest('A passcode comes with its salt and its verifier, or neither.');
     }
 
     // Where the shared page came from: an organisation's notebook answers to
@@ -65,18 +72,12 @@ export const PUT = authenticatedRoute<Params>(
       if (notes.settings?.allowShareLinks === false) {
         throw errors.forbidden('This organisation does not allow one-time links from its notes.');
       }
-      if (query.pageId === undefined)
+      if (query.pageId === undefined) {
         throw errors.badRequest('A link from an organisation names its page.');
+      }
       const page = await findNotePage(services.db, notes.space, query.pageId);
       if (!page) throw errors.notFound('no such page');
       orgId = notes.space.orgId;
-      record(
-        audit(orgId).success(
-          'note.share_link_created',
-          { type: 'note_share_link', id: shareId },
-          {},
-        ),
-      );
     } else if (query.pageId !== undefined) {
       const page = await findNotePage(services.db, { kind: 'personal', userId }, query.pageId);
       if (!page) throw errors.notFound('no such page');
@@ -92,25 +93,42 @@ export const PUT = authenticatedRoute<Params>(
     if (bytes.byteLength <= NOTE_FILE_OVERHEAD_BYTES || !looksLikeNoteFile(bytes)) {
       throw errors.badRequest('That is not an encrypted share payload.');
     }
-
-    await putNoteObject(services, noteObjectKey('share', shareId), bytes);
-    try {
-      await insertShareLink(services.db, {
-        id: shareId,
-        createdBy: userId,
-        orgId,
-        pageId: query.pageId ?? null,
-        sizeBytes: bytes.byteLength,
-        passcodeSalt: query.passcodeSalt === undefined ? null : fromBase64Url(query.passcodeSalt),
-        openVerifierHash: fromBase64Url(verifierHash),
-        maxViews: query.maxViews === undefined ? 1 : Number(query.maxViews),
-        expiresAt: new Date(Date.now() + hours * 3_600_000),
-      });
-    } catch (cause) {
-      await deleteNoteObjects(services, [noteObjectKey('share', shareId)]);
-      repositoryAnswer(cause);
+    if ((await liveShareLinkBytes(services.db, userId)) + bytes.byteLength > MAX_LIVE_SHARE_BYTES) {
+      throw errors.conflict(
+        'Your links waiting to be opened hold too much already. Revoke some, or share a page with fewer pictures.',
+      );
     }
 
+    await insertShareLink(services.db, {
+      id: shareId,
+      createdBy: userId,
+      orgId,
+      pageId: query.pageId ?? null,
+      sizeBytes: bytes.byteLength,
+      passcodeSalt: query.passcodeSalt === undefined ? null : fromBase64Url(query.passcodeSalt),
+      openVerifierHash: fromBase64Url(query.verifierHash),
+      passcodeVerifierHash:
+        query.passcodeVerifierHash === undefined ? null : fromBase64Url(query.passcodeVerifierHash),
+      maxViews: query.maxViews === undefined ? 1 : Number(query.maxViews),
+      expiresAt: new Date(Date.now() + hours * 3_600_000),
+    }).catch(repositoryAnswer);
+
+    try {
+      await putNoteObject(services, noteObjectKey('share', shareId), bytes);
+    } catch (cause) {
+      await abandonShareLink(services.db, shareId);
+      throw cause;
+    }
+
+    if (orgId !== null) {
+      record(
+        audit(orgId).success(
+          'note.share_link_created',
+          { type: 'note_share_link', id: shareId },
+          {},
+        ),
+      );
+    }
     return json({ link: { id: shareId } }, { status: 201 });
   },
 );
@@ -121,6 +139,7 @@ export const DELETE = authenticatedRoute<Params>(async ({ params, principal, ser
   const shareId = shareIdFromPath(params.shareId);
   const revoked = await revokeShareLink(services.db, userId, shareId);
   if (!revoked) throw errors.notFound('no such live link');
-  await deleteNoteObjects(services, [noteObjectKey('share', shareId)]);
+  const key = noteObjectKey('share', shareId);
+  await deleteNoteObjects(services, [key]).catch(() => queueNoteObjectDeletion(services.db, key));
   return json({ revoked: true });
 });

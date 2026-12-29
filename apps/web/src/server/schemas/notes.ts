@@ -146,6 +146,8 @@ export const orgPageCreateSchema = z.strictObject({
 export const pageUpdateSchema = z.union([
   z.strictObject({
     expectedRevision: version,
+    /** The page-key generation the blobs are encrypted under. */
+    keyVersion: version,
     encTitle: z.optional(titleBlob),
     encBody: z.optional(bodyBlob),
     /** Every file the saved body names. Required with a body. */
@@ -158,6 +160,7 @@ export const pageUpdateSchema = z.union([
 export const personalPageRekeySchema = z.strictObject({
   fromNotebookKeyVersion: version,
   toNotebookKeyVersion: version,
+  expectedRevision: version,
   wrappedKey: wrappedKeyBlob,
   encTitle: titleBlob,
   encBody: bodyBlob,
@@ -165,6 +168,7 @@ export const personalPageRekeySchema = z.strictObject({
 
 export const orgPageRekeySchema = z.strictObject({
   fromKeyVersion: version,
+  expectedRevision: version,
   encTitle: titleBlob,
   encBody: bodyBlob,
   grants: z
@@ -229,6 +233,17 @@ export const shareCreateQuerySchema = z.object({
         z.length(22, 'A passcode salt is 16 bytes, base64url encoded.'),
       ),
   ),
+  verifierHash: key32,
+  passcodeVerifierHash: z.optional(key32),
+});
+
+/** The most payload one person's live links may hold in storage at once. */
+export const MAX_LIVE_SHARE_BYTES = 100 * 1024 * 1024;
+
+/** Opening a link: the link verifier, and the passcode verifier when it has a passcode. */
+export const shareOpenSchema = z.strictObject({
+  verifier: key32,
+  passcodeVerifier: z.optional(key32),
 });
 
 /* ── Responses ─────────────────────────────────────────────────────────────── */

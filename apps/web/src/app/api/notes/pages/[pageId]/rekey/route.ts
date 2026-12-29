@@ -33,6 +33,7 @@ export const POST = authenticatedRoute<{ pageId: string }>(
     await rekeyPersonalPage(services.db, notes.userId, pageIdFromPath(params.pageId), {
       fromNotebookKeyVersion: body.fromNotebookKeyVersion,
       toNotebookKeyVersion: body.toNotebookKeyVersion,
+      expectedRevision: body.expectedRevision,
       wrappedKey: encodeBlob(body.wrappedKey),
       encTitle: encodeBlob(body.encTitle),
       encBody: encodeBlob(body.encBody),

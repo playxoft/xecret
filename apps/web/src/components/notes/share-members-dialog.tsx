@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type { Bytes } from '@xecret/core/crypto/client';
-import { errorMessage } from '@/lib/api';
 import {
   Alert,
   Badge,
@@ -25,6 +24,7 @@ import {
   useToast,
 } from '@/components/ui';
 import * as notesApi from './notes-api';
+import { notesError } from './notes-errors';
 import { sealPageFor } from './notes-crypto';
 import type { GrantWire, NotePageRole, PageWire, ShareCandidate } from './types';
 
@@ -144,7 +144,7 @@ export function ShareMembersDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          {error !== null ? <Alert tone="danger">{errorMessage(error)}</Alert> : null}
+          {error !== null ? <Alert tone="danger">{notesError(error)}</Alert> : null}
           {page.rekeyDue ? (
             <Alert tone="warning">
               Someone lost access to this page. It gets a new key the next time someone who can edit

@@ -10,7 +10,7 @@ import {
   toBase64Url,
 } from '@xecret/core/crypto/client';
 import type { Bytes } from '@xecret/core/crypto/client';
-import { errorMessage, isApiError } from '@/lib/api';
+import { isApiError } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import {
   Alert,
@@ -29,12 +29,13 @@ import {
   UnsavedChangesGuard,
   useToast,
 } from '@/components/ui';
-import { readVaultKeys, subscribeVaultKeys } from '@/components/vault/key-store';
+import { readVaultKeys, subscribeVaultKeys, VaultLockedError } from '@/components/vault/key-store';
 import type { VaultKeyMaterial } from '@/components/vault/key-store';
 import type { NoteEditorFiles } from './editor/note-editor';
 import { toMarkdown } from './doc-markdown';
 import { DocView } from './doc-view';
 import { saveBlob } from './export';
+import { inertBlob } from './files';
 import { formatBytes, isImageFile, prepareImage } from './image-processing';
 import * as notesApi from './notes-api';
 import {
@@ -47,15 +48,19 @@ import {
   fileIdsIn,
   pageKey,
   rememberPageKey,
+  withoutFiles,
 } from './notes-crypto';
 import type { FileRef } from './notes-crypto';
+import { notesError, refusalReason } from './notes-errors';
 import { rekeyOrgPage } from './notebook-modes';
+import { markRelockPassed, relockPassed } from './relock';
 import { verifyPassphrase } from './security';
 import { HistoryDialog } from './history-dialog';
+import { MovePageDialog } from './move-page-dialog';
 import { ShareLinkDialog } from './share-link-dialog';
 import { ShareMembersDialog } from './share-members-dialog';
 import type { Notebook } from './use-notebook';
-import type { NoteDoc, NotePageItem, NoteTitle, PageWire } from './types';
+import type { NoteDoc, NotePageItem, NoteTitle, PageWire, PersonalListResponse } from './types';
 
 /**
  * One open page: its title and emoji, the editor, and everything a page does
@@ -64,9 +69,23 @@ import type { NoteDoc, NotePageItem, NoteTitle, PageWire } from './types';
  *
  * ── Saving ──
  * Every change saves itself a moment after typing stops, encrypted here first.
- * A save names the revision it was made from; if the page was saved somewhere
- * else since — another tab, another device — the server refuses, and the page
- * says so with three ways forward rather than quietly overwriting either side.
+ * A save names the revision it was made from and the key generation it is
+ * encrypted under; if the page was saved somewhere else since — another tab,
+ * another device — or given a new key, the server refuses, and the page says
+ * so with three ways forward rather than quietly overwriting either side.
+ *
+ * What a save reads lives in refs, not state: the page and its key (`live`),
+ * what is on screen (`latest`), and a count of changes made against changes
+ * saved. A save in flight when more typing arrives goes again straight after,
+ * and the page reads "saved" only once nothing newer is waiting. Leaving the
+ * page — opening another, closing the tab — saves what is pending at once
+ * instead of dropping it with the timer.
+ *
+ * ── Keys ──
+ * The page holds its key in its own array, a copy of the cache's (see
+ * `notes-crypto.ts`), so nothing that empties the cache can turn it to zeros
+ * under a save. It is dropped with the page, not overwritten. A save after the
+ * vault locks is refused: a lock means no key is used again until an unlock.
  */
 
 const NoteEditor = dynamic(
@@ -83,8 +102,8 @@ const NoteEditor = dynamic(
 
 const SAVE_DELAY_MS = 1200;
 
-/** Pages unlocked by passphrase in this tab, until the vault locks. */
-const relockPassed = new Set<string>();
+/** How many new keys one save gives its page before giving up — a member removed mid-way. */
+const MAX_RENEWALS = 2;
 
 type SaveState =
   | { kind: 'saved'; at: string }
@@ -108,6 +127,20 @@ export interface NotePageProps {
   onToggleReveal: () => void;
 }
 
+/** The page changed, or was given a new key, somewhere else since it was opened here. */
+class ChangedElsewhere extends Error {
+  constructor() {
+    super('This page was changed somewhere else since you opened it.');
+    this.name = 'ChangedElsewhere';
+  }
+}
+
+function isChangedElsewhere(cause: unknown): boolean {
+  if (cause instanceof ChangedElsewhere) return true;
+  if (!isApiError(cause) || cause.code !== 'conflict') return false;
+  return refusalReason(cause) === 'key_changed' || /changed somewhere else/.test(cause.message);
+}
+
 /**
  * Decrypted files, by id, for as long as the vault is open: a picture scrolled
  * past and back, or opened again from the history, is not fetched and
@@ -119,10 +152,7 @@ const DECRYPTED_FILES_KEPT = 60;
 
 if (typeof window !== 'undefined') {
   subscribeVaultKeys(() => {
-    if (readVaultKeys() === null) {
-      decryptedFiles.clear();
-      relockPassed.clear();
-    }
+    if (readVaultKeys() === null) decryptedFiles.clear();
   });
 }
 
@@ -133,6 +163,25 @@ function keepDecrypted(fileId: string, blob: Blob): void {
     const oldest = decryptedFiles.keys().next().value;
     if (oldest === undefined) break;
     decryptedFiles.delete(oldest);
+  }
+}
+
+/**
+ * A page's key at whatever generation it has now. A personal page re-keyed
+ * since this screen listed the notebook may be under a notebook generation the
+ * listing does not know yet, so a miss reads the notebook again.
+ */
+async function openKeyFor(
+  notebook: Notebook,
+  vault: VaultKeyMaterial,
+  page: PageWire,
+): Promise<Bytes> {
+  try {
+    return await pageKey(vault, page, notebook.notebook);
+  } catch (cause) {
+    if (notebook.target.kind !== 'personal') throw cause;
+    const listing = await notesApi.listAll<PersonalListResponse>({ kind: 'personal' }, false);
+    return pageKey(vault, page, listing.notebook);
   }
 }
 
@@ -149,7 +198,7 @@ async function fetchOpened(
 ): Promise<Opened> {
   const { target } = notebook;
   let { page } = await notesApi.getPage(target, pageId);
-  let key = await pageKey(vault, page, notebook.notebook);
+  let key = await openKeyFor(notebook, vault, page);
 
   if (target.kind === 'org' && page.rekeyDue && page.grant?.role !== 'viewer') {
     const fresh = await rekeyOrgPage({
@@ -161,7 +210,7 @@ async function fetchOpened(
     });
     ({ page } = await notesApi.getPage(target, pageId));
     rememberPageKey(vault, page.id, page.keyVersion, fresh);
-    key = await pageKey(vault, page, notebook.notebook);
+    key = fresh;
   } else if (
     target.kind === 'org' &&
     notebook.settings?.recoveryMode === 'recoverable' &&
@@ -194,27 +243,46 @@ export function NotePage({
   const { vault, target, setLocalTitle, createPage, reload } = notebook;
   const { toast } = useToast();
   const [opened, setOpened] = useState<Opened | null>(null);
+  // Bumped whenever the page's content is replaced from outside the editor —
+  // opened, "Use theirs", a version restored — so the editor starts again from
+  // it. The editor reads its content once, when it is made.
+  const [epoch, setEpoch] = useState(0);
   const [loadError, setLoadError] = useState<unknown>(null);
-  const [gate, setGate] = useState(item.wire.relock && !relockPassed.has(item.wire.id));
+  const [gate, setGate] = useState(item.wire.relock && !relockPassed(item.wire.id));
   const [save, setSave] = useState<SaveState>({ kind: 'saved', at: item.wire.updatedAt });
-  const [dialog, setDialog] = useState<'history' | 'share' | 'link' | null>(null);
+  const [dialog, setDialog] = useState<'history' | 'share' | 'link' | 'move' | null>(null);
   const [linkDoc, setLinkDoc] = useState<NoteDoc | null>(null);
   const [title, setTitle] = useState<NoteTitle>(item.title);
+
+  /** The page and the key saves go under; swapped in place when the page gets a new key. */
+  const live = useRef<{ page: PageWire; key: Bytes } | null>(null);
+  /** What is on screen, and the revision the server last saved. */
   const latest = useRef<{ title: NoteTitle; doc: NoteDoc; revision: number } | null>(null);
+  /** Changes made, and how many of them are saved: equal means nothing waits. */
+  const edits = useRef(0);
+  const savedEdits = useRef(0);
   const timer = useRef<number | null>(null);
   const saving = useRef(false);
   const queued = useRef(false);
+  /** Set while the conflict choice is on screen: nothing saves until it is made. */
+  const conflicted = useRef(false);
 
   const role = item.wire.grant?.role ?? 'manager';
   const canEdit = target.kind === 'personal' || role !== 'viewer';
   const canManage = target.kind === 'personal' || role === 'manager';
+  const unlocked = vault !== null;
+  const escrowPages = target.kind === 'org' && notebook.settings?.recoveryMode === 'recoverable';
 
   /* ── Open ── */
 
   const apply = useCallback((next: Opened) => {
+    live.current = { page: next.page, key: next.key };
     latest.current = { title: next.title, doc: next.doc, revision: next.page.revision };
+    savedEdits.current = edits.current;
+    conflicted.current = false;
     setTitle(next.title);
     setOpened(next);
+    setEpoch((current) => current + 1);
     setLoadError(null);
     setSave({ kind: 'saved', at: next.page.updatedAt });
   }, []);
@@ -232,11 +300,13 @@ export function NotePage({
     return () => {
       cancelled = true;
     };
-    // The page is opened once per page and key generation; `notebook` changes
-    // identity on every listing refresh and must not reopen — and so discard —
-    // a page being written in.
+    // Opened once per page, and again only after an unlock. `notebook` changes
+    // identity on every listing refresh, the vault's keys on a handoff from
+    // another tab, and the listed key version when this page re-keys itself:
+    // none of them may reopen — and so discard — a page being written in. A
+    // key changed somewhere else surfaces at the next save, as a conflict.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate, vault, item.wire.id, item.wire.keyVersion, apply]);
+  }, [gate, unlocked, item.wire.id, apply]);
 
   const reopen = useCallback(async () => {
     if (vault === null) return;
@@ -249,52 +319,107 @@ export function NotePage({
 
   /* ── Save ── */
 
-  const flush = useCallback(async () => {
-    if (!opened || latest.current === null) return;
+  /**
+   * An organisation page due a new key — somebody lost access to it since it
+   * was opened — takes no saves until it has one. Gives it one here, from the
+   * revision this page was saved at, and swaps the key under the editor
+   * without touching what is being written; the save then goes again. A page
+   * saved or re-keyed by somebody else meanwhile is a conflict instead.
+   */
+  const renewKey = useCallback(
+    async (revision: number): Promise<void> => {
+      const current = live.current;
+      if (target.kind !== 'org' || current === null || vault === null) {
+        throw new ChangedElsewhere();
+      }
+      const { page } = await notesApi.getPage(target, current.page.id);
+      if (page.revision !== revision || page.keyVersion !== current.page.keyVersion) {
+        throw new ChangedElsewhere();
+      }
+      let renewed = page;
+      let key = current.key;
+      if (page.rekeyDue) {
+        key = await rekeyOrgPage({
+          vault,
+          orgId: target.orgId,
+          page,
+          oldKey: current.key,
+          escrow: escrowPages,
+        });
+        ({ page: renewed } = await notesApi.getPage(target, page.id));
+        rememberPageKey(vault, renewed.id, renewed.keyVersion, key);
+      }
+      live.current = { page: renewed, key };
+      if (latest.current) latest.current = { ...latest.current, revision: renewed.revision };
+      setOpened((open) => (open ? { ...open, page: renewed, key } : open));
+    },
+    [target, vault, escrowPages],
+  );
+
+  const flush = useCallback(async (): Promise<void> => {
     if (saving.current) {
       queued.current = true;
       return;
     }
+    if (conflicted.current) return;
     saving.current = true;
-    const context = { pageId: opened.page.id, keyVersion: opened.page.keyVersion };
+    let renewals = 0;
     try {
       // Saves until nothing changed during the last one: an edit made while a
       // save is in flight is saved straight after it, from the new revision.
       do {
         queued.current = false;
-        setSave({ kind: 'saving' });
+        const current = live.current;
         const snapshot = latest.current;
-        if (snapshot === null) break;
+        if (current === null || snapshot === null || edits.current === savedEdits.current) break;
+        if (readVaultKeys() === null) {
+          throw new VaultLockedError(
+            'The vault locked before this page was saved. Unlock it, then press Retry.',
+          );
+        }
+        const mark = edits.current;
+        setSave({ kind: 'saving' });
+        const context = { pageId: current.page.id, keyVersion: current.page.keyVersion };
         const [encTitle, encBody] = await Promise.all([
-          encryptTitle(opened.key, context, snapshot.title),
-          encryptBody(opened.key, context, { v: 1, doc: snapshot.doc }),
+          encryptTitle(current.key, context, snapshot.title),
+          encryptBody(current.key, context, { v: 1, doc: snapshot.doc }),
         ]);
-        const answer = await notesApi.savePage(target, opened.page.id, {
-          expectedRevision: snapshot.revision,
-          encTitle,
-          encBody,
-          fileIds: fileIdsIn(snapshot.doc),
-        });
+        let answer: { revision: number; updatedAt: string };
+        try {
+          answer = await notesApi.savePage(target, current.page.id, {
+            expectedRevision: snapshot.revision,
+            keyVersion: current.page.keyVersion,
+            encTitle,
+            encBody,
+            fileIds: fileIdsIn(snapshot.doc),
+          });
+        } catch (cause) {
+          if (refusalReason(cause) !== 'rekey_due' || renewals >= MAX_RENEWALS) throw cause;
+          renewals += 1;
+          await renewKey(snapshot.revision);
+          queued.current = true;
+          continue;
+        }
         if (latest.current) latest.current = { ...latest.current, revision: answer.revision };
-        setLocalTitle(opened.page.id, snapshot.title);
-        setSave({ kind: 'saved', at: answer.updatedAt });
+        savedEdits.current = mark;
+        setLocalTitle(current.page.id, snapshot.title);
+        if (edits.current === mark) setSave({ kind: 'saved', at: answer.updatedAt });
+        else queued.current = true;
       } while (queued.current);
     } catch (cause) {
-      if (
-        isApiError(cause) &&
-        cause.code === 'conflict' &&
-        /changed somewhere else/.test(cause.message)
-      ) {
+      if (isChangedElsewhere(cause)) {
+        conflicted.current = true;
         setSave({ kind: 'conflict' });
       } else {
-        setSave({ kind: 'error', message: errorMessage(cause) });
+        setSave({ kind: 'error', message: notesError(cause) });
       }
     } finally {
       saving.current = false;
     }
-  }, [opened, target, setLocalTitle]);
+  }, [target, setLocalTitle, renewKey]);
 
   const schedule = useCallback(() => {
+    edits.current += 1;
     setSave((current) => (current.kind === 'conflict' ? current : { kind: 'dirty' }));
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
@@ -303,12 +428,30 @@ export function NotePage({
     }, SAVE_DELAY_MS);
   }, [flush]);
 
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
+  // The latest `flush`, for the save on the way out below, which must not
+  // re-run — and so save early — each time `flush` is made again.
+  const flushRef = useRef(flush);
+  useEffect(() => {
+    flushRef.current = flush;
+  }, [flush]);
+
+  // Leaving the page — another page opened, the notes left, the tab closed —
+  // saves what is pending now, rather than dropping the last second or so of
+  // typing with the timer. The in-flight save finishes after the unmount.
+  useEffect(() => {
+    const saveNow = () => {
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      if (edits.current !== savedEdits.current) void flushRef.current();
+    };
+    window.addEventListener('pagehide', saveNow);
+    return () => {
+      window.removeEventListener('pagehide', saveNow);
+      saveNow();
+    };
+  }, []);
 
   const onDocChange = useCallback(
     (doc: NoteDoc) => {
@@ -329,6 +472,33 @@ export function NotePage({
     [schedule],
   );
 
+  /**
+   * Fresh page details after a grant changed. Removing somebody leaves the page
+   * due a new key; whoever removed them gives it one now, rather than at their
+   * next save, so sharing works again straight away. Held as a save, so an
+   * autosave waits for it instead of racing it to a second new key.
+   */
+  const refreshPage = useCallback(async () => {
+    const current = live.current;
+    if (current === null) return;
+    const answer = await notesApi.getPage(target, current.page.id).catch(() => null);
+    if (answer === null || live.current === null) return;
+    if (answer.page.keyVersion !== live.current.page.keyVersion) return;
+    const page = answer.page;
+    live.current = { ...live.current, page };
+    setOpened((open) => (open ? { ...open, page } : open));
+    if (!page.rekeyDue || !canEdit || saving.current || latest.current === null) return;
+    saving.current = true;
+    try {
+      await renewKey(latest.current.revision);
+    } catch {
+      // Left for the next save, which says what went wrong.
+    } finally {
+      saving.current = false;
+    }
+    if (queued.current) void flushRef.current();
+  }, [target, canEdit, renewKey]);
+
   /* ── Files ── */
 
   const pageIdForFiles = opened?.page.id ?? null;
@@ -340,7 +510,8 @@ export function NotePage({
       if (cached) return cached;
       const object = await notesApi.downloadFile(target, pageId, ref.fileId);
       const bytes = await decryptFile(ref, object);
-      const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime });
+      // The type is the page body's claim; only an inert one reaches the Blob.
+      const blob = inertBlob(bytes, mime);
       keepDecrypted(ref.fileId, blob);
       return blob;
     };
@@ -363,7 +534,7 @@ export function NotePage({
           }
           const { object, key } = await encryptFile(fileId, prepared.bytes, 'image');
           await notesApi.uploadFile(target, pageId, fileId, 'image', object);
-          keepDecrypted(fileId, new Blob([prepared.bytes], { type: prepared.mime }));
+          keepDecrypted(fileId, inertBlob(prepared.bytes, prepared.mime));
           return { fileId, key, mime: prepared.mime, width: 'medium', caption: '' };
         }
         if (file.size > MAX_NOTE_ATTACHMENT_BYTES) {
@@ -393,26 +564,50 @@ export function NotePage({
   /* ── Conflict ── */
 
   async function resolveConflict(choice: 'mine' | 'theirs' | 'both'): Promise<void> {
-    if (!opened || latest.current === null) return;
+    const current = live.current;
     const mine = latest.current;
-    if (choice === 'theirs') {
-      await reopen();
-      return;
+    if (current === null || mine === null || vault === null) return;
+    try {
+      if (choice === 'theirs') {
+        await reopen();
+        return;
+      }
+      if (choice === 'both') {
+        const { doc, removed } = withoutFiles(mine.doc);
+        const id = await createPage({
+          parentId: current.page.parentId,
+          title: { title: `${mine.title.title || 'Untitled'} (my copy)`, icon: mine.title.icon },
+          body: { v: 1, doc },
+        });
+        toast({
+          title: 'Your version was saved as a new page.',
+          ...(removed > 0
+            ? {
+                description:
+                  'Pictures and files stay on the original page. Add them again to the copy if you need them there.',
+              }
+            : {}),
+        });
+        onOpenPage(id);
+        return;
+      }
+      // Keep mine: saved over theirs, under whatever key the page has now — a
+      // re-key somewhere else is opened here and the text encrypted under it.
+      const { page } = await notesApi.getPage(target, current.page.id);
+      const key =
+        page.keyVersion === current.page.keyVersion
+          ? current.key
+          : await openKeyFor(notebook, vault, page);
+      live.current = { page, key };
+      latest.current = { ...mine, revision: page.revision };
+      edits.current += 1;
+      conflicted.current = false;
+      setOpened((open) => (open ? { ...open, page, key } : open));
+      setSave({ kind: 'dirty' });
+      await flush();
+    } catch (cause) {
+      toast({ title: 'That did not work', description: notesError(cause), variant: 'error' });
     }
-    if (choice === 'both') {
-      const id = await createPage({
-        parentId: opened.page.parentId,
-        title: { title: `${mine.title.title || 'Untitled'} (my copy)`, icon: mine.title.icon },
-        body: { v: 1, doc: mine.doc },
-      });
-      toast({ title: 'Your version was saved as a new page.' });
-      onOpenPage(id);
-      return;
-    }
-    const { page } = await notesApi.getPage(target, opened.page.id);
-    latest.current = { ...mine, revision: page.revision };
-    setSave({ kind: 'dirty' });
-    await flush();
   }
 
   /* ── Actions ── */
@@ -423,7 +618,7 @@ export function NotePage({
       if (done) toast({ title: done });
       await reload();
     } catch (cause) {
-      toast({ title: 'That did not work', description: errorMessage(cause), variant: 'error' });
+      toast({ title: 'That did not work', description: notesError(cause), variant: 'error' });
     }
   }
 
@@ -444,7 +639,7 @@ export function NotePage({
         userId={vault?.userId ?? ''}
         title={item.title}
         onPassed={() => {
-          relockPassed.add(item.wire.id);
+          markRelockPassed(item.wire.id);
           setGate(false);
         }}
       />
@@ -455,9 +650,7 @@ export function NotePage({
     return (
       <div className="mx-auto max-w-2xl py-10">
         <Alert tone="danger" title="This page could not be opened">
-          {loadError instanceof Error && !isApiError(loadError)
-            ? loadError.message
-            : errorMessage(loadError)}
+          {notesError(loadError)}
         </Alert>
         <Button className="mt-4" onClick={() => void reopen()}>
           Try again
@@ -474,10 +667,17 @@ export function NotePage({
     );
   }
 
+  const writable = canEdit && save.kind !== 'conflict';
+
   return (
     <article className="mx-auto w-full max-w-3xl px-1 pb-24 sm:px-4">
       <UnsavedChangesGuard
-        when={save.kind === 'dirty' || save.kind === 'saving' || save.kind === 'error'}
+        when={
+          save.kind === 'dirty' ||
+          save.kind === 'saving' ||
+          save.kind === 'error' ||
+          save.kind === 'conflict'
+        }
         description="changes to this page that are not saved yet"
         writing={save.kind === 'saving'}
       />
@@ -531,6 +731,9 @@ export function NotePage({
                     : 'Ask for my passphrase to open'}
                 </DropdownMenuItem>
               ) : null}
+              {canEdit ? (
+                <DropdownMenuItem onSelect={() => setDialog('move')}>Move to…</DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onSelect={() => setDialog('history')}>
                 Page history
               </DropdownMenuItem>
@@ -575,7 +778,10 @@ export function NotePage({
 
       {save.kind === 'conflict' ? (
         <Alert tone="warning" title="This page was changed somewhere else" className="mb-4">
-          <p>Someone saved this page in another tab or on another device while you were writing.</p>
+          <p>
+            Someone saved this page in another tab or on another device while you were writing, or
+            it was given a new key.
+          </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button size="sm" variant="primary" onClick={() => void resolveConflict('both')}>
               Keep both
@@ -590,13 +796,13 @@ export function NotePage({
         </Alert>
       ) : null}
 
-      <TitleField title={title} editable={canEdit} onChange={onTitleChange} />
+      <TitleField title={title} editable={writable} onChange={onTitleChange} />
 
       {canEdit ? (
         <NoteEditor
-          key={`${opened.page.id}:${opened.page.keyVersion}`}
+          key={`${opened.page.id}:${epoch}`}
           doc={opened.doc}
-          editable={canEdit && save.kind !== 'conflict'}
+          editable={writable}
           revealSecrets={revealSecrets}
           files={files}
           onChange={onDocChange}
@@ -617,10 +823,11 @@ export function NotePage({
           onRestore={async (doc, restoredTitle) => {
             if (!latest.current) return;
             latest.current = { ...latest.current, doc, title: restoredTitle };
-            setOpened((current) => (current ? { ...current, doc, title: restoredTitle } : current));
+            edits.current += 1;
+            setOpened((open) => (open ? { ...open, doc, title: restoredTitle } : open));
             setTitle(restoredTitle);
+            setEpoch((current) => current + 1);
             await flush();
-            await reopen();
           }}
         />
       ) : null}
@@ -631,7 +838,10 @@ export function NotePage({
           pageKey={opened.key}
           canManage={canManage}
           onClose={() => setDialog(null)}
-          onChanged={() => void reload()}
+          onChanged={() => {
+            void reload();
+            void refreshPage();
+          }}
         />
       ) : null}
       {dialog === 'link' && linkDoc !== null ? (
@@ -642,6 +852,17 @@ export function NotePage({
           doc={linkDoc}
           load={files?.load}
           onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === 'move' ? (
+        <MovePageDialog
+          notebook={notebook}
+          pageId={opened.page.id}
+          onClose={() => setDialog(null)}
+          onMoved={() => {
+            setDialog(null);
+            void reload();
+          }}
         />
       ) : null}
     </article>
@@ -679,6 +900,18 @@ function TitleField({
   onChange: (title: NoteTitle) => void;
 }) {
   const [picking, setPicking] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+
+  // Sized to its text when it opens and whenever the title is replaced — a
+  // version restored, the other side of a conflict — and not only as it is
+  // typed in. Browsers with `field-sizing` do this themselves.
+  useEffect(() => {
+    const element = field.current;
+    if (element === null) return;
+    element.style.height = 'auto';
+    element.style.height = `${element.scrollHeight}px`;
+  }, [title.title]);
+
   return (
     <div className="mb-2">
       <div className="relative">
@@ -721,6 +954,7 @@ function TitleField({
         ) : null}
       </div>
       <textarea
+        ref={field}
         value={title.title}
         readOnly={!editable}
         rows={1}
@@ -728,12 +962,7 @@ function TitleField({
         placeholder="Untitled"
         aria-label="Page title"
         onChange={(event) => onChange({ ...title, title: event.target.value.replace(/\n/g, ' ') })}
-        onInput={(event) => {
-          const element = event.currentTarget;
-          element.style.height = 'auto';
-          element.style.height = `${element.scrollHeight}px`;
-        }}
-        className="text-fg placeholder:text-fg-disabled w-full resize-none overflow-hidden bg-transparent text-3xl leading-tight font-bold outline-none sm:text-4xl"
+        className="text-fg placeholder:text-fg-disabled [field-sizing:content] w-full resize-none overflow-hidden bg-transparent text-3xl leading-tight font-bold outline-none sm:text-4xl"
       />
     </div>
   );

@@ -4,7 +4,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 
-import { errorMessage, isApiError } from '@/lib/api';
+import { isApiError } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { formatRelativeTime } from '@/lib/format';
 import { appPath } from '@/app/(dashboard)/_lib/paths';
@@ -12,6 +12,7 @@ import {
   Alert,
   Button,
   ChevronDownIcon,
+  ConfirmDialog,
   ChevronRightIcon,
   DropdownMenu,
   DropdownMenuContent,
@@ -35,7 +36,9 @@ import { ModeChooser } from './mode-chooser';
 import * as notesApi from './notes-api';
 import { createNotebook, switchToPrivate } from './notebook-modes';
 import { NotePage } from './note-page';
+import { notesError } from './notes-errors';
 import { NotesSettingsDialog } from './notes-settings-dialog';
+import { relockPassed } from './relock';
 import { NOTE_TEMPLATES } from './templates';
 import type { NoteTemplate } from './templates';
 import { useNotebook } from './use-notebook';
@@ -282,7 +285,7 @@ function Body(props: {
       return (
         <div className="mx-auto w-full max-w-xl p-6">
           <Alert tone="danger" title="Your notes could not be loaded">
-            {errorMessage(notebook.status.error)}
+            {notesError(notebook.status.error)}
           </Alert>
           <Button className="mt-4" onClick={() => void notebook.reload()}>
             Try again
@@ -343,7 +346,7 @@ function ChooseScreen({ notebook }: { notebook: Notebook }) {
       </p>
       {error !== null ? (
         <Alert tone="danger" className="mt-4">
-          {errorMessage(error)}
+          {notesError(error)}
         </Alert>
       ) : null}
       <div className="mt-6 flex justify-center">
@@ -404,7 +407,7 @@ function RecoverScreen({ notebook, mode }: { notebook: Notebook; mode: RecoveryM
           </p>
           {error !== null ? (
             <Alert tone="danger" className="mt-4 text-left">
-              {errorMessage(error)}
+              {notesError(error)}
             </Alert>
           ) : null}
           <Button
@@ -448,6 +451,8 @@ function RecoverScreen({ notebook, mode }: { notebook: Notebook; mode: RecoveryM
 
 function StartAgain({ notebook }: { notebook: Notebook }) {
   const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   if (!confirming) {
     return (
       <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
@@ -461,13 +466,27 @@ function StartAgain({ notebook }: { notebook: Notebook }) {
         This deletes every page in your old notebook for good. They cannot be opened by anyone, so
         nothing is lost that could be recovered.
       </p>
+      {failure ? (
+        <Alert tone="danger" className="mt-3">
+          {failure}
+        </Alert>
+      ) : null}
       <div className="mt-3 flex gap-2">
         <Button
           size="sm"
           variant="danger"
+          loading={busy}
           onClick={async () => {
-            await notesApi.deleteNotebook();
-            await notebook.reload();
+            setBusy(true);
+            setFailure(null);
+            try {
+              await notesApi.deleteNotebook();
+              await notebook.reload();
+            } catch (cause) {
+              setFailure(notesError(cause));
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           Delete and start again
@@ -501,6 +520,9 @@ function ReadyScreen({
 }) {
   const { toast } = useToast();
   const [view, setView] = useState<'pages' | 'trash'>('pages');
+  // The Trash shows only while no page is open: opening one — from the
+  // sidebar, a new page, the back button — leaves it, whatever opened it.
+  const trashShown = view === 'trash' && pageId === null;
   const [rekeying, setRekeying] = useState<{ done: number; total: number } | null>(null);
   const resumed = useRef(false);
 
@@ -516,12 +538,29 @@ function ReadyScreen({
       .catch((cause: unknown) =>
         toast({
           title: 'Re-encrypting stopped',
-          description: errorMessage(cause),
+          description: notesError(cause),
           variant: 'error',
         }),
       )
       .finally(() => setRekeying(null));
   }, [notebook, toast]);
+
+  /** Opens a page, or the notebook's home, leaving the Trash. */
+  const showPage = useCallback(
+    (id: string | null) => {
+      setView('pages');
+      openPage(id);
+    },
+    [openPage],
+  );
+
+  const changeView = useCallback(
+    (next: 'pages' | 'trash') => {
+      setView(next);
+      if (next === 'trash') openPage(null);
+    },
+    [openPage],
+  );
 
   const create = useCallback(
     async (template?: NoteTemplate, parentId: string | null = null) => {
@@ -530,19 +569,19 @@ function ReadyScreen({
           parentId,
           ...(template ? { title: template.title, body: template.body } : {}),
         });
-        openPage(id);
+        showPage(id);
       } catch (cause) {
         toast({
           title:
             isApiError(cause) && cause.code === 'plan_limit'
               ? 'Your notebook is full'
               : 'The page could not be created',
-          description: errorMessage(cause),
+          description: notesError(cause),
           variant: 'error',
         });
       }
     },
-    [notebook, openPage, toast],
+    [notebook, showPage, toast],
   );
 
   return (
@@ -550,23 +589,24 @@ function ReadyScreen({
       <aside
         className={cn(
           'border-line bg-canvas-inset w-full shrink-0 border-r md:block md:w-72 print:hidden',
-          showTree || pageId === null ? 'block' : 'hidden',
-          pageId !== null && !showTree && 'md:block',
+          // On a phone, one column at a time: the tree, or what it opened —
+          // a page, or the Trash.
+          showTree || (pageId === null && !trashShown) ? 'block' : 'hidden',
         )}
       >
         <Sidebar
           notebook={notebook}
           pageId={pageId}
-          view={view}
-          onView={setView}
-          openPage={openPage}
+          view={trashShown ? 'trash' : 'pages'}
+          onView={changeView}
+          openPage={showPage}
           create={create}
         />
       </aside>
       <main
         className={cn(
           'min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8',
-          pageId === null && 'hidden md:block',
+          pageId === null && !trashShown && 'hidden md:block',
           showTree && 'hidden md:block',
         )}
       >
@@ -577,14 +617,14 @@ function ReadyScreen({
             open.
           </Alert>
         ) : null}
-        {view === 'trash' ? (
-          <TrashView notebook={notebook} />
+        {trashShown ? (
+          <TrashView notebook={notebook} onBack={() => changeView('pages')} />
         ) : current ? (
           <NotePage
-            key={`${current.wire.id}:${current.wire.keyVersion}`}
+            key={current.wire.id}
             notebook={notebook}
             item={current}
-            onOpenPage={openPage}
+            onOpenPage={showPage}
             revealSecrets={revealSecrets}
             onToggleReveal={onToggleReveal}
           />
@@ -593,7 +633,7 @@ function ReadyScreen({
             This page is not in this notebook, or it is in the Trash.
           </p>
         ) : (
-          <Home notebook={notebook} create={create} openPage={openPage} />
+          <Home notebook={notebook} create={create} openPage={showPage} />
         )}
       </main>
     </div>
@@ -660,8 +700,11 @@ function Sidebar({
     const vault = notebook.vault;
     // The most recently edited first, and a bounded number: every body is a
     // request and a decryption, and search should answer in seconds.
+    // A page that asks for the passphrase is read only once it was opened with
+    // it: search must not be the way round the question.
     const toRead = [...live]
       .filter((page) => !page.locked && !bodies.has(page.wire.id))
+      .filter((page) => !page.wire.relock || relockPassed(page.wire.id))
       .sort((a, b) => b.wire.updatedAt.localeCompare(a.wire.updatedAt))
       .slice(0, 100);
     setSearchingBodies({ done: 0, total: toRead.length });
@@ -693,7 +736,7 @@ function Sidebar({
     } catch (cause) {
       toast({
         title: 'The page could not be moved',
-        description: errorMessage(cause),
+        description: notesError(cause),
         variant: 'error',
       });
     }
@@ -780,6 +823,9 @@ function Sidebar({
             </button>
             <p className="text-fg-subtle px-2 text-xs">
               Search happens on this device. Your pages are never searched on our servers.
+              {live.some((page) => page.wire.relock && !relockPassed(page.wire.id))
+                ? ' Pages that ask for your passphrase are searched once you have opened them.'
+                : ''}
             </p>
           </div>
         ) : (
@@ -826,14 +872,7 @@ function Sidebar({
 
       <button
         type="button"
-        onClick={() => {
-          if (view === 'trash') onView('pages');
-          else {
-            onView('trash');
-            openPage(null);
-            void notebook.loadTrash();
-          }
-        }}
+        onClick={() => onView(view === 'trash' ? 'pages' : 'trash')}
         className={cn(
           'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm',
           view === 'trash'
@@ -949,7 +988,7 @@ function PageRow({
       {onAddInside && canEdit ? (
         <button
           type="button"
-          className="text-fg-subtle hover:text-fg invisible rounded p-0.5 group-hover:visible"
+          className="text-fg-subtle hover:text-fg rounded p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
           onClick={onAddInside}
           aria-label="Add a page inside"
           title="Add a page inside"
@@ -1081,9 +1120,31 @@ function Home({
   );
 }
 
-function TrashView({ notebook }: { notebook: Notebook }) {
+function TrashView({ notebook, onBack }: { notebook: Notebook; onBack: () => void }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<'loading' | 'ready' | { failed: string }>('loading');
+  const [attempt, setAttempt] = useState(0);
+  const [purging, setPurging] = useState<NotePageItem | null>(null);
+
+  // Read when the Trash opens, and again on "Try again". A failed read says so,
+  // rather than showing an empty Trash that is not empty.
+  useEffect(() => {
+    let cancelled = false;
+    notebook
+      .loadTrash()
+      .then(() => {
+        if (!cancelled) setLoaded('ready');
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setLoaded({ failed: notesError(cause) });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Once per opening: `loadTrash` changes identity with every listing refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempt]);
 
   async function run(id: string, action: () => Promise<unknown>, done: string) {
     setBusy(id);
@@ -1092,7 +1153,7 @@ function TrashView({ notebook }: { notebook: Notebook }) {
       toast({ title: done });
       await Promise.all([notebook.loadTrash(), notebook.reload()]);
     } catch (cause) {
-      toast({ title: 'That did not work', description: errorMessage(cause), variant: 'error' });
+      toast({ title: 'That did not work', description: notesError(cause), variant: 'error' });
     } finally {
       setBusy(null);
     }
@@ -1100,12 +1161,34 @@ function TrashView({ notebook }: { notebook: Notebook }) {
 
   return (
     <div className="mx-auto max-w-2xl py-4">
+      <Button variant="ghost" size="sm" className="mb-2 md:hidden" onClick={onBack}>
+        <ChevronRightIcon className="size-4 rotate-180" />
+        Back to pages
+      </Button>
       <h2 className="text-fg text-lg font-semibold">Trash</h2>
       <p className="text-fg-muted mb-4 text-sm">
         Pages stay here for 30 days, then they are deleted for good. Pages in the Trash do not count
         towards your plan.
       </p>
-      {notebook.trash.length === 0 ? (
+      {loaded === 'loading' ? (
+        <div className="text-fg-subtle flex items-center gap-2 text-sm">
+          <Spinner label="Opening the Trash" /> Opening the Trash…
+        </div>
+      ) : typeof loaded === 'object' ? (
+        <Alert tone="danger" title="The Trash could not be opened">
+          <p>{loaded.failed}</p>
+          <Button
+            size="sm"
+            className="mt-3"
+            onClick={() => {
+              setLoaded('loading');
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Try again
+          </Button>
+        </Alert>
+      ) : notebook.trash.length === 0 ? (
         <p className="text-fg-muted text-sm">The Trash is empty.</p>
       ) : (
         <ul className="divide-line border-line divide-y rounded-md border">
@@ -1139,13 +1222,7 @@ function TrashView({ notebook }: { notebook: Notebook }) {
                   size="sm"
                   variant="danger-outline"
                   loading={busy === `purge:${page.wire.id}`}
-                  onClick={() =>
-                    void run(
-                      `purge:${page.wire.id}`,
-                      () => notesApi.purgePage(notebook.target, page.wire.id),
-                      'Deleted for good',
-                    )
-                  }
+                  onClick={() => setPurging(page)}
                 >
                   Delete for good
                 </Button>
@@ -1155,6 +1232,29 @@ function TrashView({ notebook }: { notebook: Notebook }) {
         </ul>
       )}
       {notebook.refreshing ? <Spinner label="Refreshing" /> : null}
+      <ConfirmDialog
+        open={purging !== null}
+        onOpenChange={(open) => {
+          if (!open) setPurging(null);
+        }}
+        title={`Delete “${purging?.title.title || 'Untitled'}” for good?`}
+        description={
+          notebook.target.kind === 'org'
+            ? 'The page and the pages inside it that you manage are deleted now, with their pictures, files and history; pages inside it that others manage move to the top level. This cannot be undone — not by you, and not by xecret.'
+            : 'The page and the pages inside it are deleted now, with their pictures, files and history. This cannot be undone — not by you, and not by xecret.'
+        }
+        confirmLabel="Delete for good"
+        onConfirm={async () => {
+          const page = purging;
+          if (page === null) return;
+          setPurging(null);
+          await run(
+            `purge:${page.wire.id}`,
+            () => notesApi.purgePage(notebook.target, page.wire.id),
+            'Deleted for good',
+          );
+        }}
+      />
     </div>
   );
 }

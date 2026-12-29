@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 
-import { errorMessage } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/format';
 import {
   Alert,
@@ -16,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Input,
   Switch,
   useToast,
 } from '@/components/ui';
@@ -23,7 +23,10 @@ import { exportNotebook, saveBlob } from './export';
 import { MODE_COPY, ModeChooser } from './mode-chooser';
 import * as notesApi from './notes-api';
 import { forgetAllKeys } from './notes-crypto';
+import { notesError } from './notes-errors';
 import { switchToPrivate, switchToRecoverable } from './notebook-modes';
+import { markRelockPassed, relockPassed } from './relock';
+import { verifyPassphrase } from './security';
 import type { Notebook } from './use-notebook';
 import type { RecoveryMode, ShareLinkWire } from './types';
 
@@ -59,6 +62,12 @@ export function NotesSettingsDialog({
   const [confirmPrivate, setConfirmPrivate] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [links, setLinks] = useState<ShareLinkWire[] | null>(null);
+  // Pages that ask for the passphrase and were not opened with it here: the
+  // export asks for it once for all of them, rather than reading them unasked.
+  const guarded = notebook.pages.filter((page) => page.wire.relock && !relockPassed(page.wire.id));
+  const [askingPassphrase, setAskingPassphrase] = useState(false);
+  const [passphrase, setPassphrase] = useState('');
+  const [wrongPassphrase, setWrongPassphrase] = useState(false);
   const canChangeMode = personal || notebook.canManageSettings;
 
   useEffect(() => {
@@ -105,6 +114,22 @@ export function NotesSettingsDialog({
     }
   }
 
+  async function confirmPassphraseThenExport(): Promise<void> {
+    if (notebook.vault === null) return;
+    setWorking(true);
+    setWrongPassphrase(false);
+    const ok = await verifyPassphrase(notebook.vault.userId, passphrase).catch(() => false);
+    setWorking(false);
+    if (!ok) {
+      setWrongPassphrase(true);
+      return;
+    }
+    markRelockPassed(...guarded.map((page) => page.wire.id));
+    setAskingPassphrase(false);
+    setPassphrase('');
+    await runExport();
+  }
+
   async function runExport(): Promise<void> {
     if (notebook.vault === null) return;
     setWorking(true);
@@ -142,11 +167,7 @@ export function NotesSettingsDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-6">
-          {error !== null ? (
-            <Alert tone="danger">
-              {error instanceof Error ? error.message : errorMessage(error)}
-            </Alert>
-          ) : null}
+          {error !== null ? <Alert tone="danger">{notesError(error)}</Alert> : null}
 
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-3">
@@ -230,14 +251,64 @@ export function NotesSettingsDialog({
               beside them. The file is <strong>not encrypted</strong>: anyone who gets it can read
               it.
             </p>
-            <Button
-              onClick={() => void runExport()}
-              disabled={working || notebook.pages.length === 0}
-            >
-              {progress && !confirmPrivate
-                ? `Exporting… ${progress.done} of ${progress.total}`
-                : 'Export all pages'}
-            </Button>
+            {askingPassphrase ? (
+              <form
+                className="border-line space-y-2 rounded-md border p-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void confirmPassphraseThenExport();
+                }}
+              >
+                <p className="text-fg text-sm">
+                  {guarded.length === 1
+                    ? 'One page asks for your vault passphrase before it opens.'
+                    : `${guarded.length} pages ask for your vault passphrase before they open.`}{' '}
+                  Enter it to include them.
+                </p>
+                <Input
+                  type="password"
+                  autoFocus
+                  autoComplete="current-password"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  placeholder="Vault passphrase"
+                  aria-label="Vault passphrase"
+                />
+                {wrongPassphrase ? (
+                  <p className="text-danger-text text-sm">That passphrase is not right.</p>
+                ) : null}
+                <div className="flex gap-2">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={working}
+                    disabled={passphrase === ''}
+                  >
+                    Export
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setAskingPassphrase(false);
+                      setPassphrase('');
+                      setWrongPassphrase(false);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                onClick={() => (guarded.length > 0 ? setAskingPassphrase(true) : void runExport())}
+                disabled={working || notebook.pages.length === 0}
+              >
+                {progress && !confirmPrivate
+                  ? `Exporting… ${progress.done} of ${progress.total}`
+                  : 'Export all pages'}
+              </Button>
+            )}
           </section>
 
           {personal && links && links.length > 0 ? (

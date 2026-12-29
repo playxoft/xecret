@@ -991,20 +991,36 @@ each part could have become, and what stops it:
   marks the page due a re-key; no content is accepted until an editor's browser gives it a new
   key sealed to everyone who keeps access. They keep whatever they read before, as with any
   shared secret.
+- **One member against another** (T3). A page belongs to whoever manages it: deleting a page
+  reaches only the pages beneath it that the deleter also manages, and the rest move to the top
+  level; a page goes under another only for somebody who can edit that other. A re-key is a
+  manager's, unless the page is due one, and every box it writes must be sealed to the member's
+  current vault key, which the server checks, so nobody can lock the others out with keys they
+  cannot open. An escrow copy is taken from an editor only, and never replaces one already kept,
+  so a viewer cannot plant a key for a later recovery to hand out.
 - **Pictures as a leak** (privacy). A phone photo carries GPS and device details; pictures are
   decoded and re-encoded from pixels before encryption, which drops every metadata byte, and
   the editor never accepts a remote `<img>`, so a pasted page cannot plant a tracking pixel.
 - **One-time links** (T1). The payload key derives from a secret in the URL fragment, which
   browsers never send, plus an optional passcode stretched with Argon2id. Opening needs a
-  verifier only the fragment yields, checked before a view is spent, so a crawler or chat
-  preview cannot burn a link, and five wrong passcodes end it. The payload is deleted at its
-  last view, on expiry (at most 30 days) or on revocation. A link forwarded whole, passcode
-  and all, opens for whoever has it: that is what a link is.
-- **Somebody at the unlocked laptop** (T11). The vault's auto-lock applies, decrypted keys and
-  pictures are wiped from memory on lock, hidden text is blurred until hovered, a page can
-  demand the passphrase again, and the notes can blur whenever the window loses focus.
-  Clipboard clearing is best effort: a browser lets a page write the clipboard only while it
-  has focus.
+  verifier only the fragment yields, checked before a view is spent and never counted, so a
+  crawler, a chat preview or somebody holding the link's id alone can neither open it nor use
+  it up. A second verifier covers the passcode; only somebody holding the whole link can be
+  wrong about it, and five wrong passcodes end the link. A link's id is claimed before its
+  payload is stored, so naming somebody else's id stores and deletes nothing. The payload is
+  deleted at its last view, on expiry (at most 30 days) or on revocation. A link forwarded
+  whole, passcode and all, opens for whoever has it: that is what a link is.
+- **A file that runs** (T6). A file's type comes from the page body, which any editor of a
+  shared page writes, and a `blob:` URL carries xecret's origin. Only raster images and PDF are
+  ever given their own type; everything else is handed to the browser as
+  `application/octet-stream`, which it downloads and never renders, so a shared page cannot
+  carry HTML or SVG that runs as xecret.
+- **Somebody at the unlocked laptop** (T11). The vault's auto-lock applies: on lock the key
+  cache is overwritten, decrypted pictures are dropped, and a page saves nothing more. Hidden
+  text is blurred until hovered or until the caret is in it, a page can demand the passphrase
+  again — which search and export ask for too — and the notes can blur whenever the window
+  loses focus. Clipboard clearing is best effort: a browser lets a page write the clipboard
+  only while it has focus.
 
 ---
 
@@ -1062,3 +1078,4 @@ customer's own systems after legitimate secret delivery.
 | 2026-11-22 | not recorded | ADR 0009 reflected in the asset table, T6, T7, T9 and T10: the Root KEK opens only webhook signing secrets and server-mode environments; a dump is an offline Argon2id oracle against passphrases; a Worker or an insider can no longer decrypt end-to-end encrypted values, and their remaining reach is the client code served and the unverified-key trade-offs |
 | 2026-12-24 | not recorded | Calmer read alerts: in T15, the read-alert throttle is one email a day per organisation (was an hour), an IPv4 address is stored and compared as its /24 (a whole address stored before it is matched as its /24 and folded by the scheduled prune after the deploy; migration 0038 rewrites no sighting, since the build before it matches by exact address), and each owner and admin may switch the email off for themselves, which the switch audits and which leaves sightings recorded. |
 | 2026-12-29 | not recorded | Secret Notes: T16 added (end-to-end encrypted pages, titles and files; recoverable notebooks as a chosen exception escrowed under the Root KEK, and what switching to private does and does not undo; body replay; re-key on lost access; picture metadata; one-time links and their verifier) |
+| 2026-12-30 | not recorded | Secret Notes review: in T16, one member against another (deletes reach only pages the deleter manages, re-key by managers unless due, sealed-to keys checked, escrow by editors and never replaced); one-time links with a link verifier that is never counted and a passcode verifier that is, and ids claimed before storage; files that could run handed over as downloads only; what a lock does to an open page |
