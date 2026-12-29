@@ -199,6 +199,18 @@ declare global {
     RL_MUTATION?: RateLimit;
     RL_SLUG_CHECK?: RateLimit;
     RL_CONTACT?: RateLimit;
+
+    /**
+     * Secret Notes' encrypted pictures, attachments, page history and one-time
+     * link payloads (migration 0039): `files/<id>`, `versions/<id>`,
+     * `shares/<id>`. Every object is ciphertext the browser made — nothing in
+     * this bucket is readable without a key this server does not hold — and the
+     * bucket is never public: every read goes through a route that checks who
+     * is asking. `xecret-notes` in production, `xecret-notes-dev` for staging
+     * and local development. Absent means the notes routes that store a file
+     * answer 503; everything else in Secret Notes still works.
+     */
+    NOTES_BUCKET?: R2Bucket;
   }
 }
 

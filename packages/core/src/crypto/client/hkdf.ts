@@ -104,6 +104,17 @@ export const HKDF_INFO = {
    * halves are fixed-width, so the concatenation needs no length prefix.
    */
   shareLinkKey: 'xecret.v2.share-link-key',
+  /**
+   * The same input as `shareLinkKey` → the value a recipient presents to open
+   * the link, whose SHA-256 the server stores.
+   *
+   * A sibling branch, as the unlock verifier is a sibling of the wrap key: the
+   * server compares it before it spends a view, so a link-preview bot, a
+   * crawler or anybody holding the link's id without its fragment cannot use a
+   * one-time link up, and a mistyped passcode costs an attempt rather than the
+   * link. The server holding its digest learns nothing about the payload key.
+   */
+  shareLinkVerifier: 'xecret.v2.share-link-verifier',
 } as const;
 
 export type HkdfInfo = (typeof HKDF_INFO)[keyof typeof HKDF_INFO];

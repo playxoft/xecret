@@ -620,7 +620,7 @@ export async function insertNotePage(
   exec: Executor,
   space: NoteSpace,
   page: NewNotePage,
-  creatorGrant?: { sealedKey: Uint8Array; sealedTo: Uint8Array } | undefined,
+  creatorGrant?: { sealedKey: Uint8Array; sealedTo: Uint8Array },
 ): Promise<void> {
   await exec.transaction(async (tx) => {
     if (page.parentId !== null) await requireParentInSpace(tx, space, page.parentId, null);
@@ -994,6 +994,37 @@ export async function listNotePageGrants(
   }));
 }
 
+/** A member a page could be shared with, and the public key to seal it to. */
+export interface NoteShareCandidate {
+  userId: string;
+  email: string;
+  displayName: string | null;
+  /** Null for a member with no vault yet: nothing can be sealed to them until they make one. */
+  publicKey: Uint8Array | null;
+}
+
+/** Every active member of an organisation, for the share dialog. */
+export async function listNoteShareCandidates(
+  exec: Executor,
+  orgId: string,
+): Promise<NoteShareCandidate[]> {
+  return exec
+    .select({
+      userId: orgMembers.userId,
+      email: users.email,
+      displayName: users.displayName,
+      publicKey: userKeys.encPublicKey,
+    })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.userId))
+    .leftJoin(userKeys, eq(userKeys.userId, orgMembers.userId))
+    .where(
+      and(eq(orgMembers.orgId, orgId), eq(orgMembers.status, 'active'), isNull(users.deletedAt)),
+    )
+    .orderBy(asc(users.email))
+    .limit(1000);
+}
+
 /** A grant as a manager writes it: a member, a role and the page key sealed to them. */
 export interface NoteGrantWrite {
   userId: string;
@@ -1363,6 +1394,15 @@ export async function insertNoteFile(
   if (inserted.length === 0) throw new RepositoryError('conflict', 'That file id is taken.');
 }
 
+/** Forgets an upload whose object never reached R2. The trigger queues the (absent) object. */
+export async function deleteNoteFileRow(
+  exec: Executor,
+  pageId: string,
+  fileId: string,
+): Promise<void> {
+  await exec.delete(noteFiles).where(and(eq(noteFiles.id, fileId), eq(noteFiles.pageId, pageId)));
+}
+
 /** A file on a page, by id. The caller has already found the page in its space. */
 export async function findNoteFile(
   exec: Executor,
@@ -1504,11 +1544,35 @@ export async function insertShareLink(
     pageId: string | null;
     sizeBytes: number;
     passcodeSalt: Uint8Array | null;
+    openVerifierHash: Uint8Array;
     maxViews: number;
     expiresAt: Date;
   },
 ): Promise<void> {
   await exec.insert(noteShareLinks).values(link);
+}
+
+/** Wrong verifiers a link tolerates before it is used up for good. */
+export const MAX_SHARE_OPEN_FAILURES = 5;
+
+/**
+ * Counts a wrong verifier — a mistyped passcode, almost always — and, at the
+ * fifth, ends the link: somebody guessing passcodes against it is the one
+ * person it must never open for. Answers the attempts left, `0` when this one
+ * ended it.
+ */
+export async function recordShareOpenFailure(exec: Executor, id: string): Promise<number> {
+  const [row] = await exec
+    .update(noteShareLinks)
+    .set({
+      failedAttempts: sql`${noteShareLinks.failedAttempts} + 1`,
+      payloadDeletedAt: sql`case when ${noteShareLinks.failedAttempts} + 1 >= ${MAX_SHARE_OPEN_FAILURES} then now() else null end`,
+      revokedAt: sql`case when ${noteShareLinks.failedAttempts} + 1 >= ${MAX_SHARE_OPEN_FAILURES} then now() else ${noteShareLinks.revokedAt} end`,
+    })
+    .where(and(eq(noteShareLinks.id, id), isNull(noteShareLinks.payloadDeletedAt)))
+    .returning({ failedAttempts: noteShareLinks.failedAttempts });
+  if (!row) return 0;
+  return Math.max(0, MAX_SHARE_OPEN_FAILURES - row.failedAttempts);
 }
 
 export async function listShareLinks(

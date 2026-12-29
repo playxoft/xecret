@@ -3,7 +3,15 @@
 import { useMemo } from 'react';
 
 import { appPath } from '../_lib/paths';
-import { BoxIcon, FileTextIcon, SettingsIcon, TerminalIcon, UsersIcon } from '@/components/ui';
+import {
+  BoxIcon,
+  FileTextIcon,
+  LockIcon,
+  NoteIcon,
+  SettingsIcon,
+  TerminalIcon,
+  UsersIcon,
+} from '@/components/ui';
 import type { NavSection } from '@/components/layout';
 import { canAdminister } from './session';
 import type { SessionOrganization } from './session';
@@ -129,6 +137,14 @@ export function dashboardNav({
             ]
           : []),
         {
+          // Secret Notes shared in this organisation: pages encrypted to the
+          // members each one is shared with. Every member may use them.
+          href: appPath.orgNotes(orgId),
+          label: 'Shared notes',
+          icon: <NoteIcon />,
+          shortcut: ['N'],
+        },
+        {
           href: appPath.orgSettings(orgId),
           // Named in full, because another "Settings" exists: the account
           // area behind the avatar menu. Two entries that differ only by
@@ -139,6 +155,19 @@ export function dashboardNav({
           // actually say for this page, and `O` is nobody's mnemonic for
           // "organisation settings".
           shortcut: ['S'],
+        },
+      ],
+    },
+    {
+      // The person's own notebook, the same whichever organisation is open:
+      // it belongs to them, not to the organisation the sidebar describes.
+      label: 'Personal',
+      items: [
+        {
+          href: appPath.notes(),
+          label: 'My notes',
+          icon: <LockIcon />,
+          shortcut: ['Y'],
         },
       ],
     },

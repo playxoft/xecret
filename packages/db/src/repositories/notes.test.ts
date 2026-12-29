@@ -25,6 +25,7 @@ import {
   pagesRestoredWith,
   purgeNotePage,
   purgeNotesData,
+  recordShareOpenFailure,
   rekeyPersonalPage,
   removeMemberNoteGrants,
   removeNotePageGrant,
@@ -508,12 +509,32 @@ describe('a one-time link', () => {
       pageId: null,
       sizeBytes: 10,
       passcodeSalt: null,
+      openVerifierHash: new Uint8Array(32).fill(1),
       maxViews: 2,
       expiresAt: new Date(Date.now() + 3_600_000),
     });
 
     expect(await spendShareView(t.db, id)).toMatchObject({ consumed: false, viewCount: 1 });
     expect(await spendShareView(t.db, id)).toMatchObject({ consumed: true, viewCount: 2 });
+    expect(await spendShareView(t.db, id)).toBeNull();
+  });
+
+  it('ends after five wrong verifiers', async () => {
+    const creator = await user();
+    const id = uuidv7();
+    await insertShareLink(t.db, {
+      id,
+      createdBy: creator,
+      orgId: null,
+      pageId: null,
+      sizeBytes: 10,
+      passcodeSalt: new Uint8Array(16),
+      openVerifierHash: new Uint8Array(32).fill(2),
+      maxViews: 1,
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    for (const left of [4, 3, 2, 1]) expect(await recordShareOpenFailure(t.db, id)).toBe(left);
+    expect(await recordShareOpenFailure(t.db, id)).toBe(0);
     expect(await spendShareView(t.db, id)).toBeNull();
   });
 
@@ -527,6 +548,7 @@ describe('a one-time link', () => {
       pageId: null,
       sizeBytes: 10,
       passcodeSalt: null,
+      openVerifierHash: new Uint8Array(32).fill(1),
       maxViews: 1,
       expiresAt: new Date(Date.now() - 1000),
     });

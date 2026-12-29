@@ -21,6 +21,7 @@ import { sealGrantFor } from '@/components/envkeys/env-keys';
 import { argon2idProvider } from './argon2';
 import { withVaultKeys } from './key-store';
 import type { VaultKeyMaterial } from './key-store';
+import { resealNotebookWithOldKey } from '@/components/notes/notebook-modes';
 
 /**
  * Recovering a reset vault, in the browser (P23).
@@ -198,6 +199,12 @@ export async function buildRestore(params: {
   material: RetainedVaultMaterial;
   oldUserKey: Bytes;
   current: VaultKeyMaterial;
+  /**
+   * Given the old vault's private key before it is wiped — for what else was
+   * sealed to it: a Secret Notes notebook. Its failure never stops the
+   * environments coming back.
+   */
+  withOldPrivateKey?: (oldPrivateKey: Bytes) => Promise<void>;
 }): Promise<{ ukUnlockVerifier: string; grants: RestoredGrantBody[]; unopened: string[] }> {
   const { material, current } = params;
   let oldPrivateKey: Bytes | null = null;
@@ -256,6 +263,10 @@ export async function buildRestore(params: {
       }
     }
 
+    if (params.withOldPrivateKey) {
+      await params.withOldPrivateKey(oldPrivateKey).catch(() => undefined);
+    }
+
     return { ukUnlockVerifier, grants, unopened };
   } finally {
     if (oldPrivateKey !== null) zeroize(oldPrivateKey);
@@ -293,6 +304,11 @@ export async function recoverRetainedVault(params: {
         material,
         oldUserKey,
         current: params.current,
+        // A private Secret Notes notebook comes back with the old vault: its
+        // key, sealed to the old public key, is sealed again to this one.
+        withOldPrivateKey: async (oldPrivateKey) => {
+          await resealNotebookWithOldKey(oldPrivateKey, params.current);
+        },
       });
       const outcome = await api.post<RestoreOutcome>(path.restore(params.id), body);
       return reportByEnvironment(material.grants, outcome, unopened);

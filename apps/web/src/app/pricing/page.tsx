@@ -42,6 +42,7 @@ import {
   formatCount,
   formatLimit,
   formatRetention,
+  formatStorageMb,
   FREE_ORGANIZATIONS,
   LIMITS,
   MINIMUM_SEATS,
@@ -557,6 +558,9 @@ const PRICED_PLANS: readonly Plan[] = [
       { text: `${LIMITS.free.serviceTokens} service tokens for CI` },
       { text: `${formatCount(LIMITS.free.includedFetchesPerMonth)} secret fetches a month` },
       { text: `${LIMITS.free.auditRetentionDays} days of audit history` },
+      {
+        text: `${LIMITS.free.notePages} Secret Notes pages and ${formatStorageMb(LIMITS.free.noteStorageMb)} of encrypted pictures`,
+      },
       { text: 'Community support on GitHub' },
     ],
     cta: { label: 'Start free', href: '/sign-up', external: false },
@@ -628,6 +632,9 @@ const PRICED_PLANS: readonly Plan[] = [
       { text: `${formatLimit(LIMITS.pro.serviceTokens)} service tokens for CI, all free` },
       { text: `${formatCount(LIMITS.pro.includedFetchesPerMonth)} secret fetches a month` },
       { text: `${LIMITS.pro.auditRetentionDays} days of audit history` },
+      {
+        text: `${formatLimit(LIMITS.pro.notePages)} Secret Notes pages and ${formatStorageMb(LIMITS.pro.noteStorageMb)} of encrypted pictures and files`,
+      },
       { text: 'Secret referencing and environment inheritance' },
     ],
     cta: { label: 'Start on Pro', href: '/sign-up', external: false },

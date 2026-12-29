@@ -378,24 +378,37 @@ export function looksLikeNoteFile(head: Bytes): boolean {
 /** The largest share payload: a page's text and its pictures, together. */
 export const MAX_NOTE_SHARE_BYTES = 20 * 1024 * 1024;
 
+/** What a share link's fragment (and passcode) open: the payload key and the open verifier. */
+export interface ShareSecrets {
+  /** The payload's AES-256-GCM key. Never leaves the browser. */
+  key: Bytes;
+  /** Presented to the server to open the link; the server stores its SHA-256. */
+  verifier: Bytes;
+}
+
 /**
- * Derives a share link's payload key from the secret in its fragment and, when
- * the link has one, the passcode's 32-byte Argon2id output.
+ * Derives a share link's payload key and open verifier from the secret in its
+ * fragment and, when the link has one, the passcode's 32-byte Argon2id output.
+ * Two sibling HKDF branches of one input, so the verifier the server sees says
+ * nothing about the key it never sees.
  */
-export async function deriveShareKey(params: {
+export async function deriveShareSecrets(params: {
   secret: Bytes;
   passcodeKey?: Bytes | null;
-}): Promise<Bytes> {
+}): Promise<ShareSecrets> {
   assertKey(params.secret, 'A share secret');
-  if (params.passcodeKey === null || params.passcodeKey === undefined) {
-    return deriveKey({ ikm: params.secret, info: HKDF_INFO.shareLinkKey });
-  }
-  assertKey(params.passcodeKey, 'A passcode key');
-  const ikm = new Uint8Array(NOTE_KEY_BYTES * 2);
+  const withPasscode = params.passcodeKey !== null && params.passcodeKey !== undefined;
+  if (withPasscode) assertKey(params.passcodeKey!, 'A passcode key');
+
+  const ikm = new Uint8Array(NOTE_KEY_BYTES * (withPasscode ? 2 : 1));
   ikm.set(params.secret, 0);
-  ikm.set(params.passcodeKey, NOTE_KEY_BYTES);
+  if (withPasscode) ikm.set(params.passcodeKey!, NOTE_KEY_BYTES);
   try {
-    return await deriveKey({ ikm, info: HKDF_INFO.shareLinkKey });
+    const [key, verifier] = await Promise.all([
+      deriveKey({ ikm, info: HKDF_INFO.shareLinkKey }),
+      deriveKey({ ikm, info: HKDF_INFO.shareLinkVerifier }),
+    ]);
+    return { key, verifier };
   } finally {
     ikm.fill(0);
   }

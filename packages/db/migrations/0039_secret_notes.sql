@@ -328,6 +328,13 @@ CREATE TABLE "note_share_links" (
 	-- The Argon2id salt of the link's passcode, when it has one. The passcode
 	-- itself never reaches this server: it is half of the payload key.
 	"passcode_salt" bytea,
+	-- SHA-256 of the open verifier (`xecret.v2.share-link-verifier`), which
+	-- only somebody holding the fragment — and the passcode, when there is one —
+	-- can derive. Checked before a view is spent, so a crawler or a preview bot
+	-- that finds the link cannot use it up, and a mistyped passcode costs one of
+	-- `failed_attempts` rather than the link.
+	"open_verifier_hash" bytea NOT NULL,
+	"failed_attempts" integer DEFAULT 0 NOT NULL,
 	"max_views" integer NOT NULL,
 	"view_count" integer DEFAULT 0 NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
@@ -345,7 +352,9 @@ CREATE TABLE "note_share_links" (
 	CONSTRAINT "note_share_links_size_check" CHECK ("size_bytes" > 0),
 	CONSTRAINT "note_share_links_salt_check" CHECK (
 		"passcode_salt" is null or octet_length("passcode_salt") = 16
-	)
+	),
+	CONSTRAINT "note_share_links_verifier_check" CHECK (octet_length("open_verifier_hash") = 32),
+	CONSTRAINT "note_share_links_attempts_check" CHECK ("failed_attempts" >= 0)
 );--> statement-breakpoint
 
 ALTER TABLE "note_share_links"

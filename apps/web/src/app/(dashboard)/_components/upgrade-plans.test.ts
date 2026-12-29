@@ -709,8 +709,8 @@ describe('the table this page shows', () => {
     const hidden = [...SALE_TERMS, ...HOSTED_SERVICE];
     const shown = comparisonFor(false).flatMap((group) => group.rows.map((r) => r.label));
     expect(shown).toEqual(ROWS.map((r) => r.label).filter((label) => !hidden.includes(label)));
-    // 51 rows where it sells; 41 where it does not.
-    expect([ROWS.length, shown.length]).toEqual([51, 41]);
+    // 56 rows where it sells; 46 where it does not (five of them Secret Notes).
+    expect([ROWS.length, shown.length]).toEqual([56, 46]);
   });
 
   it('keeps every gated capability and every per-plan limit where nothing is sold', () => {

@@ -122,6 +122,39 @@ async function seedUser(t: TestDatabase, email: string, firebase: boolean): Prom
     [userId, randomUUID(), bytes(), bytes()],
   );
   await query(t, `insert into user_notification_preferences (user_id) values ($1)`, [userId]);
+  // Secret Notes: a notebook, one page in it, a picture on the page and an
+  // earlier version of it, and a one-time link made from it.
+  await query(
+    t,
+    `insert into note_notebooks (user_id, recovery_mode, sealed_key, sealed_to) values ($1, 'private', $2, $3)`,
+    [userId, ascii('xk2.x25519.nk'), bytes()],
+  );
+  const notePageId = randomUUID();
+  await query(
+    t,
+    `insert into note_pages (id, owner_user_id, created_by, enc_title, enc_body, wrapped_key, notebook_key_version)
+     values ($1, $2, $2, $3, $3, $3, 1)`,
+    [notePageId, userId, ascii('xk2.gcm.page')],
+  );
+  await query(
+    t,
+    `insert into note_files (id, page_id, owner_user_id, kind, size_bytes, created_by) values ($1, $2, $3, 'image', 10, $3)`,
+    [randomUUID(), notePageId, userId],
+  );
+  await query(
+    t,
+    `insert into note_versions (id, page_id, key_version, revision, size_bytes, created_by) values ($1, $2, 1, 1, 10, $3)`,
+    [randomUUID(), notePageId, userId],
+  );
+  await query(t, `insert into note_object_deletions (object_key) values ($1)`, [
+    `files/${randomUUID()}`,
+  ]);
+  await query(
+    t,
+    `insert into note_share_links (id, created_by, page_id, size_bytes, open_verifier_hash, max_views, expires_at)
+     values ($1, $2, $3, 10, $4, 1, now() + interval '1 day')`,
+    [randomUUID(), userId, notePageId, bytes()],
+  );
   await query(
     t,
     `insert into sign_in_confirmations (nonce_hash, user_id, expires_at) values ($1, $2, now() + interval '5 minutes')`,
@@ -405,6 +438,26 @@ async function seedOrg(
     `insert into promo_code_redemptions (code_id, org_id, user_id) values ($1, $2, $3)`,
     [spec.promoCodeId, orgId, spec.redeemer],
   );
+
+  await query(
+    t,
+    `insert into note_org_settings (org_id, recovery_mode, updated_by) values ($1, 'private', $2)`,
+    [orgId, spec.author],
+  );
+  const orgNotePageId = randomUUID();
+  await query(
+    t,
+    `insert into note_pages (id, org_id, created_by, enc_title, enc_body) values ($1, $2, $3, $4, $4)`,
+    [orgNotePageId, orgId, spec.author, ascii('xk2.gcm.shared')],
+  );
+  for (const [userId] of spec.members) {
+    await query(
+      t,
+      `insert into note_page_grants (page_id, user_id, role, key_version, sealed_key, sealed_to, granted_by)
+       values ($1, $2, 'editor', 1, $3, $4, $5)`,
+      [orgNotePageId, userId, ascii('xk2.x25519.grant'), bytes(), spec.author],
+    );
+  }
 
   const webhookId = randomUUID();
   await query(
@@ -948,7 +1001,8 @@ describe('the dev-branch prune', () => {
 
   it('re-enables every trigger it disabled', async () => {
     const states = await triggerStates(t);
-    expect(Object.keys(states)).toHaveLength(7);
+    // Seven from 0020's retained vaults, and 0039's three deletion-queue triggers.
+    expect(Object.keys(states)).toHaveLength(10);
     expect(Object.values(states).every((state) => state === 'O')).toBe(true);
     // And they still bite: a kept retained vault inside its window cannot be deleted.
     await expect(t.pg.query(`delete from retained_vaults`)).rejects.toThrow(/seven-day window/);

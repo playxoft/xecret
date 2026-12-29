@@ -8,7 +8,7 @@ import {
   decryptNoteField,
   decryptNoteFile,
   decryptSharePayload,
-  deriveShareKey,
+  deriveShareSecrets,
   encryptNoteField,
   encryptNoteFile,
   encryptSharePayload,
@@ -257,28 +257,36 @@ describe('a share link', () => {
   it('opens with the fragment secret alone', async () => {
     const secret = generateNoteKey();
     const shareId = uuidv7();
-    const shareKey = await deriveShareKey({ secret });
+    const { key: shareKey } = await deriveShareSecrets({ secret });
     const object = await encryptSharePayload({ shareKey, shareId, bytes: randomBytes(100) });
 
-    const again = await deriveShareKey({ secret });
-    expect((await decryptSharePayload({ shareKey: again, shareId, object })).length).toBe(100);
+    const again = await deriveShareSecrets({ secret });
+    expect((await decryptSharePayload({ shareKey: again.key, shareId, object })).length).toBe(100);
+  });
+
+  it('gives a verifier unrelated to the key, and different with a passcode', async () => {
+    const secret = generateNoteKey();
+    const plain = await deriveShareSecrets({ secret });
+    const guarded = await deriveShareSecrets({ secret, passcodeKey: randomBytes(32) });
+    expect(plain.verifier).not.toEqual(plain.key);
+    expect(guarded.verifier).not.toEqual(plain.verifier);
   });
 
   it('needs the passcode when it has one', async () => {
     const secret = generateNoteKey();
     const shareId = uuidv7();
     const passcodeKey = randomBytes(32);
-    const shareKey = await deriveShareKey({ secret, passcodeKey });
+    const { key: shareKey } = await deriveShareSecrets({ secret, passcodeKey });
     const object = await encryptSharePayload({ shareKey, shareId, bytes: randomBytes(10) });
 
-    const withoutPasscode = await deriveShareKey({ secret });
+    const withoutPasscode = await deriveShareSecrets({ secret });
     await expect(
-      decryptSharePayload({ shareKey: withoutPasscode, shareId, object }),
+      decryptSharePayload({ shareKey: withoutPasscode.key, shareId, object }),
     ).rejects.toBeInstanceOf(DecryptionError);
 
-    const wrongPasscode = await deriveShareKey({ secret, passcodeKey: randomBytes(32) });
+    const wrongPasscode = await deriveShareSecrets({ secret, passcodeKey: randomBytes(32) });
     await expect(
-      decryptSharePayload({ shareKey: wrongPasscode, shareId, object }),
+      decryptSharePayload({ shareKey: wrongPasscode.key, shareId, object }),
     ).rejects.toBeInstanceOf(DecryptionError);
   });
 });

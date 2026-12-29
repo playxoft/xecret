@@ -38,6 +38,13 @@ XECRET_ROOT_KEY_VERSION = "1"
 # URI. The note on the production value below says why this is a var at all.
 WORKOS_CLIENT_ID = "client_01M36CECEQ1FY9TA1F952FY958"
 
+# Secret Notes' encrypted files (migration 0039). Under `next dev` this is the
+# local simulation in `.wrangler/state`, never the real bucket; the name is the
+# dev bucket's so a `--remote` run can only ever reach that one.
+[[r2_buckets]]
+binding = "NOTES_BUCKET"
+bucket_name = "xecret-notes-dev"
+
 # ── production ──────────────────────────────────────────────────────────────
 #
 # Named environments inherit `main`, `assets` and compatibility settings, but
@@ -158,6 +165,15 @@ crons = ["17 10 * * *", "17 22 * * *"]
 binding = "XECRET_ROOT_KEYS"
 store_id = "73e054dfa82f45ddb60cd4781d8e64e3"
 secret_name = "XECRET_ROOT_KEYS"
+
+# Secret Notes: encrypted pictures, attachments, page history and one-time link
+# payloads. Private (no public access, no custom domain): every object is read
+# through a route that checks who is asking. Location hint APAC, beside the
+# database. Created 2026-12-29 with `wrangler r2 bucket create xecret-notes
+# --location apac`.
+[[env.production.r2_buckets]]
+binding = "NOTES_BUCKET"
+bucket_name = "xecret-notes"
 
 # Abuse control, per-colo (see docs/architecture/api.md §6).
 [[env.production.ratelimits]]
@@ -326,6 +342,12 @@ ZEPTOMAIL_API_URL = "https://api.zeptomail.com/v1.1/email"
 binding = "XECRET_ROOT_KEYS"
 store_id = "73e054dfa82f45ddb60cd4781d8e64e3"
 secret_name = "XECRET_ROOT_KEYS"
+
+# Secret Notes, against the dev database: its own bucket, so nothing staging
+# writes can land beside production's objects.
+[[env.staging.r2_buckets]]
+binding = "NOTES_BUCKET"
+bucket_name = "xecret-notes-dev"
 
 # ────────────────────────────────────────────────────────────────────────────
 # NOT IN THIS FILE — credentials, and the two ways to hold them

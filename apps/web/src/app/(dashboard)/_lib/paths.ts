@@ -299,6 +299,20 @@ export const appPath = {
   adminOrganization: (orgId: string): string =>
     `${appPath.admin()}/organizations/${segment(orgId)}`,
   adminUser: (userId: string): string => `${appPath.admin()}/users/${segment(userId)}`,
+  /**
+   * Secret Notes: the person's own notebook, beside the account area rather
+   * than inside an organisation, because it belongs to the person and follows
+   * them across every organisation they are in. `notes` is a reserved slug, as
+   * `settings` and `admin` are, so no organisation's legacy slug is shadowed.
+   * `?page=<id>` opens one page.
+   */
+  notes: (pageId?: string): string =>
+    pageId === undefined ? '/app/notes' : `/app/notes?page=${segment(pageId)}`,
+  /** An organisation's shared notebook, in the slot a project takes — `notes` is reserved there too. */
+  orgNotes: (orgId: string, pageId?: string): string =>
+    pageId === undefined
+      ? `${appPath.org(orgId)}/notes`
+      : `${appPath.org(orgId)}/notes?page=${segment(pageId)}`,
 } as const;
 
 /** API routes, as documented in `docs/architecture/api.md` §4. */
@@ -491,6 +505,21 @@ export const apiPath = {
   /** `POST` — that account is no longer an admin. Never the last one. */
   adminRemoveAdmin: (userId: string): string =>
     `${apiPath.adminAdmins()}/${segment(userId)}/remove`,
+  /** The caller's own notebook: `GET` lists it (`?trash=1`, `?after=`). */
+  notes: (): string => '/api/notes',
+  /** `POST` creates the notebook, `PATCH` switches its mode, `DELETE` starts again. */
+  notebook: (): string => '/api/notes/notebook',
+  notebookFinishRekey: (): string => '/api/notes/notebook/finish-rekey',
+  notebookRecover: (): string => '/api/notes/notebook/recover',
+  notebookReseal: (): string => '/api/notes/notebook/reseal',
+  /** One-time links the caller made: `GET` lists them. */
+  noteShares: (): string => '/api/notes/shares',
+  noteShare: (shareId: string): string => `/api/notes/shares/${segment(shareId)}`,
+  /** The public half of a one-time link: `GET` its state, `POST …/open` to open it. */
+  publicShare: (shareId: string): string => `/api/share/${segment(shareId)}`,
+  publicShareOpen: (shareId: string): string => `/api/share/${segment(shareId)}/open`,
+  /** An organisation's shared notebook. */
+  orgNotes: (orgId: string): string => `${apiPath.org(orgId)}/notes`,
 } as const;
 
 /**
@@ -568,6 +597,8 @@ export interface DashboardLocation {
   isAccountArea: boolean;
   /** `/app/admin` — xecret's staff page, scoped to no organisation either. */
   isAdminArea: boolean;
+  /** `/app/notes` — the person's own Secret Notes, scoped to no organisation. */
+  isNotesArea?: boolean;
 }
 
 export function parseDashboardPath(pathname: string): DashboardLocation {
@@ -583,12 +614,17 @@ export function parseDashboardPath(pathname: string): DashboardLocation {
   if (root !== 'app' || first === undefined) return empty;
   if (first === 'settings') return { ...empty, isAccountArea: true };
   if (first === 'admin') return { ...empty, isAdminArea: true };
+  if (first === 'notes') return { ...empty, isNotesArea: true };
 
-  // Org-level pages that occupy the slot a project would. All four names are in
+  // Org-level pages that occupy the slot a project would. All five names are in
   // the reserved slug list and none is shaped like an id, so no project can
   // ever shadow one — which is what makes this a lookup rather than a guess.
   const orgPage =
-    second === 'settings' || second === 'members' || second === 'tokens' || second === 'audit';
+    second === 'settings' ||
+    second === 'members' ||
+    second === 'tokens' ||
+    second === 'audit' ||
+    second === 'notes';
 
   return {
     orgId: decodeURIComponent(first),

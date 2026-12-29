@@ -1,10 +1,15 @@
 import {
   foldWholeIpv4Sightings,
+  forgetNoteObjectDeletions,
   pruneReadSightings,
   pruneWebhookDeliveries,
+  purgeNotesData,
+  takeNoteObjectDeletions,
 } from '@xecret/db/repositories';
+import type { NotePurgeReport } from '@xecret/db/repositories';
 import { json } from '@/server/http';
 import { describeError } from '@/server/logging';
+import { deleteNoteObjects } from '@/server/notes-service';
 import { publicRoute } from '@/server/route';
 import { isScheduledRequest } from '@/server/scheduled';
 
@@ -25,6 +30,11 @@ import { isScheduledRequest } from '@/server/scheduled';
  *    folds them once that build is gone, and is one cheap look once there are
  *    none (`foldWholeIpv4Sightings`).
  *
+ *  - **Secret Notes**: pages thirty days in the Trash, uploads no page has named
+ *    for a day, expired one-time links' payloads, and a deleted account's
+ *    notebook — then the R2 objects all of that left behind, which the
+ *    deletion triggers queued (`note_object_deletions`), in batches.
+ *
  * Anything else — every request from the internet — gets a bare 404 with no
  * body, decided before anything is built. Each pruning is independent: one
  * that fails is logged and answered as `null`, and the others still run.
@@ -35,6 +45,8 @@ const DELIVERY_RETENTION_DAYS = 30;
 /** How long an address may go unseen before it is forgotten. */
 const SIGHTING_RETENTION_DAYS = 180;
 const DAY_MS = 86_400_000;
+/** At most this many thousand Secret Notes objects are deleted per run. */
+const NOTE_OBJECT_BATCHES = 10;
 
 const prune = publicRoute(async ({ services }) => {
   const log = services.log.at('scheduled');
@@ -78,7 +90,34 @@ const prune = publicRoute(async ({ services }) => {
     foldedSightings = null;
   }
 
+  let notes: (NotePurgeReport & { objectsDeleted: number }) | null;
+  try {
+    const report = await purgeNotesData(services.db, new Date());
+    let objectsDeleted = 0;
+    // Bounded per run: the queue is drained a thousand keys at a time, and a
+    // backlog larger than this waits for the next run rather than holding the
+    // invocation open.
+    for (let batch = 0; batch < NOTE_OBJECT_BATCHES; batch += 1) {
+      const keys = await takeNoteObjectDeletions(services.db, 1000);
+      if (keys.length === 0) break;
+      if (services.env.NOTES_BUCKET === undefined) {
+        log.warn('Secret Notes objects are queued for deletion but NOTES_BUCKET is not bound');
+        break;
+      }
+      await deleteNoteObjects(services, keys);
+      await forgetNoteObjectDeletions(services.db, keys);
+      objectsDeleted += keys.length;
+    }
+    notes = { ...report, objectsDeleted };
+  } catch (cause) {
+    log.error('Could not purge Secret Notes data; it waits for the next run', {
+      error: describeError(cause),
+    });
+    notes = null;
+  }
+
   return json({
+    notes,
     webhookDeliveriesPruned: webhookDeliveries,
     readSightingsPruned: readSightings,
     readSightingsFolded: foldedSightings,

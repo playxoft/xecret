@@ -143,7 +143,7 @@ export {
   decryptNoteField,
   decryptNoteFile,
   decryptSharePayload,
-  deriveShareKey,
+  deriveShareSecrets,
   encryptNoteField,
   encryptNoteFile,
   encryptSharePayload,
@@ -169,7 +169,7 @@ export {
   unwrapPageKey,
   wrapPageKey,
 } from './notes';
-export type { PageKeyContext } from './notes';
+export type { PageKeyContext, ShareSecrets } from './notes';
 export type { OverrideContext } from './override';
 export type { SecretContext, SecretField } from './secret';
 

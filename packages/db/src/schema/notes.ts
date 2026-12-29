@@ -203,6 +203,8 @@ export const noteShareLinks = pgTable(
     pageId: uuid('page_id').references(() => notePages.id, { onDelete: 'set null' }),
     sizeBytes: integer('size_bytes').notNull(),
     passcodeSalt: bytea('passcode_salt'),
+    openVerifierHash: bytea('open_verifier_hash').notNull(),
+    failedAttempts: integer('failed_attempts').notNull().default(0),
     maxViews: integer('max_views').notNull(),
     viewCount: integer('view_count').notNull().default(0),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

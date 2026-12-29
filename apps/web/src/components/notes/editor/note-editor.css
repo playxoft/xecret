@@ -1,0 +1,221 @@
+/*
+ * Secret Notes' page typography, and the hidden-text treatment.
+ *
+ * Plain CSS on the design tokens rather than utility classes, because the
+ * markup is ProseMirror's, not ours: the editor renders `<h1>`, `<ul>`,
+ * `<blockquote>` and the rest, and these rules are what give them the product's
+ * look in both themes. Used by the editor, the read-only view and print alike.
+ */
+
+.note-prose {
+  color: var(--fg);
+  font-size: 1rem;
+  line-height: 1.7;
+  outline: none;
+  min-height: 16rem;
+  overflow-wrap: anywhere;
+}
+
+.note-prose > * + * {
+  margin-top: 0.6em;
+}
+
+.note-prose h1 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 1.4em;
+}
+
+.note-prose h2 {
+  font-size: 1.375rem;
+  font-weight: 650;
+  line-height: 1.3;
+  margin-top: 1.2em;
+}
+
+.note-prose h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin-top: 1em;
+}
+
+.note-prose p.is-editor-empty:first-child::before,
+.note-prose .is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--fg-subtle);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.note-prose ul,
+.note-prose ol {
+  padding-left: 1.5rem;
+}
+
+.note-prose ul {
+  list-style: disc;
+}
+
+.note-prose ol {
+  list-style: decimal;
+}
+
+.note-prose li > p {
+  margin: 0;
+}
+
+.note-prose ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+
+.note-prose ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.note-prose ul[data-type='taskList'] li > label {
+  margin-top: 0.3rem;
+  user-select: none;
+}
+
+.note-prose ul[data-type='taskList'] li > label input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.note-prose ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+}
+
+.note-prose blockquote {
+  border-left: 3px solid var(--line-strong);
+  color: var(--fg-muted);
+  padding-left: 1rem;
+}
+
+.note-prose code {
+  background: var(--canvas-inset);
+  border: 1px solid var(--line-subtle);
+  border-radius: 0.3rem;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.875em;
+  padding: 0.1em 0.35em;
+}
+
+.note-prose pre {
+  background: var(--canvas-inset);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.875rem;
+  overflow-x: auto;
+  padding: 0.85rem 1rem;
+}
+
+.note-prose pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.note-prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1.5rem 0;
+}
+
+.note-prose a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.note-prose mark {
+  background: #fde68a;
+  border-radius: 0.15rem;
+  color: #1c1917;
+  padding: 0 0.1em;
+}
+
+.note-prose table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.note-prose th,
+.note-prose td {
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.6rem;
+  vertical-align: top;
+}
+
+.note-prose th {
+  background: var(--canvas-inset);
+  font-weight: 600;
+  text-align: left;
+}
+
+.note-prose .selectedCell {
+  background: var(--accent-tint);
+}
+
+/*
+ * Hidden text. Blurred, with a lock-coloured underline so it reads as
+ * deliberate rather than broken; revealed on a held hover (after a pause, so a
+ * pointer crossing it on the way somewhere does not flash it), while the caret
+ * is inside it, or everywhere when the page's reveal toggle is on.
+ */
+.note-secret {
+  background: var(--canvas-inset);
+  border-bottom: 1px dashed var(--warning);
+  border-radius: 0.2rem;
+  filter: blur(5px);
+  padding: 0 0.15em;
+  transition: filter 120ms ease 0ms;
+}
+
+.note-secret:hover {
+  filter: none;
+  transition-delay: 450ms;
+}
+
+.note-reveal .note-secret,
+.ProseMirror-focused .note-secret:focus-within,
+.note-secret.is-revealed {
+  filter: none;
+}
+
+/* Protecting a page on a shared screen: blurred whenever the window loses focus. */
+.note-privacy-blur {
+  filter: blur(10px);
+  transition: filter 150ms ease;
+  user-select: none;
+}
+
+.note-file {
+  position: relative;
+}
+
+.ProseMirror-selectednode .note-file,
+.note-file.ProseMirror-selectednode {
+  outline: none;
+}
+
+@media print {
+  .note-secret {
+    filter: none;
+    border-bottom-style: solid;
+  }
+
+  .note-prose {
+    color: #000;
+  }
+}
