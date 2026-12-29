@@ -104,9 +104,9 @@ function assertVersion(value: number, label: string): void {
  * Each word matches `[a-z-]+`, so the `|` delimiter cannot appear inside it and
  * the encoding stays unambiguous without length prefixes.
  */
-export type OrgValuePurpose = 'webhook-secret';
+export type OrgValuePurpose = 'webhook-secret' | 'note-page-key';
 
-const ORG_VALUE_PURPOSES: readonly OrgValuePurpose[] = ['webhook-secret'];
+const ORG_VALUE_PURPOSES: readonly OrgValuePurpose[] = ['webhook-secret', 'note-page-key'];
 
 /**
  * Binds a value sealed under an Org Master Key (the server envelope, ADR 0002)
@@ -139,6 +139,46 @@ export function orgValueAad(params: {
 
   return utf8Encode(
     `${PREFIX}.org-value|${params.purpose}|${params.orgId}|${params.resourceId}|${params.orgKeyVersion}`,
+  );
+}
+
+/**
+ * What a key held in escrow for one person is for. A closed list, for the
+ * reason `OrgValuePurpose` is one.
+ */
+export type UserEscrowPurpose = 'notebook-key';
+
+const USER_ESCROW_PURPOSES: readonly UserEscrowPurpose[] = ['notebook-key'];
+
+/**
+ * Binds a key this server holds in escrow for one person — wrapped directly
+ * under the Root KEK — to the person, the purpose and the key's generation.
+ *
+ * The one place in the hierarchy where a person's own key sits under a key
+ * this server holds, and it exists only because the person asked for it: a
+ * notebook kept *recoverable* (Secret Notes) is one whose notebook key survives
+ * the loss of every way into the vault, and the only party that can hand it
+ * back then is this server. A notebook kept *private* has no such row, and
+ * switching to private deletes it and re-keys the notebook.
+ *
+ * Under the Root KEK rather than an organisation's key because a personal
+ * notebook belongs to no organisation, and must outlive every one the person
+ * leaves. A Root KEK rotation re-wraps these rows beside the organisation keys
+ * (`scripts/rotate-root-key.ts`).
+ */
+export function userEscrowAad(params: {
+  userId: string;
+  purpose: UserEscrowPurpose;
+  keyVersion: number;
+}): Bytes {
+  assertUuid(params.userId, 'userId');
+  if (!USER_ESCROW_PURPOSES.includes(params.purpose)) {
+    throw new TypeError('AAD component "purpose" must be a known escrow purpose');
+  }
+  assertVersion(params.keyVersion, 'keyVersion');
+
+  return utf8Encode(
+    `${PREFIX}.user-escrow|${params.purpose}|${params.userId}|${params.keyVersion}`,
   );
 }
 
@@ -373,6 +413,124 @@ export function overrideValueAad(params: {
   assertComponent(params.name, 'name');
 
   return `${AAD_PREFIX_V2}.override-value|${params.orgId}|${params.environmentId}|${params.userId}|${params.name}`;
+}
+
+/* ─────────────────────────── Secret Notes ─────────────────────────── */
+
+/**
+ * Binds a person's **notebook key** (NK) — the key their personal notes hang
+ * from — to its owner and its generation (spec §2.2 type 14).
+ *
+ * A sealed box to the owner's X25519 public key, like an environment grant,
+ * and for the same reason: a vault reset replaces the keypair, and a key sealed
+ * to the public key can be sealed again to the new one by whoever still holds
+ * it — the old vault for seven days, or, for a notebook kept *recoverable*, this
+ * server's escrow copy (`userValueAad`). A key derived from the private scalar,
+ * as the override key is, could never follow the person to a new vault.
+ *
+ * `keyVersion` is the notebook key's generation. It moves when the notebook is
+ * re-keyed — every switch from recoverable to private — so a box sealed for one
+ * generation can never be served as another.
+ */
+export function notebookKeyAad(params: { userId: string; keyVersion: number }): string {
+  assertUuid(params.userId, 'userId');
+  assertVersion(params.keyVersion, 'keyVersion');
+
+  return `${AAD_PREFIX_V2}.notebook-key|${params.userId}|${params.keyVersion}`;
+}
+
+/**
+ * Binds a personal page's **page key** to the page, the page key's generation
+ * and the notebook-key generation it is wrapped under (spec §2.2 type 15).
+ *
+ * AES-256-GCM under the notebook key. Every page has a key of its own, so a
+ * page can be re-keyed, or moved into a workspace and shared, without
+ * re-encrypting any other page; and the notebook key above it is what makes
+ * listing a notebook one X25519 operation rather than one per page.
+ */
+export function notePageKeyAad(params: {
+  pageId: string;
+  keyVersion: number;
+  notebookKeyVersion: number;
+}): string {
+  assertUuid(params.pageId, 'pageId');
+  assertVersion(params.keyVersion, 'keyVersion');
+  assertVersion(params.notebookKeyVersion, 'notebookKeyVersion');
+
+  return `${AAD_PREFIX_V2}.note-page-key|${params.pageId}|${params.keyVersion}|${params.notebookKeyVersion}`;
+}
+
+/**
+ * Binds a workspace page's page key, sealed to one member, to the page, the key
+ * generation and the member (spec §2.2 type 16).
+ *
+ * A sealed box per member a page is shared with, exactly as `edkGrantAad` is
+ * per member an environment is shared with: moving the box to another member
+ * or another page makes it fail to open.
+ */
+export function notePageGrantAad(params: {
+  pageId: string;
+  keyVersion: number;
+  userId: string;
+}): string {
+  assertUuid(params.pageId, 'pageId');
+  assertVersion(params.keyVersion, 'keyVersion');
+  assertUuid(params.userId, 'userId');
+
+  return `${AAD_PREFIX_V2}.note-page-grant|${params.pageId}|${params.keyVersion}|${params.userId}`;
+}
+
+/** Which encrypted half of a page a blob is. Each has its own AAD purpose. */
+export type NoteField = 'title' | 'body';
+
+const NOTE_FIELDS: readonly NoteField[] = ['title', 'body'];
+
+/**
+ * Binds a page's encrypted title or body to the page and the page key's
+ * generation (spec §2.2 types 17–18).
+ *
+ * The field is part of the purpose, so a server cannot serve the title where
+ * the body belongs, or the reverse. There is no revision component: a body is
+ * replaced in place, so a server could serve an earlier body again — the same
+ * residual risk an override carries, stated in the threat model.
+ */
+export function noteContentAad(params: {
+  pageId: string;
+  keyVersion: number;
+  field: NoteField;
+}): string {
+  assertUuid(params.pageId, 'pageId');
+  assertVersion(params.keyVersion, 'keyVersion');
+  if (!NOTE_FIELDS.includes(params.field)) {
+    throw new TypeError('AAD component "field" must be title or body');
+  }
+
+  return `${AAD_PREFIX_V2}.note-${params.field}|${params.pageId}|${params.keyVersion}`;
+}
+
+/**
+ * Binds an encrypted picture or attachment to its file id (spec §2.2 type 19).
+ *
+ * Under a key of the file's own, carried inside the page body that shows it —
+ * so the stored object is opaque to anybody without the page, and a file that
+ * is never re-encrypted (a picture does not change) stays readable across a
+ * page re-key.
+ */
+export function noteFileAad(params: { fileId: string }): string {
+  assertUuid(params.fileId, 'fileId');
+  return `${AAD_PREFIX_V2}.note-file|${params.fileId}`;
+}
+
+/**
+ * Binds a one-time share link's payload to the link (spec §2.2 type 20).
+ *
+ * The key is in the link's fragment, which a browser never sends to a server,
+ * so the stored payload is opaque to this server as well as to anybody who
+ * finds the link's id without its fragment.
+ */
+export function noteShareAad(params: { shareId: string }): string {
+  assertUuid(params.shareId, 'shareId');
+  return `${AAD_PREFIX_V2}.note-share|${params.shareId}`;
 }
 
 /**

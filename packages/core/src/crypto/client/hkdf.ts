@@ -93,6 +93,17 @@ export const HKDF_INFO = {
    * use the scalar has in X25519.
    */
   overrideKey: 'xecret.v2.override-key',
+  /**
+   * A one-time share link's secret — the 32 bytes in its fragment, followed,
+   * when the link has a passcode, by the passcode's 32-byte Argon2id output —
+   * → the AES-256-GCM key of the shared payload (spec §2.2 type 20).
+   *
+   * The fragment never reaches a server, so the payload is opaque to this one.
+   * The passcode half is what makes a link that leaks on its own (a forwarded
+   * chat, a browser history) still useless without the word said aloud: both
+   * halves are fixed-width, so the concatenation needs no length prefix.
+   */
+  shareLinkKey: 'xecret.v2.share-link-key',
 } as const;
 
 export type HkdfInfo = (typeof HKDF_INFO)[keyof typeof HKDF_INFO];

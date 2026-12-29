@@ -1,5 +1,5 @@
-export { envKeyAad, orgKeyAad, orgValueAad, secretAad } from './aad';
-export type { OrgValuePurpose } from './aad';
+export { envKeyAad, orgKeyAad, orgValueAad, secretAad, userEscrowAad } from './aad';
+export type { OrgValuePurpose, UserEscrowPurpose } from './aad';
 export { importAesKey, IV_LENGTH, KEY_LENGTH, open, seal } from './aead';
 export {
   concatBytes,
@@ -34,10 +34,13 @@ export type { RootKeyMaterial, SecretsStoreBinding } from './key-provider';
 export {
   generateKeyBytes,
   rewrapOrgKey,
+  rewrapUserEscrowKey,
   unwrapEnvKey,
   unwrapOrgKey,
+  unwrapUserEscrowKey,
   wrapEnvKey,
   wrapOrgKey,
+  wrapUserEscrowKey,
 } from './keys';
 export {
   computeValueHmac,

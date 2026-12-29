@@ -339,6 +339,8 @@ describe('the published paid-tier limits', () => {
       'secretsPerEnvironment',
       'webhooks',
       'cliDevicesPerUser',
+      'notePages',
+      'noteStorageMb',
     ] as const;
 
     for (const plan of ['pro', 'team'] as const) {
@@ -359,6 +361,8 @@ describe('the published paid-tier limits', () => {
       'environmentsPerProject',
       'serviceTokens',
       'secretsPerEnvironment',
+      'notePages',
+      'noteStorageMb',
     ] as const;
 
     for (const resource of countable) {
@@ -612,6 +616,8 @@ describe('limit overrides are raise-only', () => {
       'cliDevicesPerUser',
       'webhooks',
       'secretsPerEnvironment',
+      'notePages',
+      'noteStorageMb',
     ]) {
       expect(NULLABLE_LIMITS.has(resource)).toBe(true);
     }
@@ -621,6 +627,7 @@ describe('limit overrides are raise-only', () => {
       'auditRetentionDays',
       'pitrDays',
       'includedFetchesPerMonth',
+      'noteVersionsRetained',
     ]) {
       expect(NULLABLE_LIMITS.has(scalar)).toBe(false);
     }
@@ -748,6 +755,8 @@ describe('checkLimit', () => {
     'cliDevicesPerUser',
     'webhooks',
     'secretsPerEnvironment',
+    'notePages',
+    'noteStorageMb',
   ] as const satisfies readonly LimitedResource[])('resolves a verdict for %s', (resource) => {
     expect(['ok', 'warn', 'exceeded']).toContain(
       checkLimit(entitlementsFor('free'), resource, 0).kind,

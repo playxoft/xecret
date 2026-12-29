@@ -153,6 +153,8 @@ const RESOURCE_NOUNS: Readonly<Record<LimitedResource, readonly [string, string]
   cliDevicesPerUser: ['CLI device per person', 'CLI devices per person'],
   webhooks: ['webhook', 'webhooks'],
   secretsPerEnvironment: ['secret per environment', 'secrets per environment'],
+  notePages: ['note page', 'note pages'],
+  noteStorageMb: ['MB of note storage', 'MB of note storage'],
 });
 
 /** `5 projects`, `1 webhook`, `1,000 secrets per environment`. */
