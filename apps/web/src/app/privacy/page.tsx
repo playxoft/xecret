@@ -35,8 +35,8 @@ const TITLE = 'Privacy policy';
 const DESCRIPTION =
   'What xecret stores, what our encryption model does and does not protect, who else processes it, how long we keep it, and how to exercise your rights.';
 
-const UPDATED = '2026-12-29';
-const EFFECTIVE = '2026-12-29';
+const UPDATED = '2026-12-30';
+const EFFECTIVE = '2026-12-30';
 
 const CANONICAL = absoluteUrl('/privacy');
 
@@ -722,7 +722,7 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 29 December 2026 is not a material change. It describes Secret Notes, a new
+        The version of 30 December 2026 is not a material change. It describes Secret Notes, a new
         and optional part of the product, and changes nothing about what you already keep in xecret.
         Under <LegalLink href="#what-we-collect">What we collect</LegalLink> it lists the encrypted
         pages, pictures and attachments a notebook holds, the details around them, and one-time
@@ -732,9 +732,9 @@ const SECTIONS: readonly LegalSection[] = [
         exception to what we can read, which applies only to a notebook you choose to keep
         recoverable; under <LegalLink href="#retention">How long we keep it</LegalLink> it says how
         long each part is kept; and under{' '}
-        <LegalLink href="#cookies">Cookies and browser storage</LegalLink> it lists one more entry,
-        kept only in your browser. If you do not use Secret Notes, nothing about your data has
-        changed; why we process data and your rights are unchanged.
+        <LegalLink href="#cookies">Cookies and browser storage</LegalLink> it lists three more
+        entries, kept only in your browser. If you do not use Secret Notes, nothing about your data
+        has changed; why we process data and your rights are unchanged.
       </>,
       <>
         The version of 26 December 2026 was not a material change. It adds to{' '}
