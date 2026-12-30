@@ -40,12 +40,13 @@ const field = (label: string, placeholder: string): NoteDoc =>
   p(bold(`${label}: `), hidden(placeholder));
 const plainField = (label: string, placeholder: string): NoteDoc =>
   p(bold(`${label}: `), text(placeholder));
-const tasks = (...items: string[]): NoteDoc => ({
+/** A checklist whose items are secrets: backup codes, crossed off as they are used. */
+const hiddenTasks = (...items: string[]): NoteDoc => ({
   type: 'taskList',
   content: items.map((item) => ({
     type: 'taskItem',
     attrs: { checked: false },
-    content: [p(text(item))],
+    content: [p(hidden(item))],
   })),
 });
 const callout = (value: string): NoteDoc => ({ type: 'blockquote', content: [p(text(value))] });
@@ -57,14 +58,17 @@ export const NOTE_TEMPLATES: readonly NoteTemplate[] = [
     id: 'backup-codes',
     title: { title: 'Backup codes', icon: '🔑' },
     description: 'The one-time codes a website gives you when you turn on two-step sign-in.',
-    body: body(
-      plainField('Website or app', 'e.g. Google, GitHub, your bank'),
-      plainField('Account', 'the email or username'),
-      plainField('Saved on', new Date().toLocaleDateString()),
-      h2('Codes'),
-      callout('Cross each code off once it has been used — each one works only once.'),
-      tasks('code 1', 'code 2', 'code 3', 'code 4', 'code 5', 'code 6', 'code 7', 'code 8'),
-    ),
+    // A getter: the date is the day the page is made, not the day the app loaded.
+    get body() {
+      return body(
+        plainField('Website or app', 'e.g. Google, GitHub, your bank'),
+        plainField('Account', 'the email or username'),
+        plainField('Saved on', new Date().toLocaleDateString()),
+        h2('Codes'),
+        callout('Cross each code off once it has been used — each one works only once.'),
+        hiddenTasks('code 1', 'code 2', 'code 3', 'code 4', 'code 5', 'code 6', 'code 7', 'code 8'),
+      );
+    },
   },
   {
     id: 'two-step',

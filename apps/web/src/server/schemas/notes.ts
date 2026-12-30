@@ -122,6 +122,14 @@ export const notebookDeleteSchema = z.strictObject({
 /** A page holds writing; a folder holds pages and folders. */
 const itemKind = z.optional(z.enum(['page', 'folder']));
 
+/**
+ * The longest body a folder is created with: the encrypted empty document is
+ * about 130 characters. A folder holds a name and a colour, never writing —
+ * taking a full body would make every folder an extra page the plan never
+ * counts.
+ */
+export const MAX_NOTE_FOLDER_BODY_LENGTH = 512;
+
 export const personalPageCreateSchema = z.strictObject({
   id: pageId,
   kind: itemKind,
@@ -157,6 +165,12 @@ export const pageUpdateSchema = z.union([
     encBody: z.optional(bodyBlob),
     /** Every file the saved body names. Required with a body. */
     fileIds: z.optional(fileIds),
+    /**
+     * Keep what the page says now as a version first, however recent the last
+     * one — sent with a version restored, so restoring never loses the text it
+     * replaces.
+     */
+    keepVersion: z.optional(z.literal(true)),
   }),
   z.strictObject({ parentId: z.nullable(pageId), position }),
   z.strictObject({ pinned: z.optional(z.boolean()), relock: z.optional(z.boolean()) }),
@@ -361,7 +375,12 @@ export function toShareLink(link: NoteShareLinkRecord, now: Date) {
 /* ── Path segments ─────────────────────────────────────────────────────────── */
 
 function idFromPath(segment: string, what: string): string {
-  const value = decodeURIComponent(segment);
+  let value: string;
+  try {
+    value = decodeURIComponent(segment);
+  } catch {
+    throw errors.notFound(`malformed ${what} id`);
+  }
   if (!isUuid(value)) throw errors.notFound(`malformed ${what} id`);
   return value;
 }

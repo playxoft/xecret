@@ -193,8 +193,10 @@ export async function requirePageCapacity(
   limits: NoteLimits,
   adding: number,
 ): Promise<void> {
-  if (limits.pages === null && limits.entitlements.plan === 'enterprise') return;
+  // Locked first, unlimited or not: what is created under it — and the
+  // organisation's recovery mode it reads — must not change underneath.
   await lockNoteSpace(tx, space);
+  if (limits.pages === null && limits.entitlements.plan === 'enterprise') return;
   const current = await countLiveNotePages(tx, space);
   requireCapacity(limits.entitlements, 'notePages', current, {
     adding,
@@ -331,9 +333,11 @@ export async function keepVersionIfDue(
   page: NotePageRecord,
   limits: NoteLimits,
   userId: string,
+  options: { force?: boolean } = {},
 ): Promise<string | null> {
   const last = await latestNoteVersionAt(tx, page.id);
-  if (last !== null && Date.now() - last.getTime() < NOTE_VERSION_INTERVAL_MS) return null;
+  const recent = last !== null && Date.now() - last.getTime() < NOTE_VERSION_INTERVAL_MS;
+  if (recent && !options.force) return null;
 
   const id = uuidv7();
   const snapshot = new TextEncoder().encode(
@@ -345,18 +349,25 @@ export async function keepVersionIfDue(
   );
   const key = noteObjectKey('version', id);
   await putNoteObject(services, key, snapshot);
-  await insertNoteVersion(tx, {
-    id,
-    pageId: page.id,
-    keyVersion: page.keyVersion,
-    revision: page.revision,
-    sizeBytes: snapshot.byteLength,
-    createdBy: userId,
-    // The pictures this version shows stay while it does, so restoring it
-    // brings them back rather than a page of broken images.
-    fileIds: await referencedNoteFileIds(tx, page.id),
-  });
-  await pruneNoteVersions(tx, page.id, limits.versionsRetained);
+  try {
+    await insertNoteVersion(tx, {
+      id,
+      pageId: page.id,
+      keyVersion: page.keyVersion,
+      revision: page.revision,
+      sizeBytes: snapshot.byteLength,
+      createdBy: userId,
+      // The pictures this version shows stay while it does, so restoring it
+      // brings them back rather than a page of broken images.
+      fileIds: await referencedNoteFileIds(tx, page.id),
+    });
+    await pruneNoteVersions(tx, page.id, limits.versionsRetained);
+  } catch (cause) {
+    // The object is stored and nothing will ever name it: delete it now,
+    // since the caller never learns its key.
+    await deleteNoteObjects(services, [key]).catch(() => undefined);
+    throw cause;
+  }
   // Answered so the caller can delete the object if its transaction rolls back
   // — otherwise an object nothing points at stays in the bucket for ever.
   return key;

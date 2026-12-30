@@ -130,13 +130,19 @@ export function HistoryDialog({
                           ? 'bg-accent-tint text-accent-text'
                           : 'hover:bg-surface-hover',
                       )}
-                      title={formatAbsoluteTime(version.createdAt)}
+                      title={
+                        version.keyVersion !== page.keyVersion
+                          ? 'Saved before the page was re-encrypted with a new key, so it cannot be opened any more.'
+                          : formatAbsoluteTime(version.createdAt)
+                      }
                     >
                       <div className="font-medium">{formatRelativeTime(version.createdAt)}</div>
                       <div className="text-fg-subtle text-xs">
                         {opening === version.id
                           ? 'Decrypting…'
-                          : formatAbsoluteTime(version.createdAt)}
+                          : version.keyVersion !== page.keyVersion
+                            ? 'Under an older key — cannot be opened'
+                            : formatAbsoluteTime(version.createdAt)}
                       </div>
                     </button>
                   </li>
@@ -161,6 +167,11 @@ export function HistoryDialog({
           )}
         </DialogBody>
         <DialogFooter>
+          {canRestore && selected ? (
+            <p className="text-fg-muted mr-auto text-xs">
+              What the page says now is kept in its history first, so you can come back to it.
+            </p>
+          ) : null}
           <Button onClick={onClose}>Close</Button>
           {canRestore && selected ? (
             <Button

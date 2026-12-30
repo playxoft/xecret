@@ -1,9 +1,13 @@
 import { fromBase64Url, timingSafeEqual } from '@xecret/core/crypto';
 import {
   findShareLink,
+  MAX_SHARE_OPEN_FAILURES,
   noteObjectKey,
   queueNoteObjectDeletion,
-  recordShareOpenFailure,
+  endShareLink,
+  releaseShareAttempt,
+  reserveShareAttempt,
+  shareLinkStillAllowed,
   spendShareView,
 } from '@xecret/db/repositories';
 import { errors } from '@/server/errors';
@@ -83,13 +87,28 @@ export const POST = publicRoute<{ shareId: string }>(async ({ request, params, s
     );
   }
 
+  // A link from an organisation's notes opens only while the organisation
+  // allows links and its maker is still a member: switching links off, or
+  // removing somebody, reaches the links already sent.
+  if (!(await shareLinkStillAllowed(services.db, link))) gone();
+
   if (link.passcodeVerifierHash !== null) {
+    // The attempt is taken before the comparison, so guesses sent all at once
+    // are still five guesses — not as many as arrive before the fifth failure
+    // is written.
+    const used = await reserveShareAttempt(services.db, shareId);
+    if (used === null) gone();
     const right =
       body.passcodeVerifier !== undefined &&
       (await digestMatches(body.passcodeVerifier, link.passcodeVerifierHash));
-    if (!right) {
-      const attemptsLeft = await recordShareOpenFailure(services.db, shareId);
-      if (attemptsLeft === 0) await dropPayload(services, shareId);
+    if (right) {
+      await releaseShareAttempt(services.db, shareId);
+    } else {
+      const attemptsLeft = Math.max(0, MAX_SHARE_OPEN_FAILURES - used);
+      if (attemptsLeft === 0) {
+        await endShareLink(services.db, shareId);
+        await dropPayload(services, shareId);
+      }
       return json(
         {
           error: {

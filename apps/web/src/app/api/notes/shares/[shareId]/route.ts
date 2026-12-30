@@ -9,6 +9,7 @@ import {
   countLiveShareLinks,
   findNotePage,
   insertShareLink,
+  lockNoteSpace,
   liveShareLinkBytes,
   MAX_LIVE_SHARE_LINKS,
   noteObjectKey,
@@ -93,25 +94,39 @@ export const PUT = authenticatedRoute<Params>(
     if (bytes.byteLength <= NOTE_FILE_OVERHEAD_BYTES || !looksLikeNoteFile(bytes)) {
       throw errors.badRequest('That is not an encrypted share payload.');
     }
-    if ((await liveShareLinkBytes(services.db, userId)) + bytes.byteLength > MAX_LIVE_SHARE_BYTES) {
-      throw errors.conflict(
-        'Your links waiting to be opened hold too much already. Revoke some, or share a page with fewer pictures.',
-      );
-    }
 
-    await insertShareLink(services.db, {
-      id: shareId,
-      createdBy: userId,
-      orgId,
-      pageId: query.pageId ?? null,
-      sizeBytes: bytes.byteLength,
-      passcodeSalt: query.passcodeSalt === undefined ? null : fromBase64Url(query.passcodeSalt),
-      openVerifierHash: fromBase64Url(query.verifierHash),
-      passcodeVerifierHash:
-        query.passcodeVerifierHash === undefined ? null : fromBase64Url(query.passcodeVerifierHash),
-      maxViews: query.maxViews === undefined ? 1 : Number(query.maxViews),
-      expiresAt: new Date(Date.now() + hours * 3_600_000),
-    }).catch(repositoryAnswer);
+    // Counted again, with the insert, under the person's lock: links made at
+    // the same moment cannot all pass the two ceilings on the same count.
+    await services.db
+      .transaction(async (tx) => {
+        await lockNoteSpace(tx, { kind: 'personal', userId });
+        if ((await countLiveShareLinks(tx, userId)) >= MAX_LIVE_SHARE_LINKS) {
+          throw errors.conflict(
+            `You have ${MAX_LIVE_SHARE_LINKS} links waiting to be opened. Revoke some before making more.`,
+          );
+        }
+        if ((await liveShareLinkBytes(tx, userId)) + bytes.byteLength > MAX_LIVE_SHARE_BYTES) {
+          throw errors.conflict(
+            'Your links waiting to be opened hold too much already. Revoke some, or share a page with fewer pictures.',
+          );
+        }
+        await insertShareLink(tx, {
+          id: shareId,
+          createdBy: userId,
+          orgId,
+          pageId: query.pageId ?? null,
+          sizeBytes: bytes.byteLength,
+          passcodeSalt: query.passcodeSalt === undefined ? null : fromBase64Url(query.passcodeSalt),
+          openVerifierHash: fromBase64Url(query.verifierHash),
+          passcodeVerifierHash:
+            query.passcodeVerifierHash === undefined
+              ? null
+              : fromBase64Url(query.passcodeVerifierHash),
+          maxViews: query.maxViews === undefined ? 1 : Number(query.maxViews),
+          expiresAt: new Date(Date.now() + hours * 3_600_000),
+        });
+      })
+      .catch(repositoryAnswer);
 
     try {
       await putNoteObject(services, noteObjectKey('share', shareId), bytes);

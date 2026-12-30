@@ -85,6 +85,7 @@ export function ConflictDialog({
   const [reveal, setReveal] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState<Side | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,15 +99,15 @@ export function ConflictDialog({
     return () => {
       cancelled = true;
     };
-    // Read once, when the comparison opens.
+    // Read when the comparison opens, and again on Retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
 
   async function copyAll(version: PageVersion, side: Side): Promise<void> {
     const text = toMarkdown(version.title.title, version.doc);
     try {
       await navigator.clipboard.writeText(text);
-      scheduleClipboardClear(text);
+      scheduleClipboardClear();
       setCopied(side);
       window.setTimeout(() => setCopied(null), 1500);
     } catch {
@@ -129,10 +130,13 @@ export function ConflictDialog({
     }
   }
 
-  const column = (side: Side, version: PageVersion, other: PageVersion, caption: string) => {
-    const blocks = marked(version.doc, other.doc);
+  const column = (side: Side, version: PageVersion, other: PageVersion | null, caption: string) => {
+    // Without the other version to compare with, nothing is marked.
+    const blocks = other
+      ? marked(version.doc, other.doc)
+      : (version.doc.content ?? []).map((block) => ({ block, differs: false }));
     const changed = blocks.filter((entry) => entry.differs).length;
-    const titleDiffers = version.title.title !== other.title.title;
+    const titleDiffers = other !== null && version.title.title !== other.title.title;
     const tone =
       side === 'mine' ? 'border-emerald-500 bg-emerald-500/10' : 'border-amber-500 bg-amber-500/10';
     return (
@@ -170,6 +174,11 @@ export function ConflictDialog({
           ) : (
             blocks.map(({ block, differs }, index) => (
               <div key={index} className={cn('rounded-sm px-1', differs && `border-l-2 ${tone}`)}>
+                {differs ? (
+                  <span className="sr-only">
+                    {side === 'mine' ? 'Only in your version:' : 'Only in the saved version:'}
+                  </span>
+                ) : null}
                 <DocView
                   doc={{ type: 'doc', content: [block] }}
                   load={load}
@@ -230,9 +239,25 @@ export function ConflictDialog({
             </Button>
           </div>
           {failure !== null ? (
-            <Alert tone="danger" title="The saved version could not be opened">
-              {notesError(failure)}
-            </Alert>
+            <>
+              <Alert tone="danger" title="The saved version could not be opened">
+                <p>{notesError(failure)}</p>
+                <Button
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => {
+                    setFailure(null);
+                    setAttempt((value) => value + 1);
+                  }}
+                >
+                  Try again
+                </Button>
+              </Alert>
+              {/* Yours is still here to copy, duplicate or keep. */}
+              <div className="grid min-h-0 flex-1 gap-3">
+                {column('mine', mine, null, 'On this screen, not saved')}
+              </div>
+            </>
           ) : theirs === null ? (
             <div className="text-fg-muted flex items-center gap-2 text-sm">
               <Spinner label="Decrypting" /> Decrypting the saved version…

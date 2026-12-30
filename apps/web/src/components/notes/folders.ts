@@ -1,5 +1,6 @@
 'use client';
 
+import { isApiError } from '@/lib/api';
 import * as notesApi from './notes-api';
 import { encryptTitle, pageKey } from './notes-crypto';
 import type { Notebook } from './use-notebook';
@@ -68,11 +69,22 @@ export async function saveFolderTitle(
       color: title.color ?? null,
     },
   );
-  await notesApi.savePage(notebook.target, folder.wire.id, {
-    expectedRevision: folder.wire.revision,
-    keyVersion: folder.wire.keyVersion,
-    encTitle,
-  });
+  const save = (expectedRevision: number) =>
+    notesApi.savePage(notebook.target, folder.wire.id, {
+      expectedRevision,
+      keyVersion: folder.wire.keyVersion,
+      encTitle,
+    });
+  try {
+    await save(folder.wire.revision);
+  } catch (cause) {
+    // Renamed, then recoloured before the listing caught up: the folder's own
+    // last save is the newer revision. Once more, from the one it has now.
+    if (!isApiError(cause) || cause.code !== 'conflict') throw cause;
+    const { page } = await notesApi.getPage(notebook.target, folder.wire.id);
+    if (page.keyVersion !== folder.wire.keyVersion) throw cause;
+    await save(page.revision);
+  }
   notebook.setLocalTitle(folder.wire.id, title);
   await notebook.reload();
 }

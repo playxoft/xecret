@@ -43,6 +43,7 @@ export const POST = authenticatedRoute<{ orgSlug: string; pageId: string }>(
       expectedRevision: body.expectedRevision,
       encTitle: encodeBlob(body.encTitle),
       encBody: encodeBlob(body.encBody),
+      onlyIfDue: page.grant?.role !== 'manager',
       grants: body.grants.map((grant) => ({
         userId: grant.userId,
         sealedKey: encodeBlob(grant.sealedKey),

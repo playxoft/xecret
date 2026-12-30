@@ -144,6 +144,8 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
         // The shell pads its content; the notes take the whole area instead,
         // and exactly the window's height, so nothing but the panes scrolls.
         '-mx-4 -my-6 flex h-[calc(100dvh-var(--topbar-height))] flex-col overflow-hidden sm:-mx-6 sm:-my-8',
+        // Printed, the page runs its full length, not one window's height.
+        'print:m-0 print:block print:h-auto print:overflow-visible',
         blurred && 'note-privacy-blur',
       )}
     >
@@ -580,7 +582,7 @@ function ReadyScreen({
   );
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="flex min-h-0 flex-1 print:block">
       <aside
         className={cn(
           'border-line bg-canvas-inset relative w-full shrink-0 border-r md:block md:w-(--notes-sidebar) print:hidden',
@@ -604,7 +606,7 @@ function ReadyScreen({
         className={cn(
           // Relative: the page's floating menus are placed in, scroll with and
           // are clipped by this pane, not the window.
-          'relative min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8',
+          'relative min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8 print:overflow-visible print:p-0',
           pageId === null && !trashShown && 'hidden md:block',
           showTree && 'hidden md:block',
         )}
@@ -905,11 +907,13 @@ function TrashView({ notebook, onBack }: { notebook: Notebook; onBack: () => voi
         onOpenChange={(open) => {
           if (!open) setPurging(null);
         }}
-        title={`Delete “${purging?.title.title || 'Untitled'}” for good?`}
+        title={`Delete “${purging?.title.title || (purging && isFolder(purging) ? 'Untitled folder' : 'Untitled')}” for good?`}
         description={
-          notebook.target.kind === 'org'
-            ? 'The page and the pages inside it that you manage are deleted now, with their pictures, files and history; pages inside it that others manage move to the top level. This cannot be undone — not by you, and not by xecret.'
-            : 'The page and the pages inside it are deleted now, with their pictures, files and history. This cannot be undone — not by you, and not by xecret.'
+          purging && isFolder(purging)
+            ? notebook.target.kind === 'org'
+              ? 'The folder and what is inside it that you manage are deleted now, pages with their pictures, files and history; anything inside that others manage moves to the top level. This cannot be undone — not by you, and not by xecret.'
+              : 'The folder and everything inside it are deleted now, pages with their pictures, files and history. This cannot be undone — not by you, and not by xecret.'
+            : 'The page is deleted now, with its pictures, files and history. This cannot be undone — not by you, and not by xecret.'
         }
         confirmLabel="Delete for good"
         onConfirm={async () => {

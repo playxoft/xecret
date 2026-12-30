@@ -60,6 +60,17 @@ import type { NoteDoc, NotesTarget, NoteTitle, ShareLinkWire } from './types';
  * A snapshot of the page as it is now. Later edits do not reach the link.
  */
 
+/** A document with every file block's key taken out. */
+function withoutFileKeys(node: NoteDoc): NoteDoc {
+  const isFile = node.type === 'secureImage' || node.type === 'attachment';
+  const attrs = isFile && node.attrs ? { ...node.attrs, key: null } : node.attrs;
+  return {
+    ...node,
+    ...(attrs === undefined ? {} : { attrs }),
+    ...(node.content ? { content: node.content.map(withoutFileKeys) } : {}),
+  };
+}
+
 export interface SharePayload {
   v: 1;
   title: NoteTitle;
@@ -130,7 +141,10 @@ export function ShareLinkDialog({
         const blob = await load({ fileId, key }, mime);
         files[fileId] = { mime, data: toBase64Url(new Uint8Array(await blob.arrayBuffer())) };
       }
-      const payload: SharePayload = { v: 1, title, doc, files };
+      // The file blocks keep their ids, which the payload's own `files` are
+      // keyed by, and lose their keys: the recipient needs the bytes in the
+      // payload, never the key to an object in this notebook.
+      const payload: SharePayload = { v: 1, title, doc: withoutFileKeys(doc), files };
       const bytes = new TextEncoder().encode(JSON.stringify(payload));
       if (bytes.length > MAX_NOTE_SHARE_BYTES) {
         throw new Error(

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 
 import { MAX_NOTE_FOLDER_DEPTH } from '@xecret/core/crypto/client';
@@ -31,6 +31,8 @@ import {
 import { searchablePage } from './export';
 import { FOLDER_COLORS, folderColor, NEW_FOLDER_TITLE, saveFolderTitle } from './folders';
 import { MovePageDialog } from './move-page-dialog';
+import { pageKey } from './notes-crypto';
+import { ShareMembersDialog } from './share-members-dialog';
 import * as notesApi from './notes-api';
 import { notesError } from './notes-errors';
 import { FolderPlusIcon, FolderSolidIcon, PaletteIcon } from './notes-icons';
@@ -93,6 +95,7 @@ export function NotesSidebar({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<NotePageItem | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<NotePageItem | null>(null);
 
   const items = notebook.pages;
   const tree = useMemo(() => buildTree(items), [items]);
@@ -238,6 +241,7 @@ export function NotesSidebar({
             }}
             onNewFolder={() => void newFolder(item.wire.id)}
             onMoveTo={() => setMoving(item.wire.id)}
+            {...(notebook.target.kind === 'org' ? { onShare: () => setSharing(item) } : {})}
             onDelete={() => setDeleting(item)}
           />
           {!collapsed.has(item.wire.id) && (tree.children.get(item.wire.id)?.length ?? 0) > 0 ? (
@@ -413,6 +417,14 @@ export function NotesSidebar({
           }
         }}
       />
+      {sharing !== null && notebook.target.kind === 'org' ? (
+        <FolderShareDialog
+          notebook={notebook}
+          orgId={notebook.target.orgId}
+          folder={sharing}
+          onClose={() => setSharing(null)}
+        />
+      ) : null}
       {moving !== null ? (
         <MovePageDialog
           notebook={notebook}
@@ -425,6 +437,66 @@ export function NotesSidebar({
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A folder shared with members, in an organisation: its key is opened here and
+ * handed to the usual sharing dialog, which seals it to each person chosen.
+ * Pages made in the folder afterwards are shared with the same people
+ * (`use-notebook.ts`); pages already in it keep their own sharing.
+ */
+function FolderShareDialog({
+  notebook,
+  orgId,
+  folder,
+  onClose,
+}: {
+  notebook: Notebook;
+  orgId: string;
+  folder: NotePageItem;
+  onClose: () => void;
+}) {
+  const [key, setKey] = useState<Uint8Array | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const vault = notebook.vault;
+  useEffect(() => {
+    if (vault === null) return;
+    let cancelled = false;
+    pageKey(vault, folder.wire, null)
+      .then((opened) => {
+        if (!cancelled) setKey(opened);
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setFailed(notesError(cause));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [vault, folder.wire]);
+  if (failed !== null) {
+    return (
+      <ConfirmDialog
+        open
+        onOpenChange={(open) => (open ? undefined : onClose())}
+        title="This folder could not be opened"
+        description={failed}
+        confirmLabel="Close"
+        confirmVariant="primary"
+        onConfirm={onClose}
+      />
+    );
+  }
+  if (key === null) return null;
+  return (
+    <ShareMembersDialog
+      orgId={orgId}
+      page={{ ...folder.wire, encBody: '' }}
+      pageKey={key as Uint8Array<ArrayBuffer>}
+      canManage={folder.wire.grant?.role === 'manager'}
+      onClose={onClose}
+      onChanged={() => void notebook.reload()}
+    />
   );
 }
 
@@ -547,6 +619,7 @@ function FolderRow({
   onNewPage,
   onNewFolder,
   onMoveTo,
+  onShare,
   onDelete,
 }: RowCommon & {
   folder: NotePageItem;
@@ -562,6 +635,8 @@ function FolderRow({
   onNewPage: () => void;
   onNewFolder: () => void;
   onMoveTo: () => void;
+  /** Organisations only: share the folder, and with it the pages made in it from now on. */
+  onShare?: () => void;
   onDelete: () => void;
 }) {
   const [over, setOver] = useState(false);
@@ -628,7 +703,7 @@ function FolderRow({
         </button>
       )}
       {canEdit && !renaming ? (
-        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
           <Tooltip content="New page in this folder">
             <button
               type="button"
@@ -676,6 +751,9 @@ function FolderRow({
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuItem onSelect={onMoveTo}>Move to…</DropdownMenuItem>
+              {onShare ? (
+                <DropdownMenuItem onSelect={onShare}>Share with members</DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem className="text-danger-text" onSelect={onDelete}>
                 Move to Trash

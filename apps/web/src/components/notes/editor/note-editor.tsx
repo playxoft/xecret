@@ -14,8 +14,16 @@ import {
   ariaModKey,
   CheckIcon,
   CopyIcon,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  ExternalLinkIcon,
+  MoreHorizontalIcon,
   Shortcut,
+  Spinner,
   Tooltip,
+  UnsavedChangesGuard,
   useModKey,
 } from '@/components/ui';
 import {
@@ -109,35 +117,40 @@ const FILE_NODES = new Set(['secureImage', 'attachment']);
  * another page would show as broken, and break for good when the first page let
  * it go. Answers the slice, and whether anything was left out.
  */
-function withoutForeignFiles(slice: Slice, known: ReadonlySet<string>): [Slice, boolean] {
+function withoutForeignFiles(slice: Slice, known: ReadonlyMap<string, string>): [Slice, boolean] {
   let dropped = false;
   const filter = (fragment: Fragment): Fragment => {
     const kept: ProseMirrorNode[] = [];
     fragment.forEach((node) => {
       if (FILE_NODES.has(node.type.name)) {
         const fileId = node.attrs['fileId'];
-        if (typeof fileId !== 'string' || !known.has(fileId)) {
+        const key = typeof fileId === 'string' ? known.get(fileId) : undefined;
+        if (key === undefined) {
           dropped = true;
           return;
         }
+        // The clipboard never carries a file's key (`file-nodes.tsx`): it comes
+        // back from what this page already holds.
+        kept.push(node.type.create({ ...node.attrs, key }, node.content, node.marks));
+        return;
       }
       kept.push(node.copy(filter(node.content)));
     });
     return Fragment.fromArray(kept);
   };
-  const content = filter(slice.content);
-  return dropped ? [new Slice(content, slice.openStart, slice.openEnd), true] : [slice, false];
+  return [new Slice(filter(slice.content), slice.openStart, slice.openEnd), dropped];
 }
 
-/** Every file id a document shows. */
-function fileIdsOf(doc: ProseMirrorNode): string[] {
-  const ids: string[] = [];
+/** Every file a document shows, with its key. */
+function fileKeysOf(doc: ProseMirrorNode): [string, string][] {
+  const found: [string, string][] = [];
   doc.descendants((node) => {
-    if (FILE_NODES.has(node.type.name) && typeof node.attrs['fileId'] === 'string') {
-      ids.push(node.attrs['fileId']);
+    const { fileId, key } = node.attrs as { fileId?: unknown; key?: unknown };
+    if (FILE_NODES.has(node.type.name) && typeof fileId === 'string' && typeof key === 'string') {
+      found.push([fileId, key]);
     }
   });
-  return ids;
+  return found;
 }
 
 /**
@@ -158,12 +171,14 @@ async function insertFiles(
   files: NoteEditorFiles | null,
   list: readonly File[],
   onError: (message: string) => void,
+  track: (change: number) => void,
   position?: number,
 ): Promise<void> {
   if (!files) return;
   for (const file of list) {
     const kind =
       file.type.startsWith('image/') && file.type !== 'image/svg+xml' ? 'image' : 'attachment';
+    track(1);
     try {
       const attrs = await files.upload(file, kind);
       const node = { type: kind === 'image' ? 'secureImage' : 'attachment', attrs };
@@ -171,6 +186,8 @@ async function insertFiles(
       else editor.chain().focus().insertContentAt(position, node).run();
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : 'That file could not be added.');
+    } finally {
+      track(-1);
     }
   }
 }
@@ -210,13 +227,15 @@ export function NoteEditor({
   // Every file this editor has shown — what it opened with and what was added
   // since — so a picture cut and pasted back on this page is still its own, and
   // one pasted from another page is not.
-  const seenFiles = useRef(new Set<string>());
+  const seenFiles = useRef(new Map<string, string>());
+  const [uploading, setUploading] = useState(0);
+  const track = useCallback((change: number) => setUploading((count) => count + change), []);
 
   useEffect(() => {
     if (!editor) return;
-    for (const id of fileIdsOf(editor.state.doc)) seenFiles.current.add(id);
+    for (const [id, key] of fileKeysOf(editor.state.doc)) seenFiles.current.set(id, key);
     const changed = () => {
-      for (const id of fileIdsOf(editor.state.doc)) seenFiles.current.add(id);
+      for (const [id, key] of fileKeysOf(editor.state.doc)) seenFiles.current.set(id, key);
       onChange(editor.getJSON() as NoteDoc);
     };
     editor.on('update', changed);
@@ -236,7 +255,8 @@ export function NoteEditor({
         empty && editor.isEditable && $from.parent.type.name !== 'codeBlock'
           ? $from.parent.textBetween(0, $from.parentOffset, undefined, '￼')
           : '';
-      const match = /(?:^|\s)\/([a-zA-Z0-9 ]{0,24})$/.exec(before);
+      // "/" then a word: not "/ ", so "PIN / password" and "1 / 2" stay text.
+      const match = /(?:^|\s)\/([a-zA-Z0-9][a-zA-Z0-9 ]{0,23})?$/.exec(before);
       const query = match ? (match[1] ?? '') : null;
       if (query !== lastQuery) {
         lastQuery = query;
@@ -308,18 +328,36 @@ export function NoteEditor({
           return cleaned;
         },
         handlePaste: (_view, event) => {
-          const list = Array.from(event.clipboardData?.files ?? []);
+          const data = event.clipboardData;
+          const list = Array.from(data?.files ?? []);
           if (list.length === 0) return false;
+          // Excel, Word and OneNote put a picture of the copied text beside the
+          // text: when there is text, the text is what was meant.
+          if (data && (data.types.includes('text/html') || data.getData('text/plain') !== '')) {
+            return false;
+          }
           event.preventDefault();
-          void insertFiles(editor, files, list, onError);
+          void insertFiles(editor, files, list, onError, track);
           return true;
+        },
+        handleDOMEvents: {
+          // Hidden text copied the ordinary way is cleared from the clipboard
+          // too, as the menu's Copy button does.
+          copy: (view) => {
+            const { from, to } = view.state.selection;
+            const secret = view.state.schema.marks['secret'];
+            if (secret && from !== to && view.state.doc.rangeHasMark(from, to, secret)) {
+              scheduleClipboardClear();
+            }
+            return false;
+          },
         },
         handleDrop: (view, event) => {
           const list = Array.from(event.dataTransfer?.files ?? []);
           if (list.length === 0) return false;
           event.preventDefault();
           const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
-          void insertFiles(editor, files, list, onError, at?.pos);
+          void insertFiles(editor, files, list, onError, track, at?.pos);
           return true;
         },
         handleKeyDown: (_view, event) => {
@@ -346,7 +384,7 @@ export function NoteEditor({
         },
       },
     });
-  }, [editor, files, onError, slash, slashItems, activeIndex, choose]);
+  }, [editor, files, onError, slash, slashItems, activeIndex, choose, track]);
 
   if (!editor) return <div className="note-prose text-fg-subtle">Opening…</div>;
 
@@ -374,11 +412,29 @@ export function NoteEditor({
             shift: { padding: 8 },
           }}
           shouldShow={({ editor: current, from, to }) =>
-            from !== to && !current.isActive('secureImage') && !current.isActive('attachment')
+            current.isEditable &&
+            from !== to &&
+            !current.isActive('secureImage') &&
+            !current.isActive('attachment')
           }
         >
           <SelectionMenu editor={editor} onError={onError} />
         </BubbleMenu>
+
+        {uploading > 0 ? (
+          <div
+            role="status"
+            className="text-fg-muted bg-surface border-line mb-3 flex items-center gap-2 rounded-md border px-3 py-2 text-sm"
+          >
+            <Spinner label="Uploading" />
+            Encrypting and uploading {uploading === 1 ? 'a file' : `${uploading} files`}… Stay on
+            this page until it is done.
+          </div>
+        ) : null}
+        <UnsavedChangesGuard
+          when={uploading > 0}
+          description="A picture or file is still being encrypted and uploaded."
+        />
 
         <EditorContent editor={editor} />
 
@@ -422,7 +478,7 @@ export function NoteEditor({
           onChange={(event) => {
             const list = Array.from(event.target.files ?? []);
             event.target.value = '';
-            void insertFiles(editor, files, list, onError);
+            void insertFiles(editor, files, list, onError, track);
           }}
         />
         <input
@@ -433,7 +489,7 @@ export function NoteEditor({
           onChange={(event) => {
             const list = Array.from(event.target.files ?? []);
             event.target.value = '';
-            void insertFiles(editor, files, list, onError);
+            void insertFiles(editor, files, list, onError, track);
           }}
         />
       </div>
@@ -550,7 +606,7 @@ function Toolbar({
       role="toolbar"
       aria-label="Formatting"
       data-note-toolbar=""
-      className="border-line bg-canvas/95 sticky top-0 z-10 -mx-1 mb-4 border-b backdrop-blur"
+      className="border-line bg-canvas/95 sticky top-0 z-10 -mx-1 mb-4 border-b backdrop-blur print:hidden"
     >
       {/* One line, always: on a narrow window it scrolls sideways instead of wrapping. */}
       <div className="flex [scrollbar-width:none] flex-nowrap items-center gap-px overflow-x-auto px-1 py-1.5">
@@ -636,14 +692,6 @@ function Toolbar({
         >
           <HighlightIcon />
         </ToolButton>
-        <ToolButton
-          label="Inline code"
-          shortcut="code"
-          active={state.code}
-          onClick={() => chain().toggleCode().run()}
-        >
-          <CodeIcon />
-        </ToolButton>
         <Divider />
         <ToolButton
           label="Hidden text"
@@ -687,41 +735,105 @@ function Toolbar({
           <CheckListIcon />
         </ToolButton>
         <Divider />
-        <ToolButton
-          label="Quote"
-          shortcut="quote"
-          active={state.quote}
-          onClick={() => chain().toggleBlockquote().run()}
-        >
-          <QuoteIcon />
-        </ToolButton>
-        <ToolButton
-          label="Code block"
-          shortcut="codeBlock"
-          active={state.codeBlock}
-          onClick={() => chain().toggleCodeBlock().run()}
-        >
-          <CodeBlockIcon />
-        </ToolButton>
-        <ToolButton
-          label="Table"
-          onClick={() => chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
-        >
-          <TableIcon />
-        </ToolButton>
-        <ToolButton label="Divider" onClick={() => chain().setHorizontalRule().run()}>
-          <DividerIcon />
-        </ToolButton>
-        <Divider />
+
         <ToolButton label="Add a picture" disabled={!filesEnabled} onClick={onImage}>
           <ImageIcon />
         </ToolButton>
         <ToolButton label="Attach a file or PDF" disabled={!filesEnabled} onClick={onFile}>
           <PaperclipIcon />
         </ToolButton>
+        <MoreTools editor={editor} active={state} />
       </div>
       {linking ? <LinkField editor={editor} onDone={() => setLinking(false)} /> : null}
     </div>
+  );
+}
+
+/**
+ * The tools reached for least — inline code, quote, code block, table, divider
+ * — in one menu at the toolbar's end, so the toolbar keeps to one line on a
+ * laptop beside both sidebars. Each still shows its shortcut, and the shortcuts
+ * work whether the menu is open or not.
+ */
+function MoreTools({
+  editor,
+  active,
+}: {
+  editor: Editor;
+  active: { code: boolean; quote: boolean; codeBlock: boolean };
+}) {
+  const mod = useModKey();
+  const chain = () => editor.chain().focus();
+  const items: {
+    label: string;
+    icon: ReactNode;
+    shortcut?: ShortcutName;
+    on?: boolean;
+    run: () => void;
+  }[] = [
+    {
+      label: 'Inline code',
+      icon: <CodeIcon />,
+      shortcut: 'code',
+      on: active.code,
+      run: () => chain().toggleCode().run(),
+    },
+    {
+      label: 'Quote',
+      icon: <QuoteIcon />,
+      shortcut: 'quote',
+      on: active.quote,
+      run: () => chain().toggleBlockquote().run(),
+    },
+    {
+      label: 'Code block',
+      icon: <CodeBlockIcon />,
+      shortcut: 'codeBlock',
+      on: active.codeBlock,
+      run: () => chain().toggleCodeBlock().run(),
+    },
+    {
+      label: 'Table',
+      icon: <TableIcon />,
+      run: () => chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+    },
+    { label: 'Divider', icon: <DividerIcon />, run: () => chain().setHorizontalRule().run() },
+  ];
+  return (
+    <DropdownMenu>
+      <Tooltip content="More tools" side="bottom">
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="More tools"
+            onMouseDown={(event) => event.preventDefault()}
+            className={cn(
+              'inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors [&_svg]:size-[1.05rem]',
+              items.some((item) => item.on)
+                ? 'bg-accent-tint text-accent-text'
+                : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+            )}
+          >
+            <MoreHorizontalIcon />
+          </button>
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-60">
+        {items.map((item) => (
+          <DropdownMenuItem key={item.label} onSelect={item.run}>
+            <span
+              className={cn('mr-2 [&_svg]:size-4', item.on ? 'text-accent-text' : 'text-fg-muted')}
+            >
+              {item.icon}
+            </span>
+            {item.label}
+            {item.shortcut && mod !== null ? (
+              <Shortcut className="ml-auto" keys={platformKeys(SHORTCUTS[item.shortcut], mod)} />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -742,7 +854,21 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }) {
         if (href === '') editor.chain().focus().extendMarkRange('link').unsetLink().run();
         else {
           const withScheme = /^(https?:\/\/|mailto:)/i.test(href) ? href : `https://${href}`;
-          editor.chain().focus().extendMarkRange('link').setLink({ href: withScheme }).run();
+          if (editor.state.selection.empty && typeof current !== 'string') {
+            // Nothing selected: the link goes in as its own text.
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: 'text',
+                text: href,
+                marks: [{ type: 'link', attrs: { href: withScheme } }],
+              })
+              .insertContent(' ')
+              .run();
+          } else {
+            editor.chain().focus().extendMarkRange('link').setLink({ href: withScheme }).run();
+          }
         }
         onDone();
       }}
@@ -767,6 +893,17 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }) {
       >
         {value.trim() === '' && typeof current === 'string' ? 'Remove' : 'Save'}
       </button>
+      {typeof current === 'string' && /^(https?:\/\/|mailto:)/i.test(current) ? (
+        <a
+          href={current}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="text-fg-muted hover:bg-surface-hover hover:text-fg inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-sm"
+        >
+          <ExternalLinkIcon className="size-4" />
+          Open
+        </a>
+      ) : null}
     </form>
   );
 }
@@ -801,7 +938,7 @@ function SelectionMenu({
       await navigator.clipboard.writeText(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-      scheduleClipboardClear(text);
+      scheduleClipboardClear();
     } catch {
       onError('Your browser did not allow copying. Select the text and copy it yourself.');
     }

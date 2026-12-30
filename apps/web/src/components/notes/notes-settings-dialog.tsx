@@ -108,6 +108,9 @@ export function NotesSettingsDialog({
       await notebook.reload();
     } catch (cause) {
       setError(cause);
+      // A switch that stopped half-way left the notebook mid re-key: read it
+      // again, so trying again resumes rather than starts from what was.
+      await notebook.reload().catch(() => undefined);
     } finally {
       setWorking(false);
       setProgress(null);

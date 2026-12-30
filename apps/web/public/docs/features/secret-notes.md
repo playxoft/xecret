@@ -54,8 +54,8 @@ An organisation's owner or admin makes the same choice for its shared notes.
 There are three ways to format, and they all do the same thing:
 
 - **The toolbar** above every page: headings, bold, italic, underline, lists,
-  checklists, quotes, code, tables, pictures and files. Hover over a button to
-  see its name and its shortcut.
+  checklists, pictures and files, with quotes, code, tables and dividers under
+  **⋯ More tools**. Hover over a button to see its name and its shortcut.
 - **Select some text** for a menu over it.
 - **Shortcuts**, as in Notion: type `/` for any block, `# ` for a heading,
   `- ` for a list, `[] ` for a checklist, or press a key combination:
@@ -78,7 +78,9 @@ There are three ways to format, and they all do the same thing:
 Press **Enter** in a page's title to start writing in the page.
 
 Pages save themselves a moment after you stop typing, and **Ctrl/⌘ + S** saves
-at once. The line above the page says when it was last saved. If the same page
+at once. If a save can't reach xecret — the connection drops, you leave the
+page, or your vault locks — what you wrote is kept on your device, encrypted,
+and the page offers it back the next time you open it. The line above the page says when it was last saved. If the same page
 was changed in another tab or on another device while you were writing, xecret
 says so and offers **Compare and choose**: the two versions side by side, with
 what differs marked. Keep yours or theirs whole — and before you do, copy
@@ -121,6 +123,11 @@ carries. Pictures can be up to 10 MB after shrinking; files and PDFs up to 25 MB
   page to it.
 - Drag the sidebar's right edge to make it wider; xecret remembers the width on
   this device. Folders don't count towards your plan's pages.
+- In an organisation's shared notes, **Share with members** in a folder's
+  **⋯** menu shares the folder. Pages made in it afterwards are shared with the
+  same people; pages already in it keep their own sharing.
+- **Storage** counts your pictures and files and the text of your pages,
+  including pages in the Trash until they are deleted for good.
 - **Pin** the pages you open most from the page's **⋯** menu.
 - **Search** finds pages by title straight away. **Search inside pages too**
   looks through the words on each page. Search happens on your device: your
@@ -134,7 +141,8 @@ From a page's **⋯** menu:
 
 - **Ask for my passphrase to open** puts your vault passphrase in front of that
   one page, even while your vault is unlocked.
-- **Page history** shows earlier versions and restores any of them.
+- **Page history** shows earlier versions and restores any of them. Restoring
+  keeps what the page said just before in the history too, so you can go back.
 - **Print** prints the page with hidden text shown, for a paper copy of backup
   codes kept somewhere safe.
 - **Download as Markdown** saves the page as a readable file.

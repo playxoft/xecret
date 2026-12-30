@@ -126,12 +126,16 @@ export function blockCommands(context: BlockCommandContext): BlockCommand[] {
   ];
 }
 
-/** The commands whose label or keywords contain every word of `query`. */
+/**
+ * The commands where every word of `query` starts a word of the label or the
+ * keywords. By word starts, not anywhere inside: "or" must not find "password"
+ * after somebody types "and / or".
+ */
 export function filterCommands(commands: BlockCommand[], query: string): BlockCommand[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return commands;
   return commands.filter((command) => {
-    const haystack = `${command.label} ${command.keywords}`.toLowerCase();
-    return words.every((word) => haystack.includes(word));
+    const tokens = `${command.label} ${command.keywords}`.toLowerCase().split(/[\s/]+/);
+    return words.every((word) => tokens.some((token) => token.startsWith(word)));
   });
 }

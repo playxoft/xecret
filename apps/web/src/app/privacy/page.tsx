@@ -609,6 +609,13 @@ const SECTIONS: readonly LegalSection[] = [
           wide you last made the Secret Notes sidebar, in pixels.
         </>,
         <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.notes.draft.v1.</code>
+          followed by a page&rsquo;s id: writing on that page that has not reached xecret yet,
+          encrypted exactly as a save would send it, so a dropped connection or a locked vault loses
+          nothing. Removed once the page is saved, and after two weeks at most; it opens only with
+          that page&rsquo;s key.
+        </>,
+        <>
           <code className="text-fg font-mono text-[0.9em]">xecret.nudge.unlock.v1</code>: when this
           browser last offered you a faster way to unlock your vault, as a timestamp, so that the
           offer is not made again for 30 days.

@@ -585,12 +585,24 @@ export async function countLiveNotePages(exec: Executor, space: NoteSpace): Prom
   return row?.total ?? 0;
 }
 
-/** Live folders in a space, against `MAX_NOTE_FOLDERS`. */
+/**
+ * Live folders against `MAX_NOTE_FOLDERS`: a person's own, in their notebook;
+ * in an organisation, the ones the caller made. Counted per member there, so
+ * one member's folders — which nobody else may even see — never use up
+ * everybody's.
+ */
 export async function countLiveNoteFolders(exec: Executor, space: NoteSpace): Promise<number> {
   const [row] = await exec
     .select({ total: count() })
     .from(notePages)
-    .where(and(inSpace(space), isNull(notePages.deletedAt), eq(notePages.kind, 'folder')));
+    .where(
+      and(
+        inSpace(space),
+        isNull(notePages.deletedAt),
+        eq(notePages.kind, 'folder'),
+        ...(space.kind === 'org' ? [eq(notePages.createdBy, space.userId)] : []),
+      ),
+    );
   return row?.total ?? 0;
 }
 
@@ -612,22 +624,34 @@ export async function countNoteKinds(
 }
 
 /**
- * Bytes of files a space holds — the `noteStorageMb` count. Every stored file
- * counts until it is deleted: the Trash's, because a restored page brings its
- * pictures back, and an upload no page names yet, or names no longer, until the
- * purge removes it a day later. Counting less would let a person upload past
- * the quota, wait for the uploads to stop counting, then name them all.
+ * Bytes a space holds — the `noteStorageMb` count: its files, and its pages'
+ * encrypted titles and bodies. Every stored file counts until it is deleted:
+ * the Trash's, because a restored page brings its pictures back, and an upload
+ * no page names yet, or names no longer, until the purge removes it a day
+ * later. Counting less would let a person upload past the quota, wait for the
+ * uploads to stop counting, then name them all.
  */
 export async function noteStorageBytes(exec: Executor, space: NoteSpace): Promise<number> {
   const owner =
     space.kind === 'personal'
       ? eq(noteFiles.ownerUserId, space.userId)
       : eq(noteFiles.orgId, space.orgId);
-  const [row] = await exec
+  const [files] = await exec
     .select({ total: sum(noteFiles.sizeBytes).mapWith(Number) })
     .from(noteFiles)
     .where(owner);
-  return row?.total ?? 0;
+  // The pages' own titles and bodies, which live in the database: the Trash's
+  // too, for 30 days. Left out, a page and folder count of live rows only would
+  // let anybody fill the database by writing big pages and trashing them.
+  const [pages] = await exec
+    .select({
+      total: sum(
+        sql`octet_length(${notePages.encTitle}) + octet_length(${notePages.encBody})`,
+      ).mapWith(Number),
+    })
+    .from(notePages)
+    .where(inSpace(space));
+  return (files?.total ?? 0) + (pages?.total ?? 0);
 }
 
 /**
@@ -670,14 +694,21 @@ export async function insertNotePage(
   creatorGrant?: { sealedKey: Uint8Array; sealedTo: Uint8Array },
 ): Promise<void> {
   await exec.transaction(async (tx) => {
+    // Every create under the space's lock: the tree checks below, and the
+    // organisation's recovery mode, are then read against nothing changing
+    // underneath — a move making a loop or a sixth level, or a switch to
+    // private landing between the mode's read and the insert.
+    await lockNoteSpace(tx, space);
     const kind = page.kind ?? 'page';
     if (page.parentId !== null) {
       await requireParentInSpace(tx, space, page.parentId, null, kind);
     }
-    const escrow =
-      space.kind === 'org' && page.escrow && (await orgKeepsEscrow(tx, space.orgId))
-        ? page.escrow
-        : null;
+    const keepsEscrow = space.kind === 'org' && (await orgKeepsEscrow(tx, space.orgId));
+    const escrow = page.escrow && keepsEscrow ? page.escrow : null;
+    // The key arrived for escrow and the organisation turned private meanwhile:
+    // the server has seen it, so the page gets a new one at the next open.
+    const rekeyDue =
+      space.kind === 'org' && page.escrow !== undefined && page.escrow !== null && !keepsEscrow;
 
     const inserted = await tx
       .insert(notePages)
@@ -696,6 +727,7 @@ export async function insertNotePage(
         escrowCiphertext: escrow?.ciphertext ?? null,
         escrowIv: escrow?.iv ?? null,
         escrowKeyVersion: escrow?.keyVersion ?? null,
+        rekeyDue,
       })
       .onConflictDoNothing({ target: notePages.id })
       .returning({ id: notePages.id });
@@ -851,7 +883,12 @@ export async function updateNotePageContent(
   return row;
 }
 
-/** Moves a page in the tree. `notFound` / `conflict` as `requireParentInSpace`. */
+/**
+ * Moves a page or folder in the tree. `notFound` / `conflict` as
+ * `requireParentInSpace`. Under the space's lock, so two moves at once — A into
+ * B and B into A — cannot both pass the loop check and leave both folders, and
+ * everything in them, attached to nothing.
+ */
 export async function moveNotePage(
   exec: Executor,
   space: NoteSpace,
@@ -859,6 +896,7 @@ export async function moveNotePage(
   input: { parentId: string | null; position: number },
 ): Promise<void> {
   await exec.transaction(async (tx) => {
+    await lockNoteSpace(tx, space);
     if (input.parentId !== null) {
       if (input.parentId === pageId) {
         throw new RepositoryError('conflict', 'A folder cannot be moved inside itself.');
@@ -1282,6 +1320,19 @@ export async function upsertNotePageGrants(
           },
         });
     }
+
+    // Still somebody to share it, trash it and restore it: the page row is
+    // locked above, so two of these demoting each other cannot both pass.
+    const [managers] = await tx
+      .select({ total: count() })
+      .from(notePageGrants)
+      .where(and(eq(notePageGrants.pageId, pageId), eq(notePageGrants.role, 'manager')));
+    if ((managers?.total ?? 0) === 0) {
+      throw new RepositoryError(
+        'conflict',
+        'A page needs at least one manager. Make somebody else a manager first.',
+      );
+    }
   });
 }
 
@@ -1360,10 +1411,15 @@ export async function removeNotePageGrant(
  * marks those pages due a re-key. Called in the same transaction as the
  * membership's removal.
  *
- * A page that was shared with the departing member alone is deleted with its
- * files and history: nobody left holds its key, nobody could list, open or
- * delete it, and it would count against the organisation's plan for ever. A
- * page whose only manager leaves passes management to its longest-standing
+ * A page shared with the departing member alone goes to the Trash instead,
+ * their grant kept: nobody left holds its key, so nobody could open it, and in
+ * the Trash it no longer counts against the plan's pages. A member removed by
+ * mistake and invited back within 30 days finds those pages in their Trash and
+ * restores them; otherwise the purge deletes them with everything else in the
+ * Trash. While they are away their grant opens nothing — Secret Notes answer
+ * members only.
+ *
+ * A page whose only manager leaves passes management to its longest-standing
  * remaining editor — or, when only viewers are left, its longest-standing
  * viewer — so no page is left that nobody can share or delete.
  */
@@ -1372,11 +1428,22 @@ export async function removeMemberNoteGrants(
   orgId: string,
   userId: string,
 ): Promise<number> {
+  await exec.execute(sql`
+    update note_pages p set deleted_at = now(), deleted_by = ${userId}
+    where p.org_id = ${orgId} and p.deleted_at is null
+      and exists (select 1 from note_page_grants g where g.page_id = p.id and g.user_id = ${userId})
+      and not exists (
+        select 1 from note_page_grants o where o.page_id = p.id and o.user_id <> ${userId}
+      )
+  `);
   const removed = await exec.execute(sql`
     with gone as (
       delete from note_page_grants g
       using note_pages p
       where p.id = g.page_id and p.org_id = ${orgId} and g.user_id = ${userId}
+        and exists (
+          select 1 from note_page_grants o where o.page_id = g.page_id and o.user_id <> ${userId}
+        )
       returning g.page_id
     ),
     marked as (
@@ -1392,11 +1459,6 @@ export async function removeMemberNoteGrants(
       pageIds.map((id) => sql`${id}`),
       sql`, `,
     );
-    await exec.execute(sql`
-      delete from note_pages p
-      where p.id in (${listed})
-        and not exists (select 1 from note_page_grants g where g.page_id = p.id)
-    `);
     await exec.execute(sql`
       update note_page_grants g set role = 'manager', updated_at = now()
       from (
@@ -1432,12 +1494,22 @@ export async function rekeyOrgPage(
     encBody: Uint8Array;
     grants: readonly { userId: string; sealedKey: Uint8Array; sealedTo: Uint8Array }[];
     escrow: EscrowColumns | null;
+    /**
+     * The caller is an editor, not a manager: allowed only while the page is
+     * due a new key — checked here, on the locked row, so a manager's re-key
+     * landing first leaves nothing for an editor's to replace.
+     */
+    onlyIfDue?: boolean;
   },
 ): Promise<number> {
   return exec.transaction(async (tx) => {
     await lockNoteSpace(tx, { kind: 'org', orgId, userId: '' });
     const [page] = await tx
-      .select({ keyVersion: notePages.keyVersion, revision: notePages.revision })
+      .select({
+        keyVersion: notePages.keyVersion,
+        revision: notePages.revision,
+        rekeyDue: notePages.rekeyDue,
+      })
       .from(notePages)
       .where(and(eq(notePages.id, pageId), eq(notePages.orgId, orgId)))
       .for('update')
@@ -1445,6 +1517,12 @@ export async function rekeyOrgPage(
     if (!page) throw new RepositoryError('notFound', 'No such page.');
     if (page.keyVersion !== input.fromKeyVersion || page.revision !== input.expectedRevision) {
       throw new RepositoryError('conflict', 'The page changed. Reload and try again.');
+    }
+    if (input.onlyIfDue && !page.rekeyDue) {
+      throw new RepositoryError(
+        'conflict',
+        'The page already has a new key. Reload and try again.',
+      );
     }
 
     const existing = await tx
@@ -1459,7 +1537,8 @@ export async function rekeyOrgPage(
       );
     }
     await requireSealedToCurrent(tx, input.grants);
-    const escrow = input.escrow && (await orgKeepsEscrow(tx, orgId)) ? input.escrow : null;
+    const keepsEscrow = await orgKeepsEscrow(tx, orgId);
+    const escrow = input.escrow && keepsEscrow ? input.escrow : null;
 
     const keyVersion = page.keyVersion + 1;
     await tx
@@ -1469,7 +1548,9 @@ export async function rekeyOrgPage(
         encTitle: input.encTitle,
         encBody: input.encBody,
         revision: sql`${notePages.revision} + 1`,
-        rekeyDue: false,
+        // The new key arrived for escrow and the organisation turned private
+        // meanwhile: the server has seen it, so the page is due another.
+        rekeyDue: input.escrow !== null && !keepsEscrow,
         escrowCiphertext: escrow?.ciphertext ?? null,
         escrowIv: escrow?.iv ?? null,
         escrowKeyVersion: escrow?.keyVersion ?? null,
@@ -1840,24 +1921,78 @@ export async function queueNoteObjectDeletion(exec: Executor, objectKey: string)
 export const MAX_SHARE_OPEN_FAILURES = 5;
 
 /**
- * Counts a wrong passcode — from somebody who holds the link whole, fragment
- * and all, since only they can present the right link verifier — and, at the
- * fifth, ends the link: somebody guessing passcodes against it is the one
- * person it must never open for. Answers the attempts left, `0` when this one
- * ended it.
+ * Takes one of a passcode link's five attempts, before the passcode is
+ * compared — from somebody who holds the link whole, fragment and all, since
+ * only they can present the right link verifier. Taken first, atomically, so a
+ * burst of guesses sent at once is still five guesses, not as many as arrive
+ * before the fifth failure is written. Answers the attempts used, this one
+ * included, or `null` when none is left (or the link is gone).
  */
-export async function recordShareOpenFailure(exec: Executor, id: string): Promise<number> {
+export async function reserveShareAttempt(exec: Executor, id: string): Promise<number | null> {
   const [row] = await exec
     .update(noteShareLinks)
-    .set({
-      failedAttempts: sql`${noteShareLinks.failedAttempts} + 1`,
-      payloadDeletedAt: sql`case when ${noteShareLinks.failedAttempts} + 1 >= ${MAX_SHARE_OPEN_FAILURES} then now() else null end`,
-      revokedAt: sql`case when ${noteShareLinks.failedAttempts} + 1 >= ${MAX_SHARE_OPEN_FAILURES} then now() else ${noteShareLinks.revokedAt} end`,
-    })
-    .where(and(eq(noteShareLinks.id, id), isNull(noteShareLinks.payloadDeletedAt)))
+    .set({ failedAttempts: sql`${noteShareLinks.failedAttempts} + 1` })
+    .where(
+      and(
+        eq(noteShareLinks.id, id),
+        isNull(noteShareLinks.payloadDeletedAt),
+        isNull(noteShareLinks.revokedAt),
+        sql`${noteShareLinks.failedAttempts} < ${MAX_SHARE_OPEN_FAILURES}`,
+      ),
+    )
     .returning({ failedAttempts: noteShareLinks.failedAttempts });
-  if (!row) return 0;
-  return Math.max(0, MAX_SHARE_OPEN_FAILURES - row.failedAttempts);
+  return row?.failedAttempts ?? null;
+}
+
+/** Gives back an attempt taken by `reserveShareAttempt` when the passcode was right. */
+export async function releaseShareAttempt(exec: Executor, id: string): Promise<void> {
+  await exec
+    .update(noteShareLinks)
+    .set({ failedAttempts: sql`greatest(${noteShareLinks.failedAttempts} - 1, 0)` })
+    .where(eq(noteShareLinks.id, id));
+}
+
+/**
+ * Ends a link after its last attempt went on a wrong passcode: somebody
+ * guessing passcodes against it is the one person it must never open for.
+ */
+export async function endShareLink(exec: Executor, id: string): Promise<void> {
+  await exec
+    .update(noteShareLinks)
+    .set({ payloadDeletedAt: sql`now()`, revokedAt: sql`now()` })
+    .where(and(eq(noteShareLinks.id, id), isNull(noteShareLinks.payloadDeletedAt)));
+}
+
+/**
+ * Whether an organisation link may still open: the organisation still allows
+ * links from its notes, and the person who made it is still a member. Checked
+ * when it is opened, so switching links off, or removing somebody, reaches the
+ * links already sent. A personal link answers to its maker alone.
+ */
+export async function shareLinkStillAllowed(
+  exec: Executor,
+  link: Pick<NoteShareLinkRecord, 'orgId' | 'createdBy'>,
+): Promise<boolean> {
+  if (link.orgId === null) return true;
+  if (link.createdBy === null) return false;
+  const [settings] = await exec
+    .select({ allow: noteOrgSettings.allowShareLinks })
+    .from(noteOrgSettings)
+    .where(eq(noteOrgSettings.orgId, link.orgId))
+    .limit(1);
+  if (settings?.allow === false) return false;
+  const [member] = await exec
+    .select({ userId: orgMembers.userId })
+    .from(orgMembers)
+    .where(
+      and(
+        eq(orgMembers.orgId, link.orgId),
+        eq(orgMembers.userId, link.createdBy),
+        eq(orgMembers.status, 'active'),
+      ),
+    )
+    .limit(1);
+  return member !== undefined;
 }
 
 export async function listShareLinks(
@@ -2102,7 +2237,7 @@ export async function noteUsageCounts(
       ),
     })
     .from(notePages)
-    .where(inSpace(space));
+    .where(and(inSpace(space), eq(notePages.kind, 'page')));
   return {
     pages: pages?.live ?? 0,
     trashed: pages?.trashed ?? 0,

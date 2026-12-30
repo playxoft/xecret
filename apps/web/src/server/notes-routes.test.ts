@@ -488,6 +488,9 @@ describe('a personal notebook', () => {
       bytes: new Uint8Array(4096),
     });
 
+    const usedBefore = (
+      (await call(modules.list, 'GET', {})).json['usage'] as { storage: { usedBytes: number } }
+    ).storage.usedBytes;
     const stored = await call(
       modules.file,
       'PUT',
@@ -514,7 +517,57 @@ describe('a personal notebook', () => {
     const usage = (await call(modules.list, 'GET', {})).json['usage'] as {
       storage: { usedBytes: number };
     };
-    expect(usage.storage.usedBytes).toBe(object.length);
+    // The page's own encrypted text counts too; the file adds exactly its size.
+    expect(usedBefore).toBeGreaterThan(0);
+    expect(usage.storage.usedBytes - usedBefore).toBe(object.length);
+  });
+
+  it('refuses a body for a folder, an empty change, and a malformed address', async () => {
+    const { notebookKey } = await personWithNotebook('private');
+    const folder = await createPersonalPage(notebookKey, 1, 'Banking', { kind: 'folder' });
+    const page = { pageId: folder.pageId, keyVersion: 1 };
+    const withBody = await call(
+      modules.page,
+      'PATCH',
+      { pageId: folder.pageId },
+      {
+        body: {
+          expectedRevision: 1,
+          keyVersion: 1,
+          encBody: await encryptNoteField({
+            pageKey: folder.pageKey,
+            page,
+            field: 'body',
+            text: bodyOf('a page’s worth of writing'),
+          }),
+          fileIds: [],
+        },
+      },
+    );
+    expect(withBody.status).toBe(400);
+    // Its name, though, is saved.
+    const renamed = await call(
+      modules.page,
+      'PATCH',
+      { pageId: folder.pageId },
+      {
+        body: {
+          expectedRevision: 1,
+          keyVersion: 1,
+          encTitle: await encryptNoteField({
+            pageKey: folder.pageKey,
+            page,
+            field: 'title',
+            text: titleOf('Bank'),
+          }),
+        },
+      },
+    );
+    expect(renamed.json).toMatchObject({ revision: 2 });
+
+    const { pageId } = await createPersonalPage(notebookKey);
+    expect((await call(modules.page, 'PATCH', { pageId }, { body: {} })).status).toBe(400);
+    expect((await call(modules.page, 'GET', { pageId: '%E0%A4%A' })).status).toBe(404);
   });
 });
 
@@ -1234,6 +1287,49 @@ describe('a one-time link', () => {
     const opened = await openWith(shareId, secrets.verifier, secrets.passcodeVerifier!);
     expect(opened.status).toBe(200);
     expect(opened.bytes).toEqual(object);
+  });
+
+  it('from an organisation, stops opening when the organisation switches links off', async () => {
+    const org = await f.seedOrg('free');
+    const ownerPair = await vaultFor(org.owner);
+    caller = f.sessionOf(org.owner);
+    await call(
+      modules.orgSettings,
+      'PUT',
+      { orgSlug: org.orgId },
+      { body: { recoveryMode: 'private', allowShareLinks: true } },
+    );
+    const { pageId } = await orgPage(org, ownerPair, false);
+    const shareId = uuidv7();
+    const secret = generateNoteKey();
+    const secrets = await deriveShareSecrets({ secret });
+    const object = await encryptSharePayload({
+      shareKey: secrets.key,
+      shareId,
+      bytes: new TextEncoder().encode('{"v":1}'),
+    });
+    const verifierHash = toBase64Url(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', secrets.verifier)),
+    );
+    const made = await call(
+      modules.share,
+      'PUT',
+      { shareId },
+      {
+        bytes: object,
+        query: { expiresInHours: '24', maxViews: '1', verifierHash, pageId, orgId: org.orgId },
+      },
+    );
+    expect(made.status).toBe(201);
+
+    await call(
+      modules.orgSettings,
+      'PUT',
+      { orgSlug: org.orgId },
+      { body: { recoveryMode: 'private', allowShareLinks: false } },
+    );
+    caller = null;
+    expect((await openWith(shareId, secrets.verifier)).status).toBe(404);
   });
 
   it('cannot be taken over by somebody else naming the same id', async () => {

@@ -65,6 +65,18 @@ function useDecryptedUrl(
   return state;
 }
 
+/**
+ * A file's key: never written into the block's markup, which is what the
+ * clipboard carries and clipboard managers keep. A picture cut and pasted back
+ * on its page gets its key again from the editor, which knows every file the
+ * page has shown (`note-editor.tsx`).
+ */
+const keyAttribute = {
+  default: null,
+  parseHTML: () => null,
+  renderHTML: () => ({}),
+};
+
 /** A string attribute carried as `data-<name>` in the block's markup. */
 function dataAttribute(name: string, fallback: string | null) {
   const attribute = `data-${name}`;
@@ -182,6 +194,7 @@ function ImageView({ node, selected, updateAttributes, editor }: NodeViewProps) 
             if (event.key === 'Escape') setZoomed(false);
           }}
           tabIndex={-1}
+          ref={(element) => element?.focus()}
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={url} alt="" className="max-h-full max-w-full rounded-md object-contain" />
@@ -201,7 +214,7 @@ export const SecureImage = Node.create({
   addAttributes() {
     return {
       fileId: dataAttribute('file-id', null),
-      key: dataAttribute('key', null),
+      key: keyAttribute,
       mime: dataAttribute('mime', 'image/webp'),
       width: dataAttribute('width', 'medium'),
       caption: dataAttribute('caption', ''),
@@ -243,20 +256,25 @@ function AttachmentView({ node, selected }: NodeViewProps) {
     if (load === null || ref === null) return;
     setBusy(true);
     setFailed(false);
+    // Opened now, on the click, and filled once the file is decrypted: a tab
+    // opened after an await is one a popup blocker stops without a word.
+    const tab = download ? null : window.open('', '_blank');
+    if (tab) tab.opener = null;
     try {
       const blob = await load(ref, mime);
       const url = URL.createObjectURL(blob);
-      if (download) {
+      if (download || tab === null) {
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.download = name;
         anchor.click();
       } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        tab.location.href = url;
       }
       // Long enough for the new tab or the download to take the bytes.
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch {
+      tab?.close();
       setFailed(true);
     } finally {
       setBusy(false);
@@ -317,7 +335,7 @@ export const Attachment = Node.create({
   addAttributes() {
     return {
       fileId: dataAttribute('file-id', null),
-      key: dataAttribute('key', null),
+      key: keyAttribute,
       name: dataAttribute('name', 'Attachment'),
       mime: dataAttribute('mime', 'application/octet-stream'),
       size: {

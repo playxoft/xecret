@@ -6,7 +6,7 @@ import { uuidv7 } from '@xecret/core/ids';
 import { useVaultKeys } from '@/components/vault';
 import type { VaultKeyMaterial } from '@/components/vault/key-store';
 import * as notesApi from './notes-api';
-import { decryptTitle, newPage, pageKey, rememberPageKey } from './notes-crypto';
+import { decryptTitle, newPage, pageKey, rememberPageKey, sealPageFor } from './notes-crypto';
 import type {
   NotebookWire,
   NoteBody,
@@ -65,6 +65,37 @@ export interface Notebook {
   /** Puts a just-saved title on the listing without a reload. */
   setLocalTitle: (pageId: string, title: NoteTitle) => void;
   vault: VaultKeyMaterial | null;
+}
+
+/** Seals a new page in an organisation folder to everybody the folder is shared with. */
+async function shareLikeFolder(
+  orgId: string,
+  folderId: string,
+  pageId: string,
+  key: Uint8Array,
+  vault: VaultKeyMaterial,
+): Promise<void> {
+  const { grants } = await notesApi.listGrants(orgId, folderId);
+  const others = grants.filter(
+    (grant) => grant.userId !== vault.userId && grant.publicKey !== null,
+  );
+  if (others.length === 0) return;
+  await notesApi.writeGrants(
+    orgId,
+    pageId,
+    await Promise.all(
+      others.map(async (grant) => ({
+        userId: grant.userId,
+        role: grant.role,
+        keyVersion: 1,
+        sealedKey: await sealPageFor(pageId, 1, key as Uint8Array<ArrayBuffer>, {
+          userId: grant.userId,
+          publicKey: grant.publicKey!,
+        }),
+        sealedTo: grant.publicKey!,
+      })),
+    ),
+  );
 }
 
 const LOCKED_TITLE: NoteTitle = { title: 'Cannot be opened', icon: '🔒' };
@@ -235,6 +266,14 @@ export function useNotebook(target: NotesTarget): Notebook {
       });
       await notesApi.createPage(stableTarget, material.body);
       rememberPageKey(vault, id, 1, material.pageKey);
+      if (stableTarget.kind === 'org' && parentId !== null) {
+        // Made in a folder shared with others: shared with them too, with the
+        // role they hold on the folder. Best effort — the page exists either
+        // way, and can be shared by hand.
+        await shareLikeFolder(stableTarget.orgId, parentId, id, material.pageKey, vault).catch(
+          () => undefined,
+        );
+      }
       await reload();
       return id;
     },

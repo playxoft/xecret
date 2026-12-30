@@ -993,11 +993,16 @@ each part could have become, and what stops it:
   shared secret.
 - **One member against another** (T3). A page belongs to whoever manages it: deleting a page
   reaches only the pages beneath it that the deleter also manages, and the rest move to the top
-  level; a page goes under another only for somebody who can edit that other. A re-key is a
-  manager's, unless the page is due one, and every box it writes must be sealed to the member's
-  current vault key, which the server checks, so nobody can lock the others out with keys they
-  cannot open. An escrow copy is taken from an editor only, and never replaces one already kept,
-  so a viewer cannot plant a key for a later recovery to hand out.
+  level; a page goes under another only for somebody who can edit that other, and every tree
+  change runs under the notebook's lock. A re-key is a manager's, unless the page is due one —
+  checked on the locked row — and every box it writes must be addressed to the member's current
+  vault key. The server can check whom a box is addressed to, never what it holds: an editor
+  re-keying a page that is due one could seal nonsense to the others and lose the page's history
+  for them. That is the trust an editor already holds over the page's content, and is accepted.
+  An escrow copy is taken from an editor only, and never replaces one already kept, so a viewer
+  cannot plant a key for a later recovery to hand out. A page always keeps a manager. A member
+  who leaves takes no page with them: one only they could open goes to the Trash, theirs again
+  if they return within 30 days.
 - **Pictures as a leak** (privacy). A phone photo carries GPS and device details; pictures are
   decoded and re-encoded from pixels before encryption, which drops every metadata byte, and
   the editor never accepts a remote `<img>`, so a pasted page cannot plant a tracking pixel.
@@ -1006,8 +1011,12 @@ each part could have become, and what stops it:
   verifier only the fragment yields, checked before a view is spent and never counted, so a
   crawler, a chat preview or somebody holding the link's id alone can neither open it nor use
   it up. A second verifier covers the passcode; only somebody holding the whole link can be
-  wrong about it, and five wrong passcodes end the link. A link's id is claimed before its
-  payload is stored, so naming somebody else's id stores and deletes nothing. The payload is
+  wrong about it, each attempt is taken before the comparison — so a burst sent at once is
+  still five guesses — and the fifth wrong one ends the link. A link's id is claimed before its
+  payload is stored, so naming somebody else's id stores and deletes nothing. A link from an
+  organisation's notes opens only while the organisation allows links and its maker is a
+  member. The policy cannot reach what a member copies by hand: anybody who can read a page can
+  share its words some other way. The payload is
   deleted at its last view, on expiry (at most 30 days) or on revocation. A link forwarded
   whole, passcode and all, opens for whoever has it: that is what a link is.
 - **A file that runs** (T6). A file's type comes from the page body, which any editor of a
@@ -1015,6 +1024,10 @@ each part could have become, and what stops it:
   ever given their own type; everything else is handed to the browser as
   `application/octet-stream`, which it downloads and never renders, so a shared page cannot
   carry HTML or SVG that runs as xecret.
+- **Filling the database** (T9). Page text lives in Postgres and counts towards the storage
+  quota with the files, the Trash's included until it is purged, and a folder holds no body;
+  a free account cannot grow the database past its quota by writing big pages and trashing
+  them.
 - **Somebody at the unlocked laptop** (T11). The vault's auto-lock applies: on lock the key
   cache is overwritten, decrypted pictures are dropped, and a page saves nothing more. Hidden
   text is blurred until hovered or until the caret is in it, a page can demand the passphrase

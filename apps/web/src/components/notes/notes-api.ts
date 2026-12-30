@@ -142,6 +142,8 @@ export function savePage(
     encTitle?: string;
     encBody?: string;
     fileIds?: string[];
+    /** Keep what the page says now in its history first, however recent the last version. */
+    keepVersion?: true;
   },
 ) {
   return api.patch<{ revision: number; updatedAt: string }>(pagePath(target, pageId), body);

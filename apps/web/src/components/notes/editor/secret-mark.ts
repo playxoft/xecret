@@ -1,4 +1,5 @@
 import { getMarkRange, Mark, mergeAttributes } from '@tiptap/core';
+import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
@@ -16,8 +17,9 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
  * ── Erring towards hidden ──
  * The mark is inclusive: typing at the end of hidden words goes on hiding, and
  * pressing Hide with nothing selected hides everything typed after it, until it
- * is pressed again. Typing over a selection that is all hidden — a template's
- * placeholder, say — keeps the new words hidden too. A password typed where a
+ * is pressed again. Typing or pasting over a selection that is all hidden — a
+ * template's placeholder, say — keeps the new words hidden too, and so does
+ * typing where hidden words were just deleted. A password typed where a
  * person expected it to be hidden, and shown, is the failure that matters; a
  * word hidden that did not need to be is one click to undo.
  */
@@ -72,21 +74,59 @@ export const SecretMark = Mark.create({
 
   addProseMirrorPlugins() {
     const type = this.type;
+    const allHidden = (doc: ProseMirrorNode, from: number, to: number): boolean => {
+      if (from === to || !doc.rangeHasMark(from, to, type)) return false;
+      let hidden = true;
+      doc.nodesBetween(from, to, (node) => {
+        if (node.isText && !type.isInSet(node.marks)) hidden = false;
+      });
+      return hidden;
+    };
     return [
       new Plugin({
         key: REVEAL_KEY,
+        // Deleting the last of some hidden words leaves the caret beside them:
+        // what is typed next stays hidden, rather than taking the marks of the
+        // visible label before it — clearing a template's placeholder and
+        // typing the password is how most people fill it in.
+        appendTransaction(transactions, before, after) {
+          if (!transactions.some((tr) => tr.docChanged) || after.storedMarks) return null;
+          const now = after.selection;
+          if (!now.empty || type.isInSet(now.$from.marks())) return null;
+          const was = before.selection;
+          let kept: readonly ProseMirrorMark[] | null = null;
+          if (!was.empty) {
+            if (now.from === was.from && allHidden(before.doc, was.from, was.to)) {
+              kept = before.doc.nodeAt(was.from)?.marks ?? null;
+            }
+          } else if (now.from === was.from - 1 || now.from === was.from) {
+            const gone = now.from < was.from ? was.$from.nodeBefore : was.$from.nodeAfter;
+            if (gone?.isText && type.isInSet(gone.marks)) kept = gone.marks;
+          }
+          return kept ? after.tr.setStoredMarks(kept) : null;
+        },
         props: {
           // Typing over a selection that is hidden throughout keeps it hidden.
           handleTextInput(view, from, to, text) {
-            if (from === to || !view.state.doc.rangeHasMark(from, to, type)) return false;
-            let allHidden = true;
-            view.state.doc.nodesBetween(from, to, (node) => {
-              if (node.isText && !type.isInSet(node.marks)) allHidden = false;
-            });
-            if (!allHidden) return false;
+            if (!allHidden(view.state.doc, from, to)) return false;
             const tr = view.state.tr.insertText(text, from, to);
             tr.addMark(from, from + text.length, type.create());
             view.dispatch(tr);
+            return true;
+          },
+          // So does pasting over it: the clipboard's text, hidden. Pasted as
+          // one line — a password, a code — whatever line breaks it carried.
+          handlePaste(view, event) {
+            const { from, to } = view.state.selection;
+            if (!allHidden(view.state.doc, from, to)) return false;
+            const text = (event.clipboardData?.getData('text/plain') ?? '').replace(
+              /\s*\r?\n\s*/g,
+              ' ',
+            );
+            if (text === '') return false;
+            const tr = view.state.tr.insertText(text, from, to);
+            tr.addMark(from, from + text.length, type.create());
+            view.dispatch(tr.scrollIntoView());
             return true;
           },
           // The hidden words the caret is in are shown while it is there.

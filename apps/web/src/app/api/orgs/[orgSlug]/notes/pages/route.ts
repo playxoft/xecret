@@ -11,9 +11,10 @@ import {
   requireOrgNotesSetUp,
   requireFolderCapacity,
   requirePageCapacity,
+  requireStorageCapacity,
 } from '@/server/notes-service';
 import { authenticatedRoute } from '@/server/route';
-import { orgPageCreateSchema } from '@/server/schemas/notes';
+import { MAX_NOTE_FOLDER_BODY_LENGTH, orgPageCreateSchema } from '@/server/schemas/notes';
 import { encodeBlob } from '@/server/schemas/vault';
 import { enforceSecretRateLimit } from '@/server/secrets-service';
 
@@ -30,6 +31,9 @@ export const POST = authenticatedRoute<{ orgSlug: string }>(
     await enforceSecretRateLimit(services, principal, 'write');
     const settings = requireOrgNotesSetUp(notes);
     const body = await parseJsonBody(request, orgPageCreateSchema);
+    if (body.kind === 'folder' && body.encBody.length > MAX_NOTE_FOLDER_BODY_LENGTH) {
+      throw errors.badRequest('A folder has a name and a colour, not a body.');
+    }
 
     const current = await currentPublicKey(services.db, notes.userId);
     const sealedTo = decodePublicKey(body.sealedTo);
@@ -48,6 +52,12 @@ export const POST = authenticatedRoute<{ orgSlug: string }>(
       .transaction(async (tx) => {
         if (body.kind === 'folder') await requireFolderCapacity(tx, notes.space, 1);
         else await requirePageCapacity(tx, notes.space, notes.limits, 1);
+        await requireStorageCapacity(
+          tx,
+          notes.space,
+          notes.limits,
+          body.encTitle.length + body.encBody.length,
+        );
         await insertNotePage(
           tx,
           notes.space,

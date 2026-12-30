@@ -144,13 +144,24 @@ export async function patchPage(
     if (change.encTitle === undefined && change.encBody === undefined) {
       throw errors.badRequest('A save carries a title, a body, or both.');
     }
+    if (page.kind === 'folder' && (change.encBody !== undefined || change.fileIds !== undefined)) {
+      throw errors.badRequest('A folder has a name and a colour, not a body.');
+    }
     if (change.encBody !== undefined && change.fileIds === undefined) {
       throw errors.badRequest('A save of the body names the files it shows (fileIds).');
     }
     const limits = await limitsFor(services, notes);
+    // A save that makes the page bigger is weighed against the storage quota
+    // — page text lives in the database and counts, the Trash's included.
+    // Taken before the row lock, in the order a re-key takes them.
+    const before = page.encTitle.byteLength + page.encBody.byteLength;
+    const after =
+      (change.encTitle?.length ?? page.encTitle.byteLength) +
+      (change.encBody?.length ?? page.encBody.byteLength);
     let versionWritten: string | null = null;
     const saved = await services.db
       .transaction(async (tx) => {
+        if (after > before) await requireStorageCapacity(tx, notes.space, limits, after - before);
         const locked = await findNotePage(tx, notes.space, pageId, { lock: true });
         if (!locked) throw errors.notFound('page deleted concurrently');
         // Checked on the locked row, before anything is written: a page due a
@@ -168,7 +179,13 @@ export async function patchPage(
             'This page was changed somewhere else since you opened it.',
           );
         }
-        versionWritten = await keepVersionIfDue(services, tx, locked, limits, notes.userId);
+        // A folder's history would be a list of its names; it keeps none.
+        versionWritten =
+          locked.kind === 'folder'
+            ? null
+            : await keepVersionIfDue(services, tx, locked, limits, notes.userId, {
+                force: change.keepVersion === true,
+              });
         const result = await updateNotePageContent(tx, notes.space, pageId, {
           expectedRevision: change.expectedRevision,
           keyVersion: change.keyVersion,
@@ -195,6 +212,9 @@ export async function patchPage(
 
   if (page.kind === 'folder') {
     throw errors.badRequest('A folder is not pinned or locked; the pages inside it are.');
+  }
+  if (change.pinned === undefined && change.relock === undefined) {
+    throw errors.badRequest('Nothing to change.');
   }
   requirePageRole(notes, page, change.relock === undefined ? 'editor' : 'manager');
   await setNotePageFlags(services.db, notes.space, pageId, change).catch(repositoryAnswer);

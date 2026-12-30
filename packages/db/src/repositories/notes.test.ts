@@ -27,7 +27,11 @@ import {
   countNoteKinds,
   purgeNotePage,
   purgeNotesData,
-  recordShareOpenFailure,
+  reserveShareAttempt,
+  releaseShareAttempt,
+  endShareLink,
+  shareLinkStillAllowed,
+  rekeyOrgPage,
   rekeyPersonalPage,
   removeMemberNoteGrants,
   setNotePageGrantRole,
@@ -435,16 +439,44 @@ describe('the storage quota', () => {
 
     // Uploads count before any save names them, and after one stops naming
     // them: otherwise a quota could be filled, forgotten, and filled again.
-    expect(await noteStorageBytes(t.db, space)).toBe(1500);
+    // (On top of the page's own title and body, which count too.)
+    const page = 'xk2.gcm.title'.length + 'xk2.gcm.body'.length;
+    expect(await noteStorageBytes(t.db, space)).toBe(page + 1500);
     await markNoteFilesReferenced(t.db, pageId, [named]);
-    expect(await noteStorageBytes(t.db, space)).toBe(1500);
+    expect(await noteStorageBytes(t.db, space)).toBe(page + 1500);
 
     await t.pg.query(
       `update note_files set unreferenced_since = now() - interval '25 hours' where id = $1`,
       [removed],
     );
     await purgeNotesData(t.db, new Date());
-    expect(await noteStorageBytes(t.db, space)).toBe(1000);
+    expect(await noteStorageBytes(t.db, space)).toBe(page + 1000);
+  });
+
+  it('counts pages’ text towards storage, the Trash’s included, until it is purged', async () => {
+    const space: NoteSpace = { kind: 'personal', userId: await user() };
+    const big = 'x'.repeat(10_000);
+    const pageId = uuidv7();
+    await insertNotePage(t.db, space, {
+      id: pageId,
+      parentId: null,
+      position: 0,
+      encTitle: ascii('t'),
+      encBody: ascii(big),
+      wrappedKey: ascii('xk2.gcm.key'),
+      notebookKeyVersion: 1,
+    });
+    expect(await noteStorageBytes(t.db, space)).toBe(1 + big.length);
+    // Trashed, it no longer counts as a page — but its bytes are still stored.
+    await trashNotePage(t.db, space, pageId, space.userId);
+    expect(await countLiveNotePages(t.db, space)).toBe(0);
+    expect(await noteStorageBytes(t.db, space)).toBe(1 + big.length);
+    await t.pg.query(
+      `update note_pages set deleted_at = now() - interval '31 days' where id = $1`,
+      [pageId],
+    );
+    await purgeNotesData(t.db, new Date());
+    expect(await noteStorageBytes(t.db, space)).toBe(0);
   });
 
   it('keeps a file a kept version still shows', async () => {
@@ -466,7 +498,10 @@ describe('the storage quota', () => {
       [fileId],
     );
     await purgeNotesData(t.db, new Date());
-    expect(await noteStorageBytes(t.db, space)).toBe(10);
+    // The file, beside the page's own title and body.
+    expect(await noteStorageBytes(t.db, space)).toBe(
+      10 + 'xk2.gcm.title'.length + 'xk2.gcm.body'.length,
+    );
   });
 });
 
@@ -731,16 +766,92 @@ describe('what one organisation member can do to another’s pages', () => {
     await setNotePageGrantRole(t.db, orgId, pageId, ownerId, 'viewer');
   });
 
-  it('a page shared with a departing member alone goes with them', async () => {
+  it('a grants update cannot leave a page without a manager', async () => {
+    const { ownerId, orgId } = await orgWithMembers();
+    const pageId = await orgPageAs(orgId, ownerId);
+    expect(await attempt(() => share(orgId, pageId, ownerId, ownerId, 'viewer'))).toBe('conflict');
+    const [row] = (
+      await t.pg.query<{ role: string }>(
+        `select role from note_page_grants where page_id = $1 and user_id = $2`,
+        [pageId, ownerId],
+      )
+    ).rows;
+    expect(row?.role).toBe('manager');
+  });
+
+  it('a re-key by an editor needs the page to be due one, checked on the locked row', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    const pageId = await orgPageAs(orgId, ownerId);
+    const input = {
+      fromKeyVersion: 1,
+      expectedRevision: 1,
+      encTitle: ascii('t2'),
+      encBody: ascii('b2'),
+      grants: [{ userId: ownerId, sealedKey: ascii('xk2.x25519.n'), sealedTo: key32() }],
+      escrow: null,
+    };
+    // The sealed-to key check needs real keys: give the owner the one used.
+    await t.pg.query(`update user_keys set enc_public_key = $1 where user_id = $2`, [
+      input.grants[0]!.sealedTo,
+      ownerId,
+    ]);
+    expect(
+      await attempt(() => rekeyOrgPage(t.db, orgId, pageId, { ...input, onlyIfDue: true })),
+    ).toBe('conflict');
+    expect(await rekeyOrgPage(t.db, orgId, pageId, input)).toBe(2);
+    void editorId;
+  });
+
+  it('a page made while the organisation turned private is due a new key', async () => {
+    const { ownerId, orgId } = await orgWithMembers();
+    await saveNoteOrgSettings(t.db, {
+      orgId,
+      recoveryMode: 'private',
+      allowShareLinks: true,
+      updatedBy: ownerId,
+    });
+    const id = uuidv7();
+    await insertNotePage(
+      t.db,
+      { kind: 'org', orgId, userId: ownerId },
+      {
+        id,
+        parentId: null,
+        position: 0,
+        encTitle: ascii('t'),
+        encBody: ascii('b'),
+        // The request carried the key for escrow, from before the switch.
+        escrow: { ciphertext: ascii('c'), iv: ascii('i'), keyVersion: 1 },
+      },
+      { sealedKey: ascii('xk2.x25519.k'), sealedTo: key32() },
+    );
+    const page = await findNotePage(t.db, { kind: 'org', orgId, userId: ownerId }, id);
+    expect(page).toMatchObject({ rekeyDue: true, escrowed: false });
+  });
+
+  it('counts an organisation’s folders per member', async () => {
+    const { ownerId, orgId, editorId } = await orgWithMembers();
+    await orgPageAs(orgId, ownerId, null, 'folder');
+    await orgPageAs(orgId, ownerId, null, 'folder');
+    await orgPageAs(orgId, editorId, null, 'folder');
+    expect(await countLiveNoteFolders(t.db, { kind: 'org', orgId, userId: ownerId })).toBe(2);
+    expect(await countLiveNoteFolders(t.db, { kind: 'org', orgId, userId: editorId })).toBe(1);
+  });
+
+  it('a page shared with a departing member alone goes to the Trash, theirs again on return', async () => {
     const { orgId, editorId } = await orgWithMembers();
     const theirs = await orgPageAs(orgId, editorId);
     await removeMemberNoteGrants(t.db, orgId, editorId);
-    const [row] = (
-      await t.pg.query<{ n: number }>(`select count(*)::int as n from note_pages where id = $1`, [
-        theirs,
-      ])
-    ).rows;
-    expect(row?.n).toBe(0);
+
+    // Out of the plan's count, kept with its grant, for the purge's 30 days.
+    const space: NoteSpace = { kind: 'org', orgId, userId: editorId };
+    expect(await countLiveNotePages(t.db, space)).toBe(0);
+    const page = await findNotePage(t.db, space, theirs);
+    expect(page?.deletedAt).not.toBeNull();
+    expect(page?.grant?.role).toBe('manager');
+    // Back within the 30 days, they restore it themselves.
+    await restoreNotePage(t.db, space, await pagesRestoredWith(t.db, space, theirs), theirs);
+    expect(await countLiveNotePages(t.db, space)).toBe(1);
   });
 
   it('an escrow copy is written once, and never while the organisation is private', async () => {
@@ -805,9 +916,30 @@ describe('a one-time link', () => {
       maxViews: 1,
       expiresAt: new Date(Date.now() + 3_600_000),
     });
-    for (const left of [4, 3, 2, 1]) expect(await recordShareOpenFailure(t.db, id)).toBe(left);
-    expect(await recordShareOpenFailure(t.db, id)).toBe(0);
+    // Taken before each comparison; a right one gives its attempt back.
+    expect(await reserveShareAttempt(t.db, id)).toBe(1);
+    await releaseShareAttempt(t.db, id);
+    for (const used of [1, 2, 3, 4, 5]) expect(await reserveShareAttempt(t.db, id)).toBe(used);
+    // Five are taken: a sixth guess — however soon it arrives — is not compared.
+    expect(await reserveShareAttempt(t.db, id)).toBeNull();
+    await endShareLink(t.db, id);
     expect(await spendShareView(t.db, id)).toBeNull();
+  });
+
+  it('from an organisation, opens only while it allows links and its maker is a member', async () => {
+    const ownerId = await user();
+    const orgId = await org(ownerId);
+    const link = { orgId, createdBy: ownerId };
+    expect(await shareLinkStillAllowed(t.db, link)).toBe(true);
+    await saveNoteOrgSettings(t.db, {
+      orgId,
+      recoveryMode: 'private',
+      allowShareLinks: false,
+      updatedBy: ownerId,
+    });
+    expect(await shareLinkStillAllowed(t.db, link)).toBe(false);
+    expect(await shareLinkStillAllowed(t.db, { orgId, createdBy: await user() })).toBe(false);
+    expect(await shareLinkStillAllowed(t.db, { orgId: null, createdBy: ownerId })).toBe(true);
   });
 
   it('expired, gives nothing, and the purge queues its payload', async () => {
