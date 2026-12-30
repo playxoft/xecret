@@ -237,13 +237,21 @@ function UsageMeter({ notebook }: { notebook: Notebook }) {
         {usage.storage.limitBytes === null ? '' : ` of ${formatBytes(usage.storage.limitBytes)}`}
       </div>
       {pagesLimit !== null ? (
-        <div className="bg-canvas-inset mt-1 h-1.5 overflow-hidden rounded-full">
+        <div
+          className="bg-line-strong mt-1 h-2 overflow-hidden rounded-full"
+          role="progressbar"
+          aria-label="Pages used"
+          aria-valuenow={usage.pages.used}
+          aria-valuemin={0}
+          aria-valuemax={pagesLimit}
+        >
           <div
             className={cn(
               'h-full rounded-full',
               ratio >= 1 ? 'bg-danger' : ratio >= 0.8 ? 'bg-warning' : 'bg-accent',
             )}
-            style={{ width: `${Math.round(ratio * 100)}%` }}
+            // Any use at all shows as a sliver: 3 of 2,000 pages is not nothing.
+            style={{ width: `${usage.pages.used > 0 ? Math.max(3, ratio * 100) : 0}%` }}
           />
         </div>
       ) : null}
@@ -663,13 +671,17 @@ function Home({
     .filter((page) => !isFolder(page))
     .sort((a, b) => b.wire.updatedAt.localeCompare(a.wire.updatedAt))
     .slice(0, 6);
+  // Always an even number of cards, so every row is full: an odd count is
+  // made even with a "New page" card. Six fill three columns; fewer, two.
+  const withNewCard = recent.length % 2 === 1;
+  const cards = recent.length + (withNewCard ? 1 : 0);
 
   return (
     <div className="mx-auto max-w-3xl py-6">
       {recent.length > 0 ? (
         <section className="mb-10">
           <h2 className="text-fg mb-3 text-sm font-semibold">Recently edited</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className={cn('grid gap-3 sm:grid-cols-2', cards === 6 && 'lg:grid-cols-3')}>
             {recent.map((page) => (
               <button
                 key={page.wire.id}
@@ -686,6 +698,17 @@ function Home({
                 </div>
               </button>
             ))}
+            {withNewCard ? (
+              <button
+                type="button"
+                onClick={() => void create()}
+                className="border-line text-fg-muted hover:border-line-strong hover:bg-surface-hover hover:text-fg flex flex-col justify-center rounded-lg border border-dashed p-4 text-left transition-colors"
+              >
+                <PlusIcon className="mb-2 size-6" />
+                <div className="text-sm font-medium">New page</div>
+                <div className="text-fg-subtle text-xs">Start a blank page</div>
+              </button>
+            ) : null}
           </div>
         </section>
       ) : (

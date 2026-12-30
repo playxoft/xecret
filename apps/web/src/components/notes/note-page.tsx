@@ -28,6 +28,7 @@ import {
   LockIcon,
   MoreHorizontalIcon,
   Spinner,
+  UnsavedChangesGuard,
   useToast,
 } from '@/components/ui';
 import { readVaultKeys, subscribeVaultKeys, VaultLockedError } from '@/components/vault/key-store';
@@ -324,6 +325,7 @@ export function NotePage({
   const [title, setTitle] = useState<NoteTitle>(item.title);
   const [draftOffer, setDraftOffer] = useState<DraftOffer | null>(null);
   const [confirmingDownload, setConfirmingDownload] = useState(false);
+  const [confirmingTrash, setConfirmingTrash] = useState(false);
   const [rekeyFailed, setRekeyFailed] = useState<string | null>(null);
   /** The next save keeps what the page says now in its history first: a version restored. */
   const forceVersion = useRef(false);
@@ -861,7 +863,7 @@ export function NotePage({
     <article className="mx-auto w-full max-w-4xl px-1 pb-24 sm:px-4">
       <div className="flex items-center justify-between gap-3 pt-2 pb-3 print:hidden">
         <SaveStatus state={save} onRetry={() => void flush()} />
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             variant="ghost"
             size="sm"
@@ -939,17 +941,7 @@ export function NotePage({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-danger-text"
-                    onSelect={() =>
-                      void act(async () => {
-                        if (timer.current !== null) {
-                          window.clearTimeout(timer.current);
-                          timer.current = null;
-                        }
-                        await flush();
-                        await notesApi.trashPage(target, opened.page.id);
-                        onOpenPage(null);
-                      }, 'Moved to the Trash. You can restore it for 30 days.')
-                    }
+                    onSelect={() => setConfirmingTrash(true)}
                   >
                     Move to Trash
                   </DropdownMenuItem>
@@ -982,6 +974,27 @@ export function NotePage({
         </Alert>
       ) : null}
 
+      <UnsavedChangesGuard
+        when={
+          save.kind === 'dirty' ||
+          save.kind === 'saving' ||
+          save.kind === 'error' ||
+          save.kind === 'conflict'
+        }
+        description={
+          save.kind === 'conflict'
+            ? 'This page was changed somewhere else, and you have not chosen which version to keep.'
+            : save.kind === 'error'
+              ? `Your latest writing on this page could not be saved (${save.message}).`
+              : 'Your latest writing on this page has not finished saving.'
+        }
+        leaveNote={
+          save.kind === 'conflict'
+            ? 'If you leave now, your version stays only on this device, and the page asks again when you open it.'
+            : 'If you leave now, it stays only on this device, encrypted, and the page offers it back when you open it again. It will not be on your other devices until it is saved.'
+        }
+        leaveLabel="Leave anyway"
+      />
       {draftOffer?.kind === 'restorable' ? (
         <Alert tone="info" title="Writing from this device was not saved" className="mb-4">
           <p>
@@ -1059,6 +1072,26 @@ export function NotePage({
         <DocView doc={opened.doc} load={files?.load} revealSecrets={revealSecrets} />
       )}
 
+      <ConfirmDialog
+        open={confirmingTrash}
+        onOpenChange={setConfirmingTrash}
+        title={`Move “${title.title || 'Untitled'}” to the Trash?`}
+        description="You can restore it from the Trash for 30 days. After that it is deleted for good."
+        confirmLabel="Move to Trash"
+        onConfirm={async () => {
+          setConfirmingTrash(false);
+          await act(async () => {
+            // What is not saved yet goes first: a page in the Trash takes no saves.
+            if (timer.current !== null) {
+              window.clearTimeout(timer.current);
+              timer.current = null;
+            }
+            await flush();
+            await notesApi.trashPage(target, opened.page.id);
+            onOpenPage(null);
+          }, 'Moved to the Trash. You can restore it for 30 days.');
+        }}
+      />
       <ConfirmDialog
         open={confirmingDownload}
         onOpenChange={setConfirmingDownload}
@@ -1190,37 +1223,70 @@ function TitleField({
   );
 }
 
+/**
+ * The line that says whether the page is saved. Steady while somebody types:
+ * waiting to save and saving read the same — "Saving…" — and "Saved" shows only
+ * once a save has landed and stayed the newest for a moment, so a pause between
+ * bursts of typing does not flash it. One icon slot and one line, so nothing
+ * beside it moves as the words change.
+ */
 function SaveStatus({ state, onRetry }: { state: SaveState; onRetry: () => void }) {
+  const [settledAt, setSettledAt] = useState<string | null>(
+    state.kind === 'saved' ? state.at : null,
+  );
+  const landedAt = state.kind === 'saved' ? state.at : null;
+  useEffect(() => {
+    if (landedAt === null) return;
+    const timer = window.setTimeout(() => setSettledAt(landedAt), SAVED_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [landedAt]);
+  const shown: SaveState =
+    state.kind === 'saved' && settledAt !== state.at ? { kind: 'saving' } : state;
   return (
-    <div role="status" aria-live="polite" className="min-w-0">
-      <SaveStatusText state={state} onRetry={onRetry} />
+    <div role="status" aria-live="polite" className="flex h-5 min-w-0 flex-1 items-center">
+      <SaveStatusText state={shown} onRetry={onRetry} />
     </div>
   );
 }
+
+/** How long a landed save waits before the line says "Saved". */
+const SAVED_SETTLE_MS = 800;
 
 function SaveStatusText({ state, onRetry }: { state: SaveState; onRetry: () => void }) {
   switch (state.kind) {
     case 'saved':
       return (
-        <span className="text-fg-subtle flex items-center gap-1.5 text-xs">
-          <LockIcon className="size-3.5" /> Encrypted and saved {formatRelativeTime(state.at)}
+        <span
+          className="text-fg-subtle flex min-w-0 items-center gap-1.5 text-xs"
+          title={`Encrypted on this device, then saved ${formatRelativeTime(state.at)}`}
+        >
+          <LockIcon className="size-3.5 shrink-0" />
+          <span className="truncate">Saved · encrypted {formatRelativeTime(state.at)}</span>
         </span>
       );
     case 'dirty':
-      return <span className="text-fg-subtle text-xs">Unsaved changes…</span>;
     case 'saving':
       return (
-        <span className="text-fg-subtle flex items-center gap-1.5 text-xs">
-          <Spinner label="Saving" /> Encrypting and saving…
+        <span className="text-fg-subtle flex min-w-0 items-center gap-1.5 text-xs">
+          <span className="flex size-3.5 shrink-0 items-center justify-center">
+            <span className="bg-accent size-1.5 animate-pulse rounded-full" aria-hidden />
+          </span>
+          <span className="truncate">Saving…</span>
         </span>
       );
     case 'conflict':
-      return <span className="text-warning-text text-xs font-medium">Changed somewhere else</span>;
+      return (
+        <span className="text-warning-text truncate text-xs font-medium">
+          Changed somewhere else
+        </span>
+      );
     case 'error':
       return (
-        <span className="text-danger-text flex items-center gap-2 text-xs">
-          Not saved: {state.message}
-          <button type="button" className="font-medium underline" onClick={onRetry}>
+        <span className="text-danger-text flex min-w-0 items-center gap-2 text-xs">
+          <span className="truncate" title={state.message}>
+            Not saved: {state.message}
+          </span>
+          <button type="button" className="shrink-0 font-medium underline" onClick={onRetry}>
             Retry
           </button>
         </span>

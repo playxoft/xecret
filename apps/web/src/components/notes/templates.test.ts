@@ -36,6 +36,11 @@ describe('note templates', () => {
     expect(hidden).toEqual(['password', 'answer', 'answer']);
   });
 
+  it('comes in an even number, so the two-column grid never ends on a lone card', () => {
+    expect(NOTE_TEMPLATES.length % 2).toBe(0);
+    expect(new Set(NOTE_TEMPLATES.map((template) => template.id)).size).toBe(NOTE_TEMPLATES.length);
+  });
+
   it('has no empty text node anywhere', () => {
     const empty = (node: { type: string; text?: string; content?: unknown[] }): boolean =>
       (node.type === 'text' && node.text === '') ||

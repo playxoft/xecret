@@ -2,7 +2,7 @@
 title: Secret Notes
 description: An encrypted notebook for backup codes, two-step sign-in keys, bank details and recovery phrases. Pages, pictures and files are encrypted on your device.
 keywords: [secret notes, encrypted notes, backup codes, 2fa backup codes, recovery phrase, secure notes, one-time link]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 Secret Notes is a notebook for the things you must keep but must not lose:
@@ -99,8 +99,9 @@ where your browser allows it.
 ### Templates
 
 **New page → Start from a template** offers ready-made pages for backup codes,
-a two-step setup key, an account login, a bank account, Wi-Fi, a wallet recovery
-phrase, ID documents, software licences and emergency information. The parts
+a two-step setup key, an account login, a bank account, a credit card, Wi-Fi, a
+wallet recovery phrase, ID documents, software licences and emergency
+information. The parts
 that should be secret are already marked hidden.
 
 ### Pictures and files
