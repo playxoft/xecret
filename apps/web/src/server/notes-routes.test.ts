@@ -22,6 +22,7 @@ import {
   wrapPageKey,
 } from '@xecret/core/crypto/client';
 import type { Bytes, KeyPair } from '@xecret/core/crypto/client';
+import { generateToken, hashToken } from '@xecret/core/auth';
 import { uuidv7 } from '@xecret/core/ids';
 import { createTestDatabase, TEST_DATABASE_TIMEOUT_MS } from '@xecret/db/testing';
 import type { TestDatabase } from '@xecret/db/testing';
@@ -254,6 +255,27 @@ const bodyOf = (text: string) =>
     v: 1,
     doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
   });
+
+/**
+ * What `POST /api/auth/reauth/verify` leaves behind once this session has
+ * signed in again and entered the emailed code: a live, unspent proof.
+ */
+async function reauthProofFor(principal: Principal | null): Promise<string> {
+  if (principal?.kind !== 'user') throw new Error('only a person signs in again');
+  const { token, hash } = await generateToken('reauthProof');
+  await t.pg.query(
+    `insert into sessions (id, user_id, token_hash, expires_at)
+     values ($1, $2, $3, now() + interval '1 day')`,
+    [principal.sessionId, principal.user.id, await hashToken(uuidv7())],
+  );
+  await t.pg.query(
+    `insert into reauthentications
+       (id, user_id, session_id, signed_in_at, code_sent_at, proof_hash, proof_expires_at)
+     values ($1, $2, $3, now(), now(), $4, now() + interval '5 minutes')`,
+    [uuidv7(), principal.user.id, principal.sessionId, hash],
+  );
+  return token;
+}
 
 /** A person with a vault and a notebook in the given mode. */
 async function personWithNotebook(mode: 'recoverable' | 'private') {
@@ -574,6 +596,25 @@ describe('a personal notebook', () => {
 /* ── recoverable and private ──────────────────────────────────────────────── */
 
 describe('recoverable against private', () => {
+  it('is deleted whole only after signing in again and the emailed code, once', async () => {
+    const { notebookKey } = await personWithNotebook('private');
+    await createPersonalPage(notebookKey);
+    const remove = (body: unknown) => call(modules.notebook, 'DELETE', {}, { body });
+
+    // The old typed phrase is no longer enough, and nor is a proof never issued.
+    expect((await remove({ confirm: 'delete my notes' })).status).toBe(422);
+    const forged = await remove({ reauthProof: (await generateToken('reauthProof')).token });
+    expect(forged.status).toBe(403);
+    expect(forged.json.error?.message).toContain('before deleting all your notes');
+    expect((await call(modules.list, 'GET', {})).json['notebook']).not.toBeNull();
+
+    const proof = await reauthProofFor(caller);
+    expect((await remove({ reauthProof: proof })).json).toEqual({ deleted: 1 });
+    expect((await call(modules.list, 'GET', {})).json['notebook']).toBeNull();
+    // Spent: the same proof deletes nothing a second time.
+    expect((await remove({ reauthProof: proof })).status).toBe(403);
+  });
+
   it('a recoverable notebook comes back after a vault reset; a private one does not', async () => {
     const recoverable = await personWithNotebook('recoverable');
     const fresh = await vaultFor(recoverable.user);

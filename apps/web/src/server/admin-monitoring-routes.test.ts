@@ -180,10 +180,18 @@ function cliTokenOf(user: { id: string }): Principal {
   };
 }
 
+/**
+ * Members join in the order they are added. The test database's clock can give
+ * two inserts the same `now()`, and the tie-break is a random id, so each join
+ * is a microsecond later than the last.
+ */
+let joins = 0;
 async function addMember(orgId: string, userId: string, role: string) {
+  joins += 1;
   await t.pg.query(
-    `insert into org_members (id, org_id, user_id, role, status) values ($1, $2, $3, $4, 'active')`,
-    [randomUUID(), orgId, userId, role],
+    `insert into org_members (id, org_id, user_id, role, status, created_at)
+     values ($1, $2, $3, $4, 'active', now() + $5::int * interval '1 microsecond')`,
+    [randomUUID(), orgId, userId, role, joins],
   );
 }
 

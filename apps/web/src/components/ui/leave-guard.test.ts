@@ -102,6 +102,12 @@ describe('interceptedHref', () => {
     expect(interceptedHref(anchor({ href: 'https://example.com/docs' }), HERE)).toBeNull();
   });
 
+  it('lets an API route through: signing in again leaves the app', () => {
+    expect(
+      interceptedHref(anchor({ href: '/api/auth/login?reauth=1&next=%2Fapp%2Fnotes' }), HERE),
+    ).toBeNull();
+  });
+
   it('lets a hash jump within this screen through', () => {
     expect(interceptedHref(anchor({ href: `${HERE}#secrets` }), HERE)).toBeNull();
   });

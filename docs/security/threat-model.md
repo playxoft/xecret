@@ -984,6 +984,10 @@ each part could have become, and what stops it:
   nothing written afterwards; a database backup from before the switch still holds the old copy
   until it rotates, and pictures keep their own keys, since re-encrypting unchanged bytes would
   protect nothing an old copy had not seen.
+- **Deleting a whole notebook** (T11). Every page, picture and file goes for good, with its
+  key, so a stolen session or an unlocked laptop must not be enough: `DELETE
+  /api/notes/notebook` spends the same one-time re-authentication proof as a vault reset — a
+  fresh sign-in, then a code WorkOS emails — and refuses a request without one.
 - **Replay of an earlier body** (T7). A page body is replaced in place and its AAD binds the
   page and key generation, not a revision, so a server could serve an earlier body; the
   residual risk is the same as an override's (T15), and the same counter would close it.

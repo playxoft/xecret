@@ -1,7 +1,8 @@
 import type { NoteBody, NoteDoc, NoteTitle } from './types';
 
 /**
- * Ready-made pages for the things people actually keep here. A blank page asks
+ * Ready-made pages for the things people actually keep here — an even number of
+ * them, so the two-column grid that offers them never ends on a lone card. A blank page asks
  * a person to know what to write; a template that says "Backup codes" with a
  * hidden line ready for each one does not. Every value a template expects to be
  * secret is already marked hidden, so the safe way is also the obvious one.
@@ -107,6 +108,21 @@ export const NOTE_TEMPLATES: readonly NoteTemplate[] = [
       field('Debit card number', '0000 0000 0000 0000'),
       field('Card PIN', '0000'),
       plainField('Lost card helpline', ''),
+    ),
+  },
+  {
+    id: 'credit-card',
+    title: { title: 'Credit card', icon: '💳' },
+    description: 'Card number, expiry and security code, and who to call if it is lost.',
+    body: body(
+      plainField('Card', 'e.g. Visa ending 1234'),
+      field('Card number', '0000 0000 0000 0000'),
+      plainField('Name on card', ''),
+      plainField('Expires', 'MM/YY'),
+      field('Security code (CVV)', '000'),
+      field('Card PIN', '0000'),
+      plainField('Lost card helpline', ''),
+      callout('Your bank will never ask for your PIN or security code. Nobody else should either.'),
     ),
   },
   {

@@ -20,6 +20,7 @@ import {
   Spinner,
   useToast,
 } from '@/components/ui';
+import { DELETE_NOTES_PARAM, DeleteNotebookDialog } from './delete-notebook-dialog';
 import { folderColor } from './folders';
 import { formatBytes } from './image-processing';
 import { ModeChooser } from './mode-chooser';
@@ -138,6 +139,34 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
 
   const current = notebook.pages.find((page) => page.wire.id === pageId) ?? null;
 
+  // Back from signing in again to delete every note: carry on where it left
+  // off, but only for the account that started it.
+  const resumeDelete =
+    notebook.target.kind === 'personal' &&
+    notebook.vault !== null &&
+    search.get(DELETE_NOTES_PARAM) === notebook.vault.userId;
+  const endResumedDelete = useCallback(() => {
+    const next = new URLSearchParams(search.toString());
+    next.delete(DELETE_NOTES_PARAM);
+    const query = next.toString();
+    router.replace(query === '' ? pathname : `${pathname}?${query}`);
+  }, [router, pathname, search]);
+  // A different account came back from the sign-in: say so, delete nothing,
+  // and drop the marker so it does not follow every page opened from here.
+  const { toast } = useToast();
+  const strayDelete =
+    search.get(DELETE_NOTES_PARAM) !== null && notebook.vault !== null && !resumeDelete;
+  useEffect(() => {
+    if (!strayDelete) return;
+    toast({
+      title: 'Nothing was deleted',
+      description:
+        'You started deleting your notes, then signed in as a different account. Start again from Settings if you still want to.',
+      variant: 'error',
+    });
+    endResumedDelete();
+  }, [strayDelete, toast, endResumedDelete]);
+
   return (
     <div
       className={cn(
@@ -170,6 +199,17 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
           privacyBlur={privacyBlur}
           onPrivacyBlurChange={writeBlurPreference}
           onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
+      {resumeDelete && notebook.vault !== null ? (
+        <DeleteNotebookDialog
+          userId={notebook.vault.userId}
+          resumed
+          onClose={endResumedDelete}
+          onDeleted={async () => {
+            endResumedDelete();
+            await notebook.reload();
+          }}
         />
       ) : null}
     </div>
@@ -237,13 +277,21 @@ function UsageMeter({ notebook }: { notebook: Notebook }) {
         {usage.storage.limitBytes === null ? '' : ` of ${formatBytes(usage.storage.limitBytes)}`}
       </div>
       {pagesLimit !== null ? (
-        <div className="bg-canvas-inset mt-1 h-1.5 overflow-hidden rounded-full">
+        <div
+          className="bg-line-strong mt-1 h-2 overflow-hidden rounded-full"
+          role="progressbar"
+          aria-label="Pages used"
+          aria-valuenow={usage.pages.used}
+          aria-valuemin={0}
+          aria-valuemax={pagesLimit}
+        >
           <div
             className={cn(
               'h-full rounded-full',
               ratio >= 1 ? 'bg-danger' : ratio >= 0.8 ? 'bg-warning' : 'bg-accent',
             )}
-            style={{ width: `${Math.round(ratio * 100)}%` }}
+            // Any use at all shows as a sliver: 3 of 2,000 pages is not nothing.
+            style={{ width: `${usage.pages.used > 0 ? Math.max(3, ratio * 100) : 0}%` }}
           />
         </div>
       ) : null}
@@ -447,51 +495,24 @@ function RecoverScreen({ notebook, mode }: { notebook: Notebook; mode: RecoveryM
 
 function StartAgain({ notebook }: { notebook: Notebook }) {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  if (!confirming) {
-    return (
+  return (
+    <>
       <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
         I can’t get it back — start a new notebook
       </Button>
-    );
-  }
-  return (
-    <div className="border-danger-line rounded-md border p-3 text-left text-sm">
-      <p className="text-fg">
-        This deletes every page in your old notebook for good. They cannot be opened by anyone, so
-        nothing is lost that could be recovered.
-      </p>
-      {failure ? (
-        <Alert tone="danger" className="mt-3">
-          {failure}
-        </Alert>
-      ) : null}
-      <div className="mt-3 flex gap-2">
-        <Button
-          size="sm"
-          variant="danger"
-          loading={busy}
-          onClick={async () => {
-            setBusy(true);
-            setFailure(null);
-            try {
-              await notesApi.deleteNotebook();
-              await notebook.reload();
-            } catch (cause) {
-              setFailure(notesError(cause));
-            } finally {
-              setBusy(false);
-            }
+      {confirming && notebook.vault !== null ? (
+        <DeleteNotebookDialog
+          userId={notebook.vault.userId}
+          resumed={false}
+          title="Delete your old notebook?"
+          onClose={() => setConfirming(false)}
+          onDeleted={async () => {
+            setConfirming(false);
+            await notebook.reload();
           }}
-        >
-          Delete and start again
-        </Button>
-        <Button size="sm" onClick={() => setConfirming(false)}>
-          Cancel
-        </Button>
-      </div>
-    </div>
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -663,13 +684,17 @@ function Home({
     .filter((page) => !isFolder(page))
     .sort((a, b) => b.wire.updatedAt.localeCompare(a.wire.updatedAt))
     .slice(0, 6);
+  // Always an even number of cards, so every row is full: an odd count is
+  // made even with a "New page" card. Six fill three columns; fewer, two.
+  const withNewCard = recent.length % 2 === 1;
+  const cards = recent.length + (withNewCard ? 1 : 0);
 
   return (
     <div className="mx-auto max-w-3xl py-6">
       {recent.length > 0 ? (
         <section className="mb-10">
           <h2 className="text-fg mb-3 text-sm font-semibold">Recently edited</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className={cn('grid gap-3 sm:grid-cols-2', cards === 6 && 'lg:grid-cols-3')}>
             {recent.map((page) => (
               <button
                 key={page.wire.id}
@@ -686,6 +711,17 @@ function Home({
                 </div>
               </button>
             ))}
+            {withNewCard ? (
+              <button
+                type="button"
+                onClick={() => void create()}
+                className="border-line text-fg-muted hover:border-line-strong hover:bg-surface-hover hover:text-fg flex flex-col justify-center rounded-lg border border-dashed p-4 text-left transition-colors"
+              >
+                <PlusIcon className="mb-2 size-6" />
+                <div className="text-sm font-medium">New page</div>
+                <div className="text-fg-subtle text-xs">Start a blank page</div>
+              </button>
+            ) : null}
           </div>
         </section>
       ) : (

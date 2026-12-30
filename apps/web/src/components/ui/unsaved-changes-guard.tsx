@@ -190,6 +190,13 @@ export interface UnsavedChangesGuardProps {
    * eight of twenty writes succeed that nothing had been written yet.
    */
   writing?: boolean | undefined;
+  /**
+   * What leaving does, in place of the default sentence — for a screen where
+   * leaving does not simply throw the work away.
+   */
+  leaveNote?: string | undefined;
+  /** The leave button's label, in place of "Leave and lose them". */
+  leaveLabel?: string | undefined;
 }
 
 /** Where the user was going when they were stopped. */
@@ -199,6 +206,8 @@ export function UnsavedChangesGuard({
   when,
   description,
   writing = false,
+  leaveNote,
+  leaveLabel,
 }: UnsavedChangesGuardProps) {
   const router = useRouter();
   const [pending, setPending] = useState<Departure | null>(null);
@@ -424,11 +433,13 @@ export function UnsavedChangesGuard({
       onOpenChange={(open) => (open ? undefined : setPending(null))}
       title="You have unsaved changes"
       description={
-        writing
-          ? `${description} Some of them are being written right now. Leaving does not stop the rest, and you will not see how it ended.`
-          : `${description} Leaving this page now throws them away. Nothing has been written yet.`
+        leaveNote !== undefined
+          ? `${description} ${leaveNote}`
+          : writing
+            ? `${description} Some of them are being written right now. Leaving does not stop the rest, and you will not see how it ended.`
+            : `${description} Leaving this page now throws them away. Nothing has been written yet.`
       }
-      confirmLabel="Leave and lose them"
+      confirmLabel={leaveLabel ?? 'Leave and lose them'}
       cancelLabel="Stay on this page"
       onConfirm={leave}
     />

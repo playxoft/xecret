@@ -18,6 +18,7 @@
  * expect it.
  */
 import { isLeavingOnPurpose } from '@/lib/page-exit';
+import { isApiPath } from '@/lib/redirect-path';
 
 let armedGuard: ((href: string) => void) | null = null;
 
@@ -302,7 +303,9 @@ export interface AnchorFacts {
  * `beforeunload`'s business and not this one's — intercepting it would replace
  * the browser's guarantee with a dialog the user could not act on. A link to
  * the same path and query loses nothing, hash included: a jump within this
- * screen is not a departure from it.
+ * screen is not a departure from it. An API route — "sign in again" goes
+ * through `/api/auth/login` — is not a page the router can show: it leaves the
+ * app, so it is `beforeunload`'s too.
  */
 export function interceptedHref(anchor: AnchorFacts, currentHref: string): string | null {
   if (anchor.hasDownload) return null;
@@ -318,6 +321,7 @@ export function interceptedHref(anchor: AnchorFacts, currentHref: string): strin
   }
 
   if (url.origin !== current.origin) return null;
+  if (isApiPath(url.pathname)) return null;
   if (url.pathname === current.pathname && url.search === current.search) return null;
 
   return `${url.pathname}${url.search}${url.hash}`;

@@ -2,7 +2,7 @@
 title: Secret Notes
 description: An encrypted notebook for backup codes, two-step sign-in keys, bank details and recovery phrases. Pages, pictures and files are encrypted on your device.
 keywords: [secret notes, encrypted notes, backup codes, 2fa backup codes, recovery phrase, secure notes, one-time link]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 Secret Notes is a notebook for the things you must keep but must not lose:
@@ -99,8 +99,9 @@ where your browser allows it.
 ### Templates
 
 **New page → Start from a template** offers ready-made pages for backup codes,
-a two-step setup key, an account login, a bank account, Wi-Fi, a wallet recovery
-phrase, ID documents, software licences and emergency information. The parts
+a two-step setup key, an account login, a bank account, a credit card, Wi-Fi, a
+wallet recovery phrase, ID documents, software licences and emergency
+information. The parts
 that should be secret are already marked hidden.
 
 ### Pictures and files
@@ -190,6 +191,14 @@ and new pictures wait until you are back under the limit.
 with its pictures and files beside it. The file is **not encrypted**: anybody
 who gets it can read it.
 
+## Deleting all your notes
+
+**Settings → Delete all my notes** deletes every page, picture and file for
+good, with the key that opens them. Nobody can bring them back. To be sure it is
+really you, xecret first asks you to sign in again and then enter a code it
+emails to you — the same two checks as a vault reset. Nothing is deleted until
+you enter the code.
+
 ## If your vault was reset
 
 If you reset your vault because you lost your passphrase and every recovery
@@ -201,4 +210,4 @@ code:
   after the reset you can bring it back from **Account settings → Vault** with
   its passphrase or a recovery code, and your notes come back with it. After
   that, **start a new notebook** deletes the old pages, because nobody can open
-  them.
+  them. It asks you to sign in again and enter an emailed code first.
