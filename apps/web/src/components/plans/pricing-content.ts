@@ -170,6 +170,16 @@ export function formatLimit(limit: number | null): string {
  * number everybody does. The threshold is where the comma form stops being
  * scannable at a glance rather than where it stops being correct.
  */
+/**
+ * Megabytes of Secret Notes storage as a person reads them: `50 MB`, `2 GB`,
+ * `10 GB`. Unlimited for no ceiling.
+ */
+export function formatStorageMb(megabytes: number | null): string {
+  if (megabytes === null) return UNLIMITED;
+  if (megabytes >= 1024 && megabytes % 1024 === 0) return `${megabytes / 1024} GB`;
+  return `${megabytes.toLocaleString('en-GB')} MB`;
+}
+
 export function formatCount(value: number): string {
   if (value >= 1_000_000) {
     const millions = value / 1_000_000;
@@ -570,6 +580,58 @@ export const PLAN_COMPARISON: readonly MatrixGroup[] = [
           enterprise: `${formatRetention(LIMITS.enterprise.auditRetentionDays)}, or as contracted`,
           'self-hosted': 'Your database',
         },
+      },
+    ],
+  },
+  {
+    // Secret Notes: a person's own notebook, and an organisation's shared
+    // pages. The ceilings are read from the engine like every other row's; a
+    // personal notebook takes the best plan of any organisation its owner owns,
+    // which the hint says, because "per plan" alone would read as per member.
+    title: 'Secret Notes',
+    rows: [
+      {
+        label: 'Secret Notes pages',
+        hint: 'Encrypted pages for backup codes, recovery phrases and other secrets. Your own notebook takes the best plan of any organisation you own; shared pages count against the organisation.',
+        values: {
+          free: formatLimit(LIMITS.free.notePages),
+          pro: formatLimit(LIMITS.pro.notePages),
+          team: formatLimit(LIMITS.team.notePages),
+          enterprise: formatLimit(LIMITS.enterprise.notePages),
+          'self-hosted': UNLIMITED,
+        },
+      },
+      {
+        label: 'Pictures and files in notes',
+        hint: 'Encrypted on your device before upload, location data removed from photos.',
+        values: {
+          free: formatStorageMb(LIMITS.free.noteStorageMb),
+          pro: formatStorageMb(LIMITS.pro.noteStorageMb),
+          team: formatStorageMb(LIMITS.team.noteStorageMb),
+          enterprise: formatStorageMb(LIMITS.enterprise.noteStorageMb),
+          'self-hosted': 'Your storage',
+        },
+      },
+      {
+        label: 'Page history',
+        hint: 'Earlier versions kept for each page, and any of them restored.',
+        values: {
+          free: `${LIMITS.free.noteVersionsRetained} versions`,
+          pro: `${LIMITS.pro.noteVersionsRetained} versions`,
+          team: `${LIMITS.team.noteVersionsRetained} versions`,
+          enterprise: `${formatCount(LIMITS.enterprise.noteVersionsRetained)} versions`,
+          'self-hosted': UNLIMITED,
+        },
+      },
+      {
+        label: 'Recoverable or fully private, your choice',
+        hint: 'Keep a recovery copy with us, or let nobody but you hold the key. Switch at any time.',
+        values: EVERYWHERE,
+      },
+      {
+        label: 'Share pages with members, and one-time links',
+        hint: 'Encrypted to the people you choose, or sent once to anyone without an account.',
+        values: EVERYWHERE,
       },
     ],
   },

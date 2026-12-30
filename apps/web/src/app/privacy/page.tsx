@@ -35,8 +35,8 @@ const TITLE = 'Privacy policy';
 const DESCRIPTION =
   'What xecret stores, what our encryption model does and does not protect, who else processes it, how long we keep it, and how to exercise your rights.';
 
-const UPDATED = '2026-12-26';
-const EFFECTIVE = '2026-12-26';
+const UPDATED = '2026-12-30';
+const EFFECTIVE = '2026-12-30';
 
 const CANONICAL = absoluteUrl('/privacy');
 
@@ -196,6 +196,28 @@ const SECTIONS: readonly LegalSection[] = [
           we cannot recover any of them.
         </>,
         <>
+          <strong className="text-fg font-medium">Secret Notes, which we cannot read.</strong> Each
+          page&rsquo;s title, body, pictures and attachments, encrypted on your device before they
+          are sent; the page&rsquo;s key, stored only encrypted (under your notebook&rsquo;s key, or
+          sealed to each member a shared page is shared with); and, around them, what the product
+          needs to work: how many pages there are, the size of each encrypted file, which page sits
+          inside which, when each was created, changed or moved to the Trash, whether it is pinned,
+          and, for an organisation&rsquo;s shared page, who it is shared with and in which role.
+          Earlier versions of a page are kept as the same ciphertext. Pictures and attachments are
+          stored with Cloudflare R2 as encrypted bytes; a picture is re-drawn on your device before
+          it is encrypted, which removes the location and camera details a photo usually carries. A
+          notebook you keep <em>recoverable</em> also holds the exception described under{' '}
+          <LegalLink href="#trust-model">What our encryption protects</LegalLink>.
+        </>,
+        <>
+          <strong className="text-fg font-medium">One-time links.</strong> When you send a page with
+          a one-time link: the page, encrypted under a key that is only in the link (the part after
+          the #, which your browser never sends to us) and in the passcode if you set one; a hash
+          that lets us check the link is complete before it is opened; how many times it may be
+          opened and has been, when it expires, and whether you withdrew it. We never receive the
+          link&rsquo;s key or its passcode, and we cannot open the page in it.
+        </>,
+        <>
           <strong className="text-fg font-medium">Request logs.</strong> Method, path, a request
           identifier, Cloudflare&rsquo;s ray id, the IP address, the user agent, and a stable event
           key such as <code className="text-fg font-mono text-[0.9em]">secret.reveal</code>. A field
@@ -240,7 +262,24 @@ const SECTIONS: readonly LegalSection[] = [
       </>,
       'One exception, stated as plainly. An environment created before end-to-end encryption became the default, and not yet upgraded, uses server-side encryption: its values are encrypted under a key our server unwraps with the service’s root key, so we can decrypt them, and importing a .env file into one sends the file to us to parse. The environment says so above its values and in its key settings. An owner or admin can upgrade it in place: their browser reads every value once, re-encrypts all of it under a new key the server never holds, and sends back only ciphertext, and the server then deletes the key it held. Every environment created since is end-to-end encrypted from its first key.',
       'An upgrade does not reach into our backups. A database backup taken before it still holds that environment’s old ciphertext and the server’s old key for it until the backup rotates, so until then the values as they stood on the day of the upgrade could be recovered from it by us. Nothing written after the upgrade can.',
-      'What is not encrypted the way values are: the names of your secrets, organisations, projects and environments; membership, roles and access grants; audit metadata; and everything in the request logs. Those are readable by us and by anybody who obtains the database. The values are not.',
+      'Secret Notes are end-to-end encrypted the same way: every page has its own key, generated on your device, and its title, body, pictures and attachments are encrypted there before they are sent. Titles are encrypted too, so we do not know what your pages are called. Search runs on your device.',
+      <>
+        <strong className="text-fg font-medium">
+          A second exception, and only if you choose it: recoverable notes.
+        </strong>{' '}
+        When you set up Secret Notes you choose between <em>recoverable</em> and{' '}
+        <em>fully private</em>, and you can switch at any time. A recoverable notebook gives us a
+        copy of its key, encrypted under the service&rsquo;s root key, so that if you lose your
+        passphrase and every recovery code we can seal it to your new vault and your notes come
+        back. That means we could decrypt a recoverable notebook, and so could anybody who took over
+        your xecret account and reset its vault. An organisation&rsquo;s shared notes can be kept
+        recoverable the same way, by an owner or admin, with each page&rsquo;s key encrypted under
+        the organisation&rsquo;s key. A fully private notebook has no such copy: we cannot read it,
+        and if you lose every way into your vault, nobody can bring it back. Switching to fully
+        private deletes our copy at once and re-encrypts every page under a new key on your device;
+        a database backup taken before the switch still holds the old copy until the backup rotates.
+      </>,
+      'What is not encrypted the way values are: the names of your secrets, organisations, projects and environments; membership, roles and access grants; audit metadata; and everything in the request logs. Those are readable by us and by anybody who obtains the database. The values are not, and neither is anything in a page of Secret Notes.',
       <>
         The guarantee rests on the code that does the encrypting. The CLI is open source and its
         releases are signed; the web dashboard runs code we serve, under a strict Content Security
@@ -291,10 +330,12 @@ const SECTIONS: readonly LegalSection[] = [
       [
         <>
           <strong className="text-fg font-medium">Cloudflare</strong>: hosting, the Workers runtime
-          that serves every request, the edge network, rate limiting, and the Secrets Store binding
-          that holds the service&rsquo;s root key, which protects our own operational secrets
-          (webhook signing keys, for example) and the keys of any older environment still on
-          server-side encryption, but never a value in an end-to-end encrypted one.
+          that serves every request, the edge network, rate limiting, R2 storage for Secret
+          Notes&rsquo; encrypted pictures, attachments, page history and one-time links (bytes it
+          cannot read), and the Secrets Store binding that holds the service&rsquo;s root key, which
+          protects our own operational secrets (webhook signing keys, for example) and the keys of
+          any older environment still on server-side encryption, but never a value in an end-to-end
+          encrypted one.
         </>,
         <>
           <strong className="text-fg font-medium">Neon</strong>: the managed PostgreSQL database
@@ -397,6 +438,24 @@ const SECTIONS: readonly LegalSection[] = [
           each record at the time, so the log still reads correctly with the account gone. A vault
           you reset in the last seven days is kept until its window ends, then purged as above. Ask
           us if you need the identity record erased outright.
+        </>,
+        <>
+          <strong className="text-fg font-medium">Secret Notes</strong>: for as long as you keep
+          them. A page moved to the Trash is kept there for 30 days, then deleted for good with its
+          pictures and files. A picture or file you add and never save is deleted within about a day
+          and a half; one you remove from a page is kept while an earlier version of the page still
+          shows it, so restoring that version brings it back, and deleted within about a day and a
+          half of the last such version going. Earlier versions of a page are kept up to your
+          plan&rsquo;s number (5 on Free, 100 on Pro, 250 on Team, 1,000 on Enterprise), oldest out
+          first, and all of them go when the page gets a new key. Deleting your account deletes your
+          notebook within about twelve hours.
+        </>,
+        <>
+          <strong className="text-fg font-medium">One-time links</strong>: the encrypted page is
+          deleted the moment the link&rsquo;s last permitted opening happens, when it expires (at
+          most 30 days after it was made), or when you withdraw it. The record that the link
+          existed, and when it was opened, is kept for 30 days after it was made, so you can see
+          what became of it, and then deleted.
         </>,
         <>
           <strong className="text-fg font-medium">Sessions</strong>: 30 days from creation, and
@@ -541,6 +600,22 @@ const SECTIONS: readonly LegalSection[] = [
           table opens at that width again.
         </>,
         <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.notes.privacyBlur.v1</code>:
+          whether Secret Notes blur on this device whenever the window is not in front, if you
+          turned that on.
+        </>,
+        <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.notes.sidebar-width.v1</code>: how
+          wide you last made the Secret Notes sidebar, in pixels.
+        </>,
+        <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.notes.draft.v1.</code>
+          followed by a page&rsquo;s id: writing on that page that has not reached xecret yet,
+          encrypted exactly as a save would send it, so a dropped connection or a locked vault loses
+          nothing. Removed once the page is saved, and after two weeks at most; it opens only with
+          that page&rsquo;s key.
+        </>,
+        <>
           <code className="text-fg font-mono text-[0.9em]">xecret.nudge.unlock.v1</code>: when this
           browser last offered you a faster way to unlock your vault, as a timestamp, so that the
           offer is not made again for 30 days.
@@ -647,7 +722,22 @@ const SECTIONS: readonly LegalSection[] = [
     paragraphs: [
       'When this policy changes, the date at the top of the page changes with it. For a change that materially affects your rights, we will email the owners of every organisation and announce it in the repository before it takes effect.',
       <>
-        The version of 26 December 2026 is not a material change. It adds to{' '}
+        The version of 30 December 2026 is not a material change. It describes Secret Notes, a new
+        and optional part of the product, and changes nothing about what you already keep in xecret.
+        Under <LegalLink href="#what-we-collect">What we collect</LegalLink> it lists the encrypted
+        pages, pictures and attachments a notebook holds, the details around them, and one-time
+        links; under <LegalLink href="#sub-processors">Who else processes it</LegalLink> it says
+        Cloudflare also stores Secret Notes&rsquo; encrypted files, with R2; under{' '}
+        <LegalLink href="#trust-model">What our encryption protects</LegalLink> it states a second
+        exception to what we can read, which applies only to a notebook you choose to keep
+        recoverable; under <LegalLink href="#retention">How long we keep it</LegalLink> it says how
+        long each part is kept; and under{' '}
+        <LegalLink href="#cookies">Cookies and browser storage</LegalLink> it lists three more
+        entries, kept only in your browser. If you do not use Secret Notes, nothing about your data
+        has changed; why we process data and your rights are unchanged.
+      </>,
+      <>
+        The version of 26 December 2026 was not a material change. It adds to{' '}
         <LegalLink href="#what-we-collect">What we collect</LegalLink> two things the version before
         did not describe: the read locations kept for an organisation on a plan with read alerts,
         which the product already recorded and now keeps as the network a read came from rather than

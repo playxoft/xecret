@@ -10,7 +10,7 @@ const ikm = randomBytes(32);
 describe('the info registry', () => {
   // The table in spec §3.3 is exhaustive. Adding a string is a spec change, and
   // this test is what makes that true rather than aspirational.
-  it('holds exactly the ten fixed info strings', () => {
+  it('holds exactly the twelve fixed info strings', () => {
     expect(Object.values(HKDF_INFO).sort()).toEqual(
       [
         'xecret.v2.invite-key',
@@ -19,6 +19,8 @@ describe('the info registry', () => {
         'xecret.v2.pin-wrap',
         'xecret.v2.prf-wrap',
         'xecret.v2.recovery-wrap',
+        'xecret.v2.share-link-key',
+        'xecret.v2.share-link-verifier',
         'xecret.v2.uk-unlock-verifier',
         'xecret.v2.uk-wrap',
         'xecret.v2.unlock-verifier',

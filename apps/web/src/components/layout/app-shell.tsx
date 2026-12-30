@@ -159,12 +159,12 @@ export function AppShell({
         Skip to content
       </a>
 
-      <aside className="x-sidebar border-line sticky top-0 hidden h-dvh shrink-0 border-r md:block">
+      <aside className="x-sidebar border-line sticky top-0 hidden h-dvh shrink-0 border-r md:block print:hidden">
         <Sidebar nav={nav} header={sidebarHeader(false)} collapsible />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="border-line bg-canvas/85 sticky top-0 z-30 flex h-[var(--topbar-height)] shrink-0 items-center gap-3 border-b px-4 backdrop-blur-sm sm:px-6">
+        <header className="border-line bg-canvas/85 sticky top-0 z-30 flex h-[var(--topbar-height)] shrink-0 items-center gap-3 border-b px-4 backdrop-blur-sm sm:px-6 print:hidden">
           <DialogPrimitive.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
             <DialogPrimitive.Trigger
               className="text-fg-muted hover:bg-surface-hover hover:text-fg -ml-1 grid size-8 shrink-0 place-items-center rounded-md transition-colors md:hidden"
@@ -213,7 +213,11 @@ export function AppShell({
           </div>
         </header>
 
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 print:p-0"
+        >
           {children}
         </main>
       </div>

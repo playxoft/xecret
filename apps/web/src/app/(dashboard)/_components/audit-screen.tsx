@@ -83,6 +83,17 @@ export const AUDIT_FILTER_ACTIONS = [
   'org.policy_changed',
   'override.set',
   'override.removed',
+  // Secret Notes: the organisation's shared pages. Never a title — the server
+  // cannot read one — only which page, and who.
+  'note.page_created',
+  'note.page_shared',
+  'note.page_unshared',
+  'note.page_rekeyed',
+  'note.page_trashed',
+  'note.page_restored',
+  'note.page_deleted',
+  'note.settings_changed',
+  'note.share_link_created',
   'webhook.created',
   'webhook.updated',
   'webhook.deleted',

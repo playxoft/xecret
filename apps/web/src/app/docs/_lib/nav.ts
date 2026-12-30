@@ -49,6 +49,12 @@ export const DOCS_SECTIONS: readonly DocsSection[] = [
     ],
   },
   {
+    title: 'Secret Notes',
+    summary:
+      'An encrypted notebook for backup codes, recovery phrases and every other secret you keep.',
+    slugs: ['features/secret-notes'],
+  },
+  {
     title: 'Environments and policies',
     summary:
       'References, inheritance, overrides, promotion, restore, webhooks, and the rules an organisation sets.',

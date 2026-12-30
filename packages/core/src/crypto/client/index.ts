@@ -138,6 +138,40 @@ export type { DevicePinContext } from './pin-wrap';
 export { computeValueHmac, decryptSecret, encryptSecret, MAX_SECRET_BLOB_LENGTH } from './secret';
 
 export { MAX_OVERRIDE_BLOB_LENGTH, openOverrideValue, sealOverrideValue } from './override';
+
+export {
+  decryptNoteField,
+  decryptNoteFile,
+  decryptSharePayload,
+  deriveShareSecrets,
+  encryptNoteField,
+  encryptNoteFile,
+  encryptSharePayload,
+  generateNoteKey,
+  looksLikeNoteFile,
+  MAX_NOTE_ATTACHMENT_BYTES,
+  MAX_NOTE_BODY_BLOB_LENGTH,
+  MAX_NOTE_BODY_BYTES,
+  MAX_NOTE_FOLDER_DEPTH,
+  MAX_NOTE_FOLDERS,
+  MAX_NOTE_IMAGE_BYTES,
+  MAX_NOTE_SHARE_BYTES,
+  MAX_NOTE_TITLE_BLOB_LENGTH,
+  MAX_NOTE_TITLE_BYTES,
+  NOTE_FILE_MAGIC,
+  NOTE_FILE_OVERHEAD_BYTES,
+  NOTE_KEY_BYTES,
+  NOTE_WRAPPED_KEY_BLOB_LENGTH,
+  NoteTooLargeError,
+  openNotebookKey,
+  openPageGrant,
+  sealNotebookKey,
+  sealPageGrant,
+  unpackFile,
+  unwrapPageKey,
+  wrapPageKey,
+} from './notes';
+export type { PageKeyContext, ShareSecrets } from './notes';
 export type { OverrideContext } from './override';
 export type { SecretContext, SecretField } from './secret';
 
@@ -173,6 +207,12 @@ export {
   edkGrantAad,
   ehkGrantAad,
   isAadV2,
+  notebookKeyAad,
+  noteContentAad,
+  noteFileAad,
+  notePageGrantAad,
+  notePageKeyAad,
+  noteShareAad,
   overrideValueAad,
   privateKeyEncAad,
   privateKeySignAad,
@@ -180,4 +220,4 @@ export {
   secretValueAad,
   userKeyWrapAad,
 } from '../aad';
-export type { RecipientKind, WrapKind } from '../aad';
+export type { NoteField, RecipientKind, WrapKind } from '../aad';

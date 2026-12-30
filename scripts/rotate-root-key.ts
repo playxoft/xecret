@@ -23,8 +23,12 @@
  */
 
 import { eq, and } from 'drizzle-orm';
-import { createDatabase, orgKeys } from '../packages/db/src/index.ts';
-import { keyProviderFromEnv, rewrapOrgKey } from '../packages/core/src/crypto/index.ts';
+import { createDatabase, noteNotebooks, orgKeys } from '../packages/db/src/index.ts';
+import {
+  keyProviderFromEnv,
+  rewrapOrgKey,
+  rewrapUserEscrowKey,
+} from '../packages/core/src/crypto/index.ts';
 import type { WrappedOrgKey } from '../packages/core/src/crypto/index.ts';
 
 interface Options {
@@ -87,13 +91,21 @@ async function main(): Promise<void> {
     .from(orgKeys)
     .where(and(eq(orgKeys.rootKeyVersion, options.from), eq(orgKeys.status, 'active')));
 
+  // Recoverable Secret Notes notebooks hold their key's escrow copy directly
+  // under the root, not under an organisation, so they rotate here too.
+  const notebooks = await db
+    .select()
+    .from(noteNotebooks)
+    .where(eq(noteNotebooks.escrowRootKeyVersion, options.from));
+
   console.warn(
     `\nRoot key rotation ${options.from} → ${options.to}\n` +
       `  organisation keys to re-wrap: ${pending.length}\n` +
+      `  notebook escrow copies to re-wrap: ${notebooks.length}\n` +
       (options.dryRun ? '  MODE: dry run, nothing will be written\n' : ''),
   );
 
-  if (pending.length === 0) {
+  if (pending.length === 0 && notebooks.length === 0) {
     console.warn('  Nothing to do.\n');
     return;
   }
@@ -101,6 +113,9 @@ async function main(): Promise<void> {
   if (options.dryRun) {
     for (const row of pending) {
       console.warn(`  would re-wrap org ${row.orgId} (key version ${row.version})`);
+    }
+    for (const row of notebooks) {
+      console.warn(`  would re-wrap the notebook escrow of user ${row.userId}`);
     }
     console.warn('');
     return;
@@ -149,7 +164,51 @@ async function main(): Promise<void> {
     }
   }
 
+  let notebooksRotated = 0;
+  for (const row of notebooks) {
+    if (row.escrowCiphertext === null || row.escrowIv === null) continue;
+    try {
+      const next = await rewrapUserEscrowKey({
+        oldRootKey,
+        newRootKey,
+        newRootKeyVersion: options.to,
+        userId: row.userId,
+        purpose: 'notebook-key',
+        wrapped: {
+          ciphertext: new Uint8Array(row.escrowCiphertext),
+          iv: new Uint8Array(row.escrowIv),
+          algorithm: 'AES-256-GCM',
+          version: row.keyVersion,
+          rootKeyVersion: options.from,
+        },
+      });
+      // Guarded on the generation and root version read above, so a notebook
+      // re-keyed or switched to private in between is left as it now is.
+      await db
+        .update(noteNotebooks)
+        .set({
+          escrowCiphertext: next.ciphertext,
+          escrowIv: next.iv,
+          escrowRootKeyVersion: next.rootKeyVersion,
+        })
+        .where(
+          and(
+            eq(noteNotebooks.userId, row.userId),
+            eq(noteNotebooks.keyVersion, row.keyVersion),
+            eq(noteNotebooks.escrowRootKeyVersion, options.from),
+          ),
+        );
+      notebooksRotated += 1;
+    } catch (error) {
+      failures.push({
+        orgId: `notebook of user ${row.userId}`,
+        reason: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+
   console.warn(`\n  re-wrapped: ${rotated}/${pending.length}`);
+  console.warn(`  notebook escrows re-wrapped: ${notebooksRotated}/${notebooks.length}`);
 
   if (failures.length > 0) {
     console.error('\n  FAILURES — these organisations are still on the old version:');

@@ -9,6 +9,7 @@ import { environments, projects } from '../schema/resources';
 import { invitations, orgMemberRemovals, orgMembers, organizations } from '../schema/tenancy';
 import { queueBilledSeatSync } from './billing';
 import { deleteOverridesForMember } from './overrides';
+import { removeMemberNoteGrants } from './notes';
 import { RepositoryError, clampPageSize } from './shared';
 import type { Executor } from './shared';
 
@@ -794,6 +795,11 @@ export async function removeMember(
     // not rows worth keeping, and a re-invited member starts from the shared
     // environment rather than from a local value they set a year ago.
     await deleteOverridesForMember(tx, params.orgId, member.userId);
+
+    // And their grants on the organisation's shared notes pages: each page they
+    // could open is marked due a new key, because they may still hold the old
+    // one, and a page whose only manager they were passes to an editor.
+    await removeMemberNoteGrants(tx, params.orgId, member.userId);
 
     // A seat was freed: the seat-sync debt commits with the removal, as
     // `addMember` explains.

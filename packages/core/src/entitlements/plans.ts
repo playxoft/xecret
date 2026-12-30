@@ -95,6 +95,8 @@ export const FAIR_USE = Object.freeze({
   // the only one warned, at a count a Team customer is allowed without comment.
   environmentsPerProject: 100,
   secretsPerEnvironment: 25_000,
+  notePages: 10_000,
+  noteStorageMb: 51_200,
   serviceTokens: 1_000,
   webhooks: 50,
   /** No published ceiling; seats are billed, so abuse is self-limiting. */
@@ -125,6 +127,8 @@ const NULLABLE_LIMIT_KEYS = Object.freeze({
   cliDevicesPerUser: true,
   webhooks: true,
   secretsPerEnvironment: true,
+  notePages: true,
+  noteStorageMb: true,
 } as const satisfies Readonly<Record<LimitedResource, true>>);
 
 /** The names from `NULLABLE_LIMIT_KEYS`, for runtime membership tests. */
@@ -288,10 +292,15 @@ const FREE_LIMITS: PlanLimits = {
   cliDevicesPerUser: 2,
   webhooks: 0,
   secretsPerEnvironment: 250,
+  // Secret Notes: enough for every backup code, bank detail and recovery phrase
+  // a household keeps, with room for the pictures of a few documents.
+  notePages: 20,
+  noteStorageMb: 50,
   secretVersionsRetained: 5,
   auditRetentionDays: 7,
   pitrDays: 0,
   includedFetchesPerMonth: 20_000,
+  noteVersionsRetained: 5,
 };
 
 /**
@@ -327,10 +336,13 @@ const PRO_LIMITS: PlanLimits = {
   cliDevicesPerUser: 5,
   webhooks: 3,
   secretsPerEnvironment: 1_000,
+  notePages: 500,
+  noteStorageMb: 2_048,
   secretVersionsRetained: 100,
   auditRetentionDays: 30,
   pitrDays: 30,
   includedFetchesPerMonth: 200_000,
+  noteVersionsRetained: 100,
 };
 
 /**
@@ -351,10 +363,13 @@ const TEAM_LIMITS: PlanLimits = {
   cliDevicesPerUser: 10,
   webhooks: 25,
   secretsPerEnvironment: 5_000,
+  notePages: 2_000,
+  noteStorageMb: 10_240,
   secretVersionsRetained: 250,
   auditRetentionDays: 180,
   pitrDays: 180,
   includedFetchesPerMonth: 1_000_000,
+  noteVersionsRetained: 250,
 };
 
 /**
@@ -377,6 +392,8 @@ const ENTERPRISE_LIMITS: PlanLimits = {
   cliDevicesPerUser: null,
   webhooks: null,
   secretsPerEnvironment: null,
+  notePages: null,
+  noteStorageMb: null,
   secretVersionsRetained: 1_000,
   auditRetentionDays: 365,
   pitrDays: 365,
@@ -386,6 +403,7 @@ const ENTERPRISE_LIMITS: PlanLimits = {
   // have not agreed. This is what the meter falls back to in the absence of an
   // override, which is the only thing it is for.
   includedFetchesPerMonth: 10_000_000,
+  noteVersionsRetained: 1_000,
 };
 
 /* ── The plans ─────────────────────────────────────────────────────────────── */

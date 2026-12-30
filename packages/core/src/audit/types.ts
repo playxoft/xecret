@@ -370,6 +370,27 @@ export type AuditAction =
   | 'override.set'
   | 'override.removed'
   /**
+   * Secret Notes, in an organisation's shared notebook (migration 0039). Every
+   * record names the page by id and nothing more: the title is encrypted, and
+   * this server could not record it if it wanted to. A personal notebook has no
+   * organisation and writes no audit record — it is nobody's business but its
+   * owner's.
+   */
+  | 'note.page_created'
+  | 'note.page_trashed'
+  | 'note.page_restored'
+  | 'note.page_deleted'
+  /** A page was shared with a member, or their role on it changed. `targetEmail` names them. */
+  | 'note.page_shared'
+  /** A member's access to a page was withdrawn. The page is due a new key. */
+  | 'note.page_unshared'
+  /** A page was given a new key, sealed again to everybody who keeps access. */
+  | 'note.page_rekeyed'
+  /** The organisation's notes settings changed: recoverable or private, and one-time links. */
+  | 'note.settings_changed'
+  /** A one-time link was made from one of the organisation's pages. */
+  | 'note.share_link_created'
+  /**
    * A webhook endpoint was configured (P19 §5). `endpointHost` is the host it
    * delivers to — never the full URL, because a webhook URL routinely carries a
    * credential in its path or query (a chat integration's incoming-webhook URL

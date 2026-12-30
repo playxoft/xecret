@@ -128,6 +128,22 @@ export const TABLE_PLAN = {
   platform_admin_changes:
     'delete rows about an account that is not kept; null by_user_id of a removed account, or delete the row when by_label is empty too',
   workos_home: 'keep: an operator records the environment (docs/operations/workos-environments.md)',
+
+  // ── Secret Notes (migration 0039) ──
+  // The files, history and links point at objects in the production R2 bucket,
+  // which dev and staging never reach: the rows go, every one. The pages and
+  // notebooks are ciphertext under keys only their owners hold, like secrets,
+  // and stay for the kept accounts and organisations.
+  note_notebooks: 'delete removed accounts’; kept stay untouched',
+  note_org_settings: 'delete removed orgs’; null updated_by of a removed account',
+  note_pages:
+    'delete removed orgs’ and removed accounts’; null created_by and deleted_by of a removed account',
+  note_page_grants: 'delete removed accounts’ (removed orgs’ go with their pages); null granted_by',
+  note_files: 'delete all: their objects are in the production bucket',
+  note_versions: 'delete all: their objects are in the production bucket',
+  note_share_links: 'delete all: their payloads are in the production bucket',
+  note_object_deletions:
+    'delete all, last: production object keys, and the keys the deletes above queued',
 } as const satisfies Record<string, string>;
 
 export type KnownTable = keyof typeof TABLE_PLAN;
@@ -150,6 +166,10 @@ export const MUST_BE_EMPTY = [
   'billing_webhook_events',
   'billing_license_keys',
   'sign_in_failures',
+  'note_files',
+  'note_versions',
+  'note_share_links',
+  'note_object_deletions',
 ] as const satisfies readonly KnownTable[];
 
 /** The 0020 triggers that refuse an early delete, by table. */
@@ -536,6 +556,11 @@ export async function pruneDevDatabase(
   await step('webhook_deliveries', 'delete', 'all', sql`delete from webhook_deliveries`);
   await step('webhooks', 'delete', 'all', sql`delete from webhooks`);
 
+  // ── 6b. Secret Notes' objects: every row that points into the production bucket ──
+  await step('note_share_links', 'delete', 'all', sql`delete from note_share_links`);
+  await step('note_versions', 'delete', 'all', sql`delete from note_versions`);
+  await step('note_files', 'delete', 'all', sql`delete from note_files`);
+
   // ── 7. Removed organisations' secret material, bottom up ──
   await step(
     'env_key_grants',
@@ -788,6 +813,18 @@ export async function pruneDevDatabase(
   );
 
   await step(
+    'note_org_settings',
+    'delete',
+    'removed orgs’',
+    sql`delete from note_org_settings where org_id in ${GONE_ORGS}`,
+  );
+  await step(
+    'note_pages',
+    'delete',
+    'removed orgs’ (their grants go with them)',
+    sql`delete from note_pages where org_id in ${GONE_ORGS}`,
+  );
+  await step(
     'organizations',
     'delete',
     'removed',
@@ -910,6 +947,24 @@ export async function pruneDevDatabase(
     sql`delete from user_notification_preferences where user_id in ${GONE_USERS}`,
   );
   await step(
+    'note_page_grants',
+    'delete',
+    'removed accounts’',
+    sql`delete from note_page_grants where user_id in ${GONE_USERS}`,
+  );
+  await step(
+    'note_pages',
+    'delete',
+    'removed accounts’ own',
+    sql`delete from note_pages where owner_user_id in ${GONE_USERS}`,
+  );
+  await step(
+    'note_notebooks',
+    'delete',
+    'removed accounts’',
+    sql`delete from note_notebooks where user_id in ${GONE_USERS}`,
+  );
+  await step(
     'sign_in_confirmations',
     'delete',
     'removed accounts’',
@@ -993,8 +1048,16 @@ export async function pruneDevDatabase(
   await nullStep('promo_code_redemptions', 'user_id');
   await nullStep('platform_admins', 'added_by');
   await nullStep('platform_admin_changes', 'by_user_id');
+  await nullStep('note_org_settings', 'updated_by');
+  await nullStep('note_pages', 'created_by');
+  await nullStep('note_pages', 'deleted_by');
+  await nullStep('note_page_grants', 'granted_by');
 
   await step('users', 'delete', 'removed', sql`delete from users where id in ${GONE_USERS}`);
+
+  // Last of the deletes: what production queued, and what every delete above
+  // queued through the 0039 triggers, is a list of production bucket keys.
+  await step('note_object_deletions', 'delete', 'all', sql`delete from note_object_deletions`);
 
   // ── 14. The triggers back on, before anything is checked ──
   for (const entry of triggersDisabled) {

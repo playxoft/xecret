@@ -163,12 +163,43 @@ export async function readRawBody(request: Request, maxBytes: number): Promise<s
   }
 }
 
+/**
+ * Reads a binary request body, refusing one past `maxBytes` — by its declared
+ * length before a byte is read, and by counting as it streams, because a
+ * declared length is a claim and a chunked body has none.
+ *
+ * For the routes that take an encrypted file whole (Secret Notes' pictures,
+ * attachments and one-time link payloads): never parsed, only bounded and
+ * stored.
+ */
+export async function readBinaryBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && Number(declared) > maxBytes) {
+    throw errors.tooLarge('Request body is too large.');
+  }
+  return readBoundedBytes(request, maxBytes);
+}
+
 async function readBoundedText(
   request: Request,
   maxBytes: number = MAX_REQUEST_BODY_BYTES,
 ): Promise<string> {
   const body = request.body;
   if (body === null) return '';
+  return new TextDecoder('utf-8', { fatal: true }).decode(
+    await readBoundedBytes(request, maxBytes),
+  );
+}
+
+async function readBoundedBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const body = request.body;
+  if (body === null) return new Uint8Array(0);
 
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -192,7 +223,7 @@ async function readBoundedText(
     offset += chunk.byteLength;
   }
 
-  return new TextDecoder('utf-8', { fatal: true }).decode(joined);
+  return joined;
 }
 
 /**

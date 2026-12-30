@@ -16,3 +16,4 @@ export * from './reauth';
 export * from './retained-vaults';
 export * from './paid-features';
 export * from './platform';
+export * from './notes';

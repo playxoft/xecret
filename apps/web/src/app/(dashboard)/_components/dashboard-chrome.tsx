@@ -467,6 +467,7 @@ export function buildBreadcrumbs(
 ): readonly BreadcrumbItem[] {
   const { orgId, projectId, isAccountArea, isAdminArea } = location;
 
+  if (location.isNotesArea === true) return [{ label: 'My notes' }];
   if (isAccountArea) return [{ label: 'Account' }];
   if (isAdminArea) return [{ label: 'Admin' }];
   if (orgId === null) return [{ label: 'Organisations' }];

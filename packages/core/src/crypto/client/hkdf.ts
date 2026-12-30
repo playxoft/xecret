@@ -93,6 +93,30 @@ export const HKDF_INFO = {
    * use the scalar has in X25519.
    */
   overrideKey: 'xecret.v2.override-key',
+  /**
+   * A one-time share link's secret — the 32 bytes in its fragment, followed,
+   * when the link has a passcode, by the passcode's 32-byte Argon2id output —
+   * → the AES-256-GCM key of the shared payload (spec §2.2 type 20).
+   *
+   * The fragment never reaches a server, so the payload is opaque to this one.
+   * The passcode half is what makes a link that leaks on its own (a forwarded
+   * chat, a browser history) still useless without the word said aloud: both
+   * halves are fixed-width, so the concatenation needs no length prefix.
+   */
+  shareLinkKey: 'xecret.v2.share-link-key',
+  /**
+   * A link's verifiers, whose SHA-256 digests the server stores: over the
+   * fragment's secret alone, the *link* verifier, which proves the opener holds
+   * the whole link and costs nothing when wrong; over the secret and the
+   * passcode's Argon2id output, the *passcode* verifier, whose failures count
+   * and end the link at the fifth.
+   *
+   * Sibling branches of the payload key, as the unlock verifier is a sibling of
+   * the wrap key: a server holding the digests learns nothing about the key,
+   * and somebody holding a link's id without its fragment — a crawler, a
+   * preview bot — can neither open a one-time link nor use it up.
+   */
+  shareLinkVerifier: 'xecret.v2.share-link-verifier',
 } as const;
 
 export type HkdfInfo = (typeof HKDF_INFO)[keyof typeof HKDF_INFO];

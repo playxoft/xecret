@@ -169,6 +169,12 @@ export interface ApiRequestOptions {
    * answer.
    */
   idempotencyKey?: string;
+  /**
+   * Answer the body as bytes rather than parsing it as JSON — for the routes
+   * that serve an encrypted object whole (Secret Notes' pictures, attachments
+   * and one-time link payloads). An error is still read as the JSON envelope.
+   */
+  bytes?: boolean;
 }
 
 // Re-exported so the callers that have always imported it from here keep
@@ -350,11 +356,16 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers({ accept: 'application/json' });
 
-  let payload: string | undefined;
-  if (body !== undefined) {
+  let payload: string | Uint8Array<ArrayBuffer> | undefined;
+  if (body instanceof Uint8Array) {
+    // An encrypted object, sent as it is: never JSON, never base64.
+    headers.set('content-type', 'application/octet-stream');
+    payload = body as Uint8Array<ArrayBuffer>;
+  } else if (body !== undefined) {
     headers.set('content-type', 'application/json');
     payload = JSON.stringify(body);
   }
+  if (options.bytes === true) headers.set('accept', 'application/octet-stream');
 
   if (method !== 'GET' && method !== 'HEAD') {
     const csrf = readCookie(CSRF_COOKIE_NAME);
@@ -405,6 +416,10 @@ async function request<T>(
     // and so cannot raise this again.
     if (error.code === 'session_locked') announceSessionLocked();
     throw error;
+  }
+
+  if (options.bytes === true) {
+    return new Uint8Array(await response.arrayBuffer()) as T;
   }
 
   if (response.status === 204 || response.headers.get('content-length') === '0') {

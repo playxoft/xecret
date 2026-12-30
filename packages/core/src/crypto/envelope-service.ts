@@ -1,8 +1,16 @@
 import { orgValueAad } from './aad';
-import type { OrgValuePurpose } from './aad';
+import type { OrgValuePurpose, UserEscrowPurpose } from './aad';
 import { importAesKey, open, seal } from './aead';
 import { utf8Decode, utf8Encode } from './encoding';
-import { generateKeyBytes, unwrapEnvKey, unwrapOrgKey, wrapEnvKey, wrapOrgKey } from './keys';
+import {
+  generateKeyBytes,
+  unwrapEnvKey,
+  unwrapOrgKey,
+  unwrapUserEscrowKey,
+  wrapEnvKey,
+  wrapOrgKey,
+  wrapUserEscrowKey,
+} from './keys';
 import { decryptSecretValue, encryptSecretValue } from './secrets';
 import { DecryptionError } from './types';
 import type {
@@ -214,6 +222,37 @@ export class EnvelopeService {
     } finally {
       orgKeyBytes.fill(0);
     }
+  }
+
+  /**
+   * Holds a copy of one person's key in escrow, under the current Root KEK.
+   *
+   * Only for a key the person has asked this server to be able to give back —
+   * a recoverable notebook's key — and see `userEscrowAad` for the whole of
+   * that argument. The caller zeroes `keyBytes`; this copies nothing it keeps.
+   */
+  async escrowUserKey(params: {
+    userId: string;
+    purpose: UserEscrowPurpose;
+    keyVersion: number;
+    keyBytes: Bytes;
+  }): Promise<WrappedOrgKey> {
+    const rootKeyVersion = this.#keys.currentVersion();
+    const rootKey = await this.#keys.getRootKey(rootKeyVersion);
+    return wrapUserEscrowKey({ rootKey, rootKeyVersion, ...params });
+  }
+
+  /**
+   * Opens an escrowed key, under the root version recorded on its row. The
+   * caller zeroes what it gets back as soon as it has sealed it onward.
+   */
+  async openUserEscrow(params: {
+    userId: string;
+    purpose: UserEscrowPurpose;
+    wrapped: WrappedOrgKey;
+  }): Promise<Bytes> {
+    const rootKey = await this.#keys.getRootKey(params.wrapped.rootKeyVersion);
+    return unwrapUserEscrowKey({ rootKey, ...params });
   }
 
   async #openOrgKey(orgId: string, wrapped: WrappedOrgKey): Promise<Bytes> {

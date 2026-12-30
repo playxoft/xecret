@@ -87,7 +87,13 @@ export type AuditResourceType =
   /** A personal override (P19 §2). Its id is the override row's. */
   | 'override'
   /** An organisation's subscription with the payment provider (P12). */
-  | 'subscription';
+  | 'subscription'
+  /** A Secret Notes page in an organisation's shared notebook. Its id is the page's. */
+  | 'note_page'
+  /** An organisation's Secret Notes settings. Its id is the organisation's. */
+  | 'note_settings'
+  /** A one-time share link. Its id is the link's. */
+  | 'note_share_link';
 
 /**
  * What an event is about.

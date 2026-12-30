@@ -462,6 +462,16 @@ export const adminAccountDetailPayloadSchema = z.object({
   user: adminAccountPayloadSchema,
   /** Live organisations only, the earliest joined first. */
   organizations: z.array(adminAccountMembershipPayloadSchema),
+  /**
+   * How much of Secret Notes the account's own notebook uses — counts and bytes
+   * of ciphertext, for a support conversation about the plan's ceiling. Never a
+   * title, never a page: those are encrypted, and this page could not show one.
+   */
+  notes: z.object({
+    pages: countSchema,
+    trashed: countSchema,
+    storageBytes: countSchema,
+  }),
 });
 export type AdminAccountDetailPayload = z.infer<typeof adminAccountDetailPayloadSchema>;
 

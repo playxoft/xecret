@@ -59,4 +59,6 @@ export type {
 } from './open';
 
 export { ArchiveFormatError, ArchiveTooLargeError } from './errors';
-export type { InflateRaw } from './zip';
+export type { InflateRaw, ZipEntryInput } from './zip';
+// Secret Notes' readable export writes its archive with the same writer.
+export { writeStoredZip } from './zip';

@@ -83,7 +83,19 @@ export type LimitedResource =
   | 'seats'
   | 'cliDevicesPerUser'
   | 'webhooks'
-  | 'secretsPerEnvironment';
+  | 'secretsPerEnvironment'
+  /**
+   * Secret Notes pages. Counted per notebook: a person's own notebook holds the
+   * ceiling of the best plan on any organisation they own, and an
+   * organisation's shared notebook holds its own plan's. A page in the Trash is
+   * not counted.
+   */
+  | 'notePages'
+  /**
+   * Megabytes of encrypted pictures and attachments a notebook may hold —
+   * measured as stored, ciphertext and all, because that is what is stored.
+   */
+  | 'noteStorageMb';
 
 /**
  * Plan ceilings.
@@ -103,6 +115,8 @@ export interface PlanLimits {
   readonly cliDevicesPerUser: number | null;
   readonly webhooks: number | null;
   readonly secretsPerEnvironment: number | null;
+  readonly notePages: number | null;
+  readonly noteStorageMb: number | null;
   /** Versions kept per secret before the oldest are pruned. Never `null`. */
   readonly secretVersionsRetained: number;
   /** Days of audit history readable. The clamp already applied by the audit API. */
@@ -111,6 +125,8 @@ export interface PlanLimits {
   readonly pitrDays: number;
   /** Secret fetches included per billing period before metered overage. */
   readonly includedFetchesPerMonth: number;
+  /** Earlier versions kept per Secret Notes page before the oldest are pruned. Never `null`. */
+  readonly noteVersionsRetained: number;
 }
 
 /**

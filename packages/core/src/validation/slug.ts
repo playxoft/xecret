@@ -60,6 +60,10 @@ const RESERVED_SLUGS = new Set([
   'members',
   'tokens',
   'audit',
+  // Secret Notes: `/app/notes` is the person's notebook, in the slot an
+  // organisation takes, and `/app/{org}/notes` an organisation's, in the slot a
+  // project takes.
+  'notes',
   // Once the endpoint that said whether an organisation slug was free, in the
   // slot an organisation takes under `/api/orgs/`. Kept reserved now that it is
   // gone, so no project can take the name either.
