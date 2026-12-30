@@ -16,6 +16,11 @@
   overflow-wrap: anywhere;
 }
 
+/* One block on its own — the comparison of two versions — takes only its height. */
+.note-prose.note-prose-compact {
+  min-height: 0;
+}
+
 .note-prose > * + * {
   margin-top: 0.6em;
 }

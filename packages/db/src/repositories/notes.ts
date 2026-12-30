@@ -24,7 +24,8 @@ import {
   noteShareLinks,
   noteVersions,
 } from '../schema/notes';
-import type { NoteFileKind, NotePageRole, NoteRecoveryMode } from '../schema/notes';
+import { MAX_NOTE_FOLDER_DEPTH } from '@xecret/core/crypto/client';
+import type { NoteFileKind, NoteItemKind, NotePageRole, NoteRecoveryMode } from '../schema/notes';
 import { orgSubscriptions } from '../schema/billing';
 import { users } from '../schema/identity';
 import { userKeys } from '../schema/vault';
@@ -397,6 +398,7 @@ export async function orgKeepsEscrow(exec: Executor, orgId: string): Promise<boo
 /** A page as a listing carries it: everything but the body. */
 export interface NotePageSummary {
   id: string;
+  kind: NoteItemKind;
   parentId: string | null;
   position: number;
   keyVersion: number;
@@ -431,6 +433,7 @@ export interface NotePageRecord extends NotePageSummary {
 
 const SUMMARY_COLUMNS = {
   id: notePages.id,
+  kind: notePages.kind,
   parentId: notePages.parentId,
   position: notePages.position,
   keyVersion: notePages.keyVersion,
@@ -570,13 +573,42 @@ export async function findNotePage(
   return row ? { ...stripGrant(row), grant: toGrant(row) } : null;
 }
 
-/** Live pages in a space — the `notePages` count. The Trash is not counted. */
+/**
+ * Live pages in a space — the `notePages` count. Folders and the Trash are not
+ * counted.
+ */
 export async function countLiveNotePages(exec: Executor, space: NoteSpace): Promise<number> {
   const [row] = await exec
     .select({ total: count() })
     .from(notePages)
-    .where(and(inSpace(space), isNull(notePages.deletedAt)));
+    .where(and(inSpace(space), isNull(notePages.deletedAt), eq(notePages.kind, 'page')));
   return row?.total ?? 0;
+}
+
+/** Live folders in a space, against `MAX_NOTE_FOLDERS`. */
+export async function countLiveNoteFolders(exec: Executor, space: NoteSpace): Promise<number> {
+  const [row] = await exec
+    .select({ total: count() })
+    .from(notePages)
+    .where(and(inSpace(space), isNull(notePages.deletedAt), eq(notePages.kind, 'folder')));
+  return row?.total ?? 0;
+}
+
+/** How many of `ids` are pages and how many folders — what a restore brings back. */
+export async function countNoteKinds(
+  exec: Executor,
+  ids: readonly string[],
+): Promise<{ pages: number; folders: number }> {
+  if (ids.length === 0) return { pages: 0, folders: 0 };
+  const rows = await exec
+    .select({ kind: notePages.kind, total: count() })
+    .from(notePages)
+    .where(inArray(notePages.id, [...ids]))
+    .groupBy(notePages.kind);
+  return {
+    pages: rows.find((row) => row.kind === 'page')?.total ?? 0,
+    folders: rows.find((row) => row.kind === 'folder')?.total ?? 0,
+  };
 }
 
 /**
@@ -612,6 +644,8 @@ export async function lockNoteSpace(exec: Executor, space: NoteSpace): Promise<v
 /** What creating a page writes. The id is the client's: it is bound into the AAD. */
 export interface NewNotePage {
   id: string;
+  /** A page, or a folder. Defaults to a page. */
+  kind?: NoteItemKind | undefined;
   parentId: string | null;
   position: number;
   encTitle: Uint8Array;
@@ -636,7 +670,10 @@ export async function insertNotePage(
   creatorGrant?: { sealedKey: Uint8Array; sealedTo: Uint8Array },
 ): Promise<void> {
   await exec.transaction(async (tx) => {
-    if (page.parentId !== null) await requireParentInSpace(tx, space, page.parentId, null);
+    const kind = page.kind ?? 'page';
+    if (page.parentId !== null) {
+      await requireParentInSpace(tx, space, page.parentId, null, kind);
+    }
     const escrow =
       space.kind === 'org' && page.escrow && (await orgKeepsEscrow(tx, space.orgId))
         ? page.escrow
@@ -649,6 +686,7 @@ export async function insertNotePage(
         ownerUserId: space.kind === 'personal' ? space.userId : null,
         orgId: space.kind === 'org' ? space.orgId : null,
         createdBy: space.userId,
+        kind,
         parentId: page.parentId,
         position: page.position,
         encTitle: page.encTitle,
@@ -679,9 +717,10 @@ export async function insertNotePage(
 }
 
 /**
- * Refuses a parent that is not a live page of the same space, or — when moving
- * `pageId` — one inside `pageId`'s own subtree, which would detach both from
- * the tree in a cycle.
+ * Refuses a parent that is not a live folder of the same space; one inside the
+ * moved item's own subtree, which would detach both from the tree in a cycle;
+ * and a folder that would end up more than `MAX_NOTE_FOLDER_DEPTH` levels deep,
+ * counting the folders inside a moved folder.
  *
  * In an organisation the caller must also be able to edit the parent. Putting a
  * page under another is a change to the other's place in the tree, and a page
@@ -692,6 +731,7 @@ async function requireParentInSpace(
   space: NoteSpace,
   parentId: string,
   pageId: string | null,
+  kind: NoteItemKind,
 ): Promise<void> {
   const editable =
     space.kind === 'org'
@@ -704,27 +744,57 @@ async function requireParentInSpace(
         ]
       : [];
   const [parent] = await exec
-    .select({ id: notePages.id })
+    .select({ id: notePages.id, kind: notePages.kind })
     .from(notePages)
     .where(
       and(eq(notePages.id, parentId), inSpace(space), isNull(notePages.deletedAt), ...editable),
     )
     .limit(1);
   if (!parent) throw new RepositoryError('notFound', 'No such parent page.');
-  if (pageId === null) return;
+  if (parent.kind !== 'folder') {
+    throw new RepositoryError('conflict', 'Pages and folders go inside folders, not inside pages.');
+  }
 
-  const result = await exec.execute(sql`
-    with recursive ancestry(id, parent_id, depth) as (
-      select id, parent_id, 0 from note_pages where id = ${parentId}
-      union all
-      select p.id, p.parent_id, a.depth + 1
-      from note_pages p join ancestry a on p.id = a.parent_id
-      where a.depth < 64
-    )
-    select 1 as hit from ancestry where id = ${pageId} limit 1
-  `);
-  if (rowsOf(result).length > 0) {
-    throw new RepositoryError('conflict', 'A page cannot be moved inside itself.');
+  // The parent and every folder above it: the parent's own level is how many.
+  const ancestry = rowsOf<{ id: string }>(
+    await exec.execute(sql`
+      with recursive ancestry(id, parent_id, depth) as (
+        select id, parent_id, 1 from note_pages where id = ${parentId}
+        union all
+        select p.id, p.parent_id, a.depth + 1
+        from note_pages p join ancestry a on p.id = a.parent_id
+        where a.depth < 64
+      )
+      select id from ancestry
+    `),
+  );
+  if (pageId !== null && ancestry.some((row) => row.id === pageId)) {
+    throw new RepositoryError('conflict', 'A folder cannot be moved inside itself.');
+  }
+  if (kind !== 'folder') return;
+
+  // A folder takes its own level, and a moved one brings the folders inside it.
+  let height = 1;
+  if (pageId !== null) {
+    const [row] = rowsOf<{ height: number | string }>(
+      await exec.execute(sql`
+        with recursive below(id, depth) as (
+          select id, 1 from note_pages where id = ${pageId}
+          union all
+          select p.id, b.depth + 1
+          from note_pages p join below b on p.parent_id = b.id
+          where p.kind = 'folder' and b.depth < 64
+        )
+        select max(depth) as height from below
+      `),
+    );
+    height = Number(row?.height ?? 1);
+  }
+  if (ancestry.length + height > MAX_NOTE_FOLDER_DEPTH) {
+    throw new RepositoryError(
+      'conflict',
+      `Folders go ${MAX_NOTE_FOLDER_DEPTH} levels deep at most.`,
+    );
   }
 }
 
@@ -791,9 +861,15 @@ export async function moveNotePage(
   await exec.transaction(async (tx) => {
     if (input.parentId !== null) {
       if (input.parentId === pageId) {
-        throw new RepositoryError('conflict', 'A page cannot be moved inside itself.');
+        throw new RepositoryError('conflict', 'A folder cannot be moved inside itself.');
       }
-      await requireParentInSpace(tx, space, input.parentId, pageId);
+      const [moving] = await tx
+        .select({ kind: notePages.kind })
+        .from(notePages)
+        .where(and(eq(notePages.id, pageId), inSpace(space)))
+        .limit(1);
+      if (!moving) throw new RepositoryError('notFound', 'No such page.');
+      await requireParentInSpace(tx, space, input.parentId, pageId, moving.kind);
     }
     const moved = await tx
       .update(notePages)

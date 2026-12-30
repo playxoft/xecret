@@ -119,8 +119,12 @@ export const notebookDeleteSchema = z.strictObject({
 
 /* ── Pages ─────────────────────────────────────────────────────────────────── */
 
+/** A page holds writing; a folder holds pages and folders. */
+const itemKind = z.optional(z.enum(['page', 'folder']));
+
 export const personalPageCreateSchema = z.strictObject({
   id: pageId,
+  kind: itemKind,
   parentId: z.nullable(pageId),
   position,
   encTitle: titleBlob,
@@ -131,6 +135,7 @@ export const personalPageCreateSchema = z.strictObject({
 
 export const orgPageCreateSchema = z.strictObject({
   id: pageId,
+  kind: itemKind,
   parentId: z.nullable(pageId),
   position,
   encTitle: titleBlob,
@@ -277,6 +282,7 @@ export function toNotebook(notebook: NotebookRecord | null, currentPublicKey: Ui
 export function toPageSummary(page: NotePageSummary) {
   return {
     id: page.id,
+    kind: page.kind,
     parentId: page.parentId,
     position: page.position,
     keyVersion: page.keyVersion,

@@ -54,21 +54,42 @@ An organisation's owner or admin makes the same choice for its shared notes.
 There are three ways to format, and they all do the same thing:
 
 - **The toolbar** above every page: headings, bold, italic, underline, lists,
-  checklists, quotes, code, tables, pictures and files.
+  checklists, quotes, code, tables, pictures and files. Hover over a button to
+  see its name and its shortcut.
 - **Select some text** for a menu over it.
 - **Shortcuts**, as in Notion: type `/` for any block, `# ` for a heading,
-  `- ` for a list, `[] ` for a checklist, and use Ctrl/⌘ + B, I or U.
+  `- ` for a list, `[] ` for a checklist, or press a key combination:
 
-Pages save themselves a moment after you stop typing. The line above the page
-says when they were last saved. If the same page was changed in another tab or
-on another device while you were writing, xecret asks whether to keep yours,
-keep theirs, or keep both. It never quietly overwrites either one.
+| Press (Ctrl on Windows, ⌘ on a Mac) | To |
+| --- | --- |
+| Ctrl + B, I, U | Bold, italic, underline |
+| Ctrl + Shift + S | Strikethrough |
+| Ctrl + Shift + H | Highlight |
+| Ctrl + E | Inline code |
+| Ctrl + K | Add or change a link |
+| Ctrl + Shift + L | Hide or show the selected text |
+| Ctrl + Alt + 1, 2, 3 | Heading 1, 2, 3 (Ctrl + Alt + 0 for normal text) |
+| Ctrl + Shift + 8, 7, 9 | Bulleted list, numbered list, checklist |
+| Ctrl + Shift + B | Quote |
+| Ctrl + Alt + C | Code block |
+| Ctrl + Z, Ctrl + Shift + Z | Undo, redo |
+| Ctrl + S | Save now |
+
+Press **Enter** in a page's title to start writing in the page.
+
+Pages save themselves a moment after you stop typing, and **Ctrl/⌘ + S** saves
+at once. The line above the page says when it was last saved. If the same page
+was changed in another tab or on another device while you were writing, xecret
+says so and offers **Compare and choose**: the two versions side by side, with
+what differs marked. Keep yours or theirs whole — and before you do, copy
+either one with **Copy all**, or save it as a page of its own with **Duplicate
+as a new page**. It never quietly overwrites either one.
 
 ### Hidden text
 
-Mark a backup code or a password as **hidden** with the 🔒 Hide button, or
-Ctrl/⌘ + Shift + H. Hidden text is blurred until you hover over it for a
-moment, or press **Show secrets** for the page. This protects it from someone
+Mark a backup code or a password as **hidden** with the lock button in the
+toolbar, or Ctrl/⌘ + Shift + L. Hidden text is blurred until you hover over it
+for a moment, click into it, or press **Show secrets** for the page. This protects it from someone
 looking over your shoulder or a screen you are sharing. Select hidden text and
 press **Copy** to copy it; xecret clears the clipboard about 30 seconds later
 where your browser allows it.
@@ -82,15 +103,24 @@ that should be secret are already marked hidden.
 
 ### Pictures and files
 
-Drag a picture or a file onto the page, paste it, or use **Picture** or **File**
-in the toolbar. A picture is shrunk and redrawn on your device before it is
+Drag a picture or a file onto the page, paste it, or use the picture or
+paperclip button in the toolbar. A picture is shrunk and redrawn on your device before it is
 encrypted, which also removes the location and camera details a phone photo
 carries. Pictures can be up to 10 MB after shrinking; files and PDFs up to 25 MB.
 
 ## Organising
 
-- Drag a page onto another to put it inside it, or onto **Pages** to bring it
-  back to the top. Use **+** beside a page to add one inside it.
+- **Folders** keep pages together. Make one with the folder button beside **New
+  page**, or **New folder inside** from a folder's **⋯** menu — folders go five
+  levels deep. A folder's **⋯** menu also renames it (or double-click its name),
+  gives it a colour, moves it, or moves it and everything inside it to the
+  Trash. Folder names are encrypted like page titles.
+- Drag a page or a folder onto a folder to put it inside, onto a page to put it
+  beside that page, or onto **Pages** for the top level. **Move to…** in the
+  **⋯** menu does the same without dragging. Use **+** beside a folder to add a
+  page to it.
+- Drag the sidebar's right edge to make it wider; xecret remembers the width on
+  this device. Folders don't count towards your plan's pages.
 - **Pin** the pages you open most from the page's **⋯** menu.
 - **Search** finds pages by title straight away. **Search inside pages too**
   looks through the words on each page. Search happens on your device: your

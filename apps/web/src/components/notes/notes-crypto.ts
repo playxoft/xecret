@@ -213,7 +213,11 @@ export async function encryptTitle(
     pageKey: key,
     page,
     field: 'title',
-    text: JSON.stringify({ title: title.title, icon: title.icon }),
+    text: JSON.stringify({
+      title: title.title,
+      icon: title.icon,
+      ...(title.color ? { color: title.color } : {}),
+    }),
   });
 }
 
@@ -228,6 +232,7 @@ export async function decryptTitle(
   return {
     title: typeof parsed.title === 'string' ? parsed.title : '',
     icon: typeof parsed.icon === 'string' ? parsed.icon : null,
+    ...(typeof parsed.color === 'string' ? { color: parsed.color } : {}),
   };
 }
 
@@ -307,6 +312,7 @@ export async function newPage(params: {
   vault: VaultKeyMaterial;
   target: NotesTarget;
   pageId: string;
+  kind?: 'page' | 'folder';
   parentId: string | null;
   position: number;
   title: NoteTitle;
@@ -320,6 +326,7 @@ export async function newPage(params: {
   const encBody = await encryptBody(key, page, params.body ?? EMPTY_BODY);
   const common = {
     id: params.pageId,
+    ...(params.kind === 'folder' ? { kind: 'folder' } : {}),
     parentId: params.parentId,
     position: params.position,
     encTitle,

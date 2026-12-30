@@ -117,8 +117,14 @@ CREATE TABLE "note_pages" (
 	"owner_user_id" uuid,
 	"org_id" uuid,
 	"created_by" uuid,
-	-- The tree. A page whose parent is gone, or is in the Trash while it is not,
-	-- is shown at the top level; nothing here has to be rewritten for that.
+	-- A page holds writing; a folder holds pages and other folders, five deep at
+	-- most (enforced where they are created and moved). A folder's name and
+	-- colour are its encrypted title, and its body is an empty document. Only
+	-- pages count towards the plan's page ceiling.
+	"kind" text DEFAULT 'page' NOT NULL,
+	-- The tree: a page's or folder's parent is always a folder. One whose parent
+	-- is gone, or is in the Trash while it is not, is shown at the top level;
+	-- nothing here has to be rewritten for that.
 	"parent_id" uuid,
 	"position" double precision DEFAULT 0 NOT NULL,
 	-- The page key's generation, bound into the AAD of its title and body.
@@ -152,6 +158,7 @@ CREATE TABLE "note_pages" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "note_pages_owner_check" CHECK (("owner_user_id" is null) <> ("org_id" is null)),
+	CONSTRAINT "note_pages_kind_check" CHECK ("kind" in ('page', 'folder')),
 	CONSTRAINT "note_pages_personal_key_check" CHECK (
 		"owner_user_id" is null
 		or ("wrapped_key" is not null and "notebook_key_version" is not null

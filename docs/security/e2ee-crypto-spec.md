@@ -185,6 +185,12 @@ still names is kept, so restoring a version never brings back a broken picture. 
 `keyVersion` its blobs are under, and the server refuses one that is not the page's current
 generation: a body under a retired key is one nobody can open.
 
+A **folder** is a page row of kind `folder`, with a page key of its own wrapped or sealed exactly
+as a page's is. Its name and colour are its title (type 17, the JSON gaining a `color` field), so
+the server knows a folder exists and what is inside it, never what it is called; its body is an
+empty document. Pages and folders go only inside folders, at most `MAX_NOTE_FOLDER_DEPTH` (5)
+levels deep, which the server enforces on every create and move.
+
 Types 19 and 20 are the only artifacts in this specification stored as **bytes rather than an
 `xk2.` string**, because they are measured in megabytes against a paid quota and base64url would
 add a third. Their container is the four ASCII bytes `xkf2` (`78 6b 66 32`) followed by the

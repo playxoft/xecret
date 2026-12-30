@@ -86,6 +86,9 @@ export const noteOrgSettings = pgTable(
 );
 
 /** Every page: personal (`ownerUserId`) or an organisation's (`orgId`), never both. */
+/** A page holds writing; a folder holds pages and folders. */
+export type NoteItemKind = 'page' | 'folder';
+
 export const notePages = pgTable(
   'note_pages',
   {
@@ -93,6 +96,7 @@ export const notePages = pgTable(
     ownerUserId: uuid('owner_user_id').references(() => users.id, { onDelete: 'cascade' }),
     orgId: uuid('org_id').references(() => organizations.id, { onDelete: 'cascade' }),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    kind: text('kind').$type<NoteItemKind>().notNull().default('page'),
     parentId: uuid('parent_id'),
     position: doublePrecision('position').notNull().default(0),
     keyVersion: integer('key_version').notNull().default(1),
@@ -117,6 +121,7 @@ export const notePages = pgTable(
   },
   (t) => [
     check('note_pages_owner_check', sql`(${t.ownerUserId} is null) <> (${t.orgId} is null)`),
+    check('note_pages_kind_check', sql`${t.kind} in ('page', 'folder')`),
     index('note_pages_owner_idx').on(t.ownerUserId, t.deletedAt),
     index('note_pages_org_idx').on(t.orgId, t.deletedAt),
     index('note_pages_parent_idx').on(t.parentId),

@@ -15,6 +15,7 @@ import {
   markNoteFilesReferenced,
   moveNotePage,
   noteObjectKey,
+  countNoteKinds,
   pagesRestoredWith,
   purgeNotePage,
   RepositoryError,
@@ -35,6 +36,7 @@ import {
   objectResponse,
   personalNoteLimits,
   putNoteObject,
+  requireFolderCapacity,
   requirePageCapacity,
   requireStorageCapacity,
 } from './notes-service';
@@ -191,6 +193,9 @@ export async function patchPage(
     return json({ moved: true });
   }
 
+  if (page.kind === 'folder') {
+    throw errors.badRequest('A folder is not pinned or locked; the pages inside it are.');
+  }
   requirePageRole(notes, page, change.relock === undefined ? 'editor' : 'manager');
   await setNotePageFlags(services.db, notes.space, pageId, change).catch(repositoryAnswer);
   return json({ updated: true });
@@ -240,7 +245,9 @@ export async function restorePage(
   const restored = await services.db
     .transaction(async (tx) => {
       const ids = await pagesRestoredWith(tx, notes.space, pageId);
-      await requirePageCapacity(tx, notes.space, limits, ids.length);
+      const kinds = await countNoteKinds(tx, ids);
+      await requirePageCapacity(tx, notes.space, limits, kinds.pages);
+      await requireFolderCapacity(tx, notes.space, kinds.folders);
       await restoreNotePage(tx, notes.space, ids, pageId);
       return ids.length;
     })
@@ -277,6 +284,7 @@ export async function uploadFile(
   const page = await requirePage(services, notes, pageId);
   requirePageRole(notes, page, 'editor');
   if (page.deletedAt !== null) throw errors.conflict('This page is in the Trash.');
+  if (page.kind === 'folder') throw errors.badRequest('A folder holds pages, not files.');
 
   const bytes = await readBinaryBody(request, FILE_LIMITS[kind]);
   if (bytes.byteLength <= NOTE_FILE_OVERHEAD_BYTES || !looksLikeNoteFile(bytes)) {

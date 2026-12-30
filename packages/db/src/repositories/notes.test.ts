@@ -23,6 +23,8 @@ import {
   noteStorageBytes,
   ownedOrganizationEntitlementRows,
   pagesRestoredWith,
+  countLiveNoteFolders,
+  countNoteKinds,
   purgeNotePage,
   purgeNotesData,
   recordShareOpenFailure,
@@ -111,11 +113,17 @@ async function join(orgId: string, userId: string, role = 'developer'): Promise<
 
 async function personalPage(
   space: NoteSpace,
-  overrides: Partial<{ id: string; parentId: string | null; notebookKeyVersion: number }> = {},
+  overrides: Partial<{
+    id: string;
+    kind: 'page' | 'folder';
+    parentId: string | null;
+    notebookKeyVersion: number;
+  }> = {},
 ): Promise<string> {
   const id = overrides.id ?? uuidv7();
   await insertNotePage(t.db, space, {
     id,
+    kind: overrides.kind ?? 'page',
     parentId: overrides.parentId ?? null,
     position: 0,
     encTitle: ascii('xk2.gcm.title'),
@@ -304,9 +312,9 @@ describe('personal pages', () => {
 
   it('move in the tree, but never inside themselves', async () => {
     const space: NoteSpace = { kind: 'personal', userId: await user() };
-    const parent = await personalPage(space);
-    const child = await personalPage(space, { parentId: parent });
-    const grandchild = await personalPage(space, { parentId: child });
+    const parent = await personalPage(space, { kind: 'folder' });
+    const child = await personalPage(space, { kind: 'folder', parentId: parent });
+    const grandchild = await personalPage(space, { kind: 'folder', parentId: child });
 
     expect(
       await attempt(() => moveNotePage(t.db, space, parent, { parentId: grandchild, position: 0 })),
@@ -314,21 +322,69 @@ describe('personal pages', () => {
     await moveNotePage(t.db, space, grandchild, { parentId: null, position: 1 });
     expect((await findNotePage(t.db, space, grandchild))?.parentId).toBeNull();
 
-    // Nor under a page of somebody else's.
-    const foreign = await personalPage({ kind: 'personal', userId: await user() });
+    // Nor under a folder of somebody else's.
+    const foreign = await personalPage(
+      { kind: 'personal', userId: await user() },
+      { kind: 'folder' },
+    );
     expect(
       await attempt(() => moveNotePage(t.db, space, child, { parentId: foreign, position: 0 })),
     ).toBe('notFound');
   });
 
+  it('go inside folders only, never inside pages', async () => {
+    const space: NoteSpace = { kind: 'personal', userId: await user() };
+    const page = await personalPage(space);
+    const folder = await personalPage(space, { kind: 'folder' });
+
+    expect(await attempt(() => personalPage(space, { parentId: page }))).toBe('conflict');
+    expect(await attempt(() => personalPage(space, { kind: 'folder', parentId: page }))).toBe(
+      'conflict',
+    );
+    const inside = await personalPage(space, { parentId: folder });
+    expect(
+      await attempt(() => moveNotePage(t.db, space, inside, { parentId: page, position: 0 })),
+    ).toBe('conflict');
+  });
+
+  it('nest folders five deep, a moved folder bringing the folders inside it', async () => {
+    const space: NoteSpace = { kind: 'personal', userId: await user() };
+    const levels: string[] = [];
+    let parentId: string | null = null;
+    for (let level = 1; level <= 5; level += 1) {
+      parentId = await personalPage(space, { kind: 'folder', parentId });
+      levels.push(parentId);
+    }
+    const [, , third, fourth, fifth] = levels as [string, string, string, string, string];
+
+    // A sixth level is refused; a page in the fifth is fine.
+    expect(await attempt(() => personalPage(space, { kind: 'folder', parentId: fifth }))).toBe(
+      'conflict',
+    );
+    expect(await attempt(() => personalPage(space, { parentId: fifth }))).toBeNull();
+
+    // A folder with one inside it is two levels: under the fourth it would make
+    // six, under the third exactly five.
+    const outer = await personalPage(space, { kind: 'folder' });
+    await personalPage(space, { kind: 'folder', parentId: outer });
+    expect(
+      await attempt(() => moveNotePage(t.db, space, outer, { parentId: fourth, position: 0 })),
+    ).toBe('conflict');
+    expect(
+      await attempt(() => moveNotePage(t.db, space, outer, { parentId: third, position: 0 })),
+    ).toBeNull();
+    expect(await countLiveNoteFolders(t.db, space)).toBe(7);
+  });
+
   it('go to the Trash with everything beneath them, and come back as one set', async () => {
     const space: NoteSpace = { kind: 'personal', userId: await user() };
-    const parent = await personalPage(space);
+    const parent = await personalPage(space, { kind: 'folder' });
     const child = await personalPage(space, { parentId: parent });
     await personalPage(space);
 
     expect(await trashNotePage(t.db, space, parent, space.userId)).toBe(2);
     expect(await countLiveNotePages(t.db, space)).toBe(1);
+    expect(await countNoteKinds(t.db, [parent, child])).toEqual({ pages: 1, folders: 1 });
     expect((await listNotePages(t.db, space, { trash: true })).map((p) => p.id).sort()).toEqual(
       [parent, child].sort(),
     );
@@ -336,12 +392,14 @@ describe('personal pages', () => {
     const set = await pagesRestoredWith(t.db, space, parent);
     expect(set.sort()).toEqual([parent, child].sort());
     await restoreNotePage(t.db, space, set, parent);
-    expect(await countLiveNotePages(t.db, space)).toBe(3);
+    // Pages count towards the plan; the folder does not.
+    expect(await countLiveNotePages(t.db, space)).toBe(2);
+    expect(await countLiveNoteFolders(t.db, space)).toBe(1);
   });
 
   it('restored alone, come back at the top level when their parent is still in the Trash', async () => {
     const space: NoteSpace = { kind: 'personal', userId: await user() };
-    const parent = await personalPage(space);
+    const parent = await personalPage(space, { kind: 'folder' });
     const child = await personalPage(space, { parentId: parent });
     await trashNotePage(t.db, space, child, space.userId);
     await trashNotePage(t.db, space, parent, space.userId);
@@ -579,12 +637,17 @@ describe('what one organisation member can do to another’s pages', () => {
     return { ownerId, orgId, editorId };
   }
 
-  async function orgPageAs(orgId: string, userId: string, parentId: string | null = null) {
+  async function orgPageAs(
+    orgId: string,
+    userId: string,
+    parentId: string | null = null,
+    kind: 'page' | 'folder' = 'page',
+  ) {
     const id = uuidv7();
     await insertNotePage(
       t.db,
       { kind: 'org', orgId, userId },
-      { id, parentId, position: 0, encTitle: ascii('t'), encBody: ascii('b') },
+      { id, kind, parentId, position: 0, encTitle: ascii('t'), encBody: ascii('b') },
       { sealedKey: ascii('xk2.x25519.k'), sealedTo: key32() },
     );
     return id;
@@ -608,7 +671,7 @@ describe('what one organisation member can do to another’s pages', () => {
 
   it('deleting a page never reaches a page beneath it the deleter does not manage', async () => {
     const { ownerId, orgId, editorId } = await orgWithMembers();
-    const parent = await orgPageAs(orgId, ownerId);
+    const parent = await orgPageAs(orgId, ownerId, null, 'folder');
     await share(orgId, parent, ownerId, editorId, 'editor');
     // The editor puts a page of their own under it, shared with nobody else.
     const theirs = await orgPageAs(orgId, editorId, parent);
@@ -623,7 +686,7 @@ describe('what one organisation member can do to another’s pages', () => {
 
   it('a page goes under another only for somebody who may edit the other', async () => {
     const { ownerId, orgId, editorId } = await orgWithMembers();
-    const viewed = await orgPageAs(orgId, ownerId);
+    const viewed = await orgPageAs(orgId, ownerId, null, 'folder');
     await share(orgId, viewed, ownerId, editorId, 'viewer');
     const asEditor: NoteSpace = { kind: 'org', orgId, userId: editorId };
     const own = await orgPageAs(orgId, editorId);

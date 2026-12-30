@@ -83,6 +83,20 @@ export const MAX_NOTE_BODY_BLOB_LENGTH = gcmBlobLength(MAX_NOTE_BODY_BYTES);
 /** The longest title blob a conforming client can produce. */
 export const MAX_NOTE_TITLE_BLOB_LENGTH = gcmBlobLength(MAX_NOTE_TITLE_BYTES);
 
+/**
+ * How deep folders nest: a folder inside a folder, five levels at most. Pages
+ * go inside folders, never inside pages. Not a security bound — a tree a person
+ * can still read in a sidebar — and the server enforces it on every create and
+ * move.
+ */
+export const MAX_NOTE_FOLDER_DEPTH = 5;
+
+/**
+ * Folders in one notebook. They do not count towards the plan's pages; this is
+ * what keeps them finite.
+ */
+export const MAX_NOTE_FOLDERS = 100;
+
 /** The longest wrapped page key (type 15): an `xk2.gcm.` blob of 32 bytes. */
 export const NOTE_WRAPPED_KEY_BLOB_LENGTH = gcmBlobLength(NOTE_KEY_BYTES);
 

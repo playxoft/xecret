@@ -2,7 +2,7 @@ import { fromBase64Url, toBase64Url } from '@xecret/core/crypto';
 import { uuidv7 } from '@xecret/core/ids';
 import { checkLimit, PLANS } from '@xecret/core/entitlements';
 import type { Entitlements } from '@xecret/core/entitlements';
-import { sealNotebookKey, sealPageGrant } from '@xecret/core/crypto/client';
+import { MAX_NOTE_FOLDERS, sealNotebookKey, sealPageGrant } from '@xecret/core/crypto/client';
 import {
   findNotebook,
   findVaultKeys,
@@ -11,6 +11,7 @@ import {
   loadOrgKeyForSealing,
   loadOrgKeyVersion,
   lockNoteSpace,
+  countLiveNoteFolders,
   countLiveNotePages,
   noteObjectKey,
   noteStorageBytes,
@@ -199,6 +200,25 @@ export async function requirePageCapacity(
     adding,
     remedy: 'Delete a page, empty pages from the Trash, or upgrade for more.',
   });
+}
+
+/**
+ * The folder ceiling, `MAX_NOTE_FOLDERS` on every plan: folders do not count
+ * towards the plan's pages, and this keeps them finite. Under the space's lock.
+ */
+export async function requireFolderCapacity(
+  tx: Executor,
+  space: NoteSpace,
+  adding: number,
+): Promise<void> {
+  if (adding === 0) return;
+  await lockNoteSpace(tx, space);
+  const current = await countLiveNoteFolders(tx, space);
+  if (current + adding > MAX_NOTE_FOLDERS) {
+    throw errors.conflict(
+      `A notebook holds up to ${MAX_NOTE_FOLDERS} folders. Delete or merge some first.`,
+    );
+  }
 }
 
 /**

@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { DragEvent, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 
 import { isApiError } from '@/lib/api';
 import { cn } from '@/lib/cn';
@@ -11,26 +11,16 @@ import { appPath } from '@/app/(dashboard)/_lib/paths';
 import {
   Alert,
   Button,
-  ChevronDownIcon,
   ConfirmDialog,
   ChevronRightIcon,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Input,
   LockIcon,
   PlusIcon,
-  SearchIcon,
   SettingsIcon,
   Skeleton,
   Spinner,
-  TrashIcon,
   useToast,
 } from '@/components/ui';
-import { searchablePage } from './export';
+import { folderColor } from './folders';
 import { formatBytes } from './image-processing';
 import { ModeChooser } from './mode-chooser';
 import * as notesApi from './notes-api';
@@ -38,10 +28,13 @@ import { createNotebook, switchToPrivate } from './notebook-modes';
 import { NotePage } from './note-page';
 import { notesError } from './notes-errors';
 import { NotesSettingsDialog } from './notes-settings-dialog';
-import { relockPassed } from './relock';
+import { FolderSolidIcon } from './notes-icons';
+import { NotesSidebar, SidebarResizer } from './sidebar';
+import { useSidebarWidth } from './sidebar-width';
 import { NOTE_TEMPLATES } from './templates';
 import type { NoteTemplate } from './templates';
 import { useNotebook } from './use-notebook';
+import { buildTree, isFolder } from './tree';
 import type { Notebook } from './use-notebook';
 import type { NotePageItem, NotesTarget, RecoveryMode } from './types';
 
@@ -49,10 +42,11 @@ import type { NotePageItem, NotesTarget, RecoveryMode } from './types';
  * Secret Notes: the whole screen — a person's own notebook at `/app/notes`, or
  * an organisation's shared one at `/app/{org}/notes`.
  *
- * On the left, every page as a tree (pinned pages first), a search box, and
- * "New page" with ready-made templates; drag a page onto another to put it
- * inside, or onto "Pages" to bring it back to the top. On the right, the open
- * page. `?page=<id>` says which, so the back button and a bookmark work, and
+ * On the left, folders and pages as a tree (pinned pages first), a search
+ * box, "New page" with ready-made templates and "New folder"; the sidebar is
+ * as wide as it was last dragged. On the right, the open page. The screen is
+ * exactly as tall as the window: the sidebar and the page scroll on their own,
+ * and the header stays where it is. `?page=<id>` says which, so the back button and a bookmark work, and
  * the address names a page by an id that says nothing about it.
  */
 
@@ -147,7 +141,9 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
   return (
     <div
       className={cn(
-        'flex min-h-[calc(100dvh-var(--topbar-height))] flex-col',
+        // The shell pads its content; the notes take the whole area instead,
+        // and exactly the window's height, so nothing but the panes scrolls.
+        '-mx-4 -my-6 flex h-[calc(100dvh-var(--topbar-height))] flex-col overflow-hidden sm:-mx-6 sm:-my-8',
         blurred && 'note-privacy-blur',
       )}
     >
@@ -193,27 +189,25 @@ function Header({
 }) {
   const ready = notebook.status.kind === 'ready';
   return (
-    <header className="border-line flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-6 print:hidden">
-      <div className="flex items-center gap-3">
-        {ready ? (
-          <Button variant="ghost" size="sm" className="md:hidden" onClick={onToggleTree}>
-            Pages
-          </Button>
-        ) : null}
-        <div>
-          <h1 className="text-fg flex items-center gap-2 text-lg font-semibold">
-            <LockIcon className="text-accent-text size-4" />
-            {heading}
-          </h1>
-          <p className="text-fg-muted text-xs">
-            End-to-end encrypted.{' '}
-            {notebook.target.kind === 'personal'
-              ? 'Only you can read these pages.'
-              : 'Each page is readable only by the people it is shared with.'}
-          </p>
-        </div>
+    <header className="border-line flex shrink-0 items-center gap-3 border-b px-4 py-2.5 sm:px-6 print:hidden">
+      {ready ? (
+        <Button variant="ghost" size="sm" className="shrink-0 md:hidden" onClick={onToggleTree}>
+          Pages
+        </Button>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <h1 className="text-fg flex items-center gap-2 text-base font-semibold sm:text-lg">
+          <LockIcon className="text-accent-text size-4 shrink-0" />
+          <span className="truncate">{heading}</span>
+        </h1>
+        <p className="text-fg-muted hidden truncate text-xs sm:block">
+          End-to-end encrypted.{' '}
+          {notebook.target.kind === 'personal'
+            ? 'Only you can read these pages.'
+            : 'Each page is readable only by the people it is shared with.'}
+        </p>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3">
         {notebook.usage && ready ? <UsageMeter notebook={notebook} /> : null}
         {ready || notebook.status.kind === 'waiting' ? (
           <Button variant="ghost" size="sm" onClick={onSettings} aria-label="Notes settings">
@@ -525,6 +519,7 @@ function ReadyScreen({
   const trashShown = view === 'trash' && pageId === null;
   const [rekeying, setRekeying] = useState<{ done: number; total: number } | null>(null);
   const resumed = useRef(false);
+  const [sidebarWidth, setSidebarWidth] = useSidebarWidth();
 
   // A switch to private interrupted half-way — a closed tab, a lost
   // connection — picks up where it stopped the next time the notebook opens.
@@ -588,13 +583,14 @@ function ReadyScreen({
     <div className="flex min-h-0 flex-1">
       <aside
         className={cn(
-          'border-line bg-canvas-inset w-full shrink-0 border-r md:block md:w-72 print:hidden',
+          'border-line bg-canvas-inset relative w-full shrink-0 border-r md:block md:w-(--notes-sidebar) print:hidden',
           // On a phone, one column at a time: the tree, or what it opened —
           // a page, or the Trash.
           showTree || (pageId === null && !trashShown) ? 'block' : 'hidden',
         )}
+        style={{ '--notes-sidebar': `${sidebarWidth}px` } as CSSProperties}
       >
-        <Sidebar
+        <NotesSidebar
           notebook={notebook}
           pageId={pageId}
           view={trashShown ? 'trash' : 'pages'}
@@ -602,10 +598,13 @@ function ReadyScreen({
           openPage={showPage}
           create={create}
         />
+        <SidebarResizer width={sidebarWidth} onWidthChange={setSidebarWidth} />
       </aside>
       <main
         className={cn(
-          'min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8',
+          // Relative: the page's floating menus are placed in, scroll with and
+          // are clipped by this pane, not the window.
+          'relative min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8',
           pageId === null && !trashShown && 'hidden md:block',
           showTree && 'hidden md:block',
         )}
@@ -619,6 +618,13 @@ function ReadyScreen({
         ) : null}
         {trashShown ? (
           <TrashView notebook={notebook} onBack={() => changeView('pages')} />
+        ) : current && isFolder(current) ? (
+          <FolderOverview
+            notebook={notebook}
+            folder={current}
+            openPage={showPage}
+            onNewPage={() => void create(undefined, current.wire.id)}
+          />
         ) : current ? (
           <NotePage
             key={current.wire.id}
@@ -640,412 +646,6 @@ function ReadyScreen({
   );
 }
 
-/* ── The sidebar ───────────────────────────────────────────────────────────── */
-
-function sortPages(pages: NotePageItem[]): NotePageItem[] {
-  return [...pages].sort(
-    (a, b) => a.wire.position - b.wire.position || a.wire.createdAt.localeCompare(b.wire.createdAt),
-  );
-}
-
-function Sidebar({
-  notebook,
-  pageId,
-  view,
-  onView,
-  openPage,
-  create,
-}: {
-  notebook: Notebook;
-  pageId: string | null;
-  view: 'pages' | 'trash';
-  onView: (view: 'pages' | 'trash') => void;
-  openPage: (id: string | null) => void;
-  create: (template?: NoteTemplate, parentId?: string | null) => Promise<void>;
-}) {
-  const { toast } = useToast();
-  const [query, setQuery] = useState('');
-  const [bodies, setBodies] = useState<Map<string, string>>(new Map());
-  const [searchingBodies, setSearchingBodies] = useState<{ done: number; total: number } | null>(
-    null,
-  );
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-
-  const live = notebook.pages;
-  const ids = useMemo(() => new Set(live.map((page) => page.wire.id)), [live]);
-  const children = useMemo(() => {
-    const map = new Map<string | null, NotePageItem[]>();
-    for (const page of live) {
-      const parent =
-        page.wire.parentId !== null && ids.has(page.wire.parentId) ? page.wire.parentId : null;
-      map.set(parent, [...(map.get(parent) ?? []), page]);
-    }
-    for (const [key, list] of map) map.set(key, sortPages(list));
-    return map;
-  }, [live, ids]);
-  const pinned = sortPages(live.filter((page) => page.wire.pinned));
-
-  const needle = query.trim().toLowerCase();
-  const results = needle
-    ? live.filter(
-        (page) =>
-          page.title.title.toLowerCase().includes(needle) ||
-          (bodies.get(page.wire.id)?.includes(needle) ?? false),
-      )
-    : [];
-
-  async function searchInside(): Promise<void> {
-    if (notebook.vault === null) return;
-    const vault = notebook.vault;
-    // The most recently edited first, and a bounded number: every body is a
-    // request and a decryption, and search should answer in seconds.
-    // A page that asks for the passphrase is read only once it was opened with
-    // it: search must not be the way round the question.
-    const toRead = [...live]
-      .filter((page) => !page.locked && !bodies.has(page.wire.id))
-      .filter((page) => !page.wire.relock || relockPassed(page.wire.id))
-      .sort((a, b) => b.wire.updatedAt.localeCompare(a.wire.updatedAt))
-      .slice(0, 100);
-    setSearchingBodies({ done: 0, total: toRead.length });
-    const next = new Map(bodies);
-    let done = 0;
-    for (const page of toRead) {
-      try {
-        next.set(
-          page.wire.id,
-          await searchablePage(vault, notebook.target, page, notebook.notebook),
-        );
-      } catch {
-        // Skipped: a page that cannot be read now is not a search result.
-      }
-      done += 1;
-      setSearchingBodies({ done, total: toRead.length });
-    }
-    setBodies(next);
-    setSearchingBodies(null);
-  }
-
-  async function move(id: string, parentId: string | null): Promise<void> {
-    if (id === parentId) return;
-    const siblings = children.get(parentId) ?? [];
-    const position = siblings.reduce((max, page) => Math.max(max, page.wire.position), 0) + 1;
-    try {
-      await notesApi.movePage(notebook.target, id, { parentId, position });
-      await notebook.reload();
-    } catch (cause) {
-      toast({
-        title: 'The page could not be moved',
-        description: notesError(cause),
-        variant: 'error',
-      });
-    }
-  }
-
-  const renderTree = (parent: string | null, depth: number): ReactNode =>
-    (children.get(parent) ?? []).map((page) => {
-      const kids = children.get(page.wire.id) ?? [];
-      const isCollapsed = collapsed.has(page.wire.id);
-      return (
-        <li key={page.wire.id}>
-          <PageRow
-            page={page}
-            depth={depth}
-            active={page.wire.id === pageId}
-            hasChildren={kids.length > 0}
-            collapsed={isCollapsed}
-            onToggle={() =>
-              setCollapsed((current) => {
-                const next = new Set(current);
-                if (next.has(page.wire.id)) next.delete(page.wire.id);
-                else next.add(page.wire.id);
-                return next;
-              })
-            }
-            onOpen={() => openPage(page.wire.id)}
-            onAddInside={() => void create(undefined, page.wire.id)}
-            dragging={dragging}
-            onDragStart={() => setDragging(page.wire.id)}
-            onDragEnd={() => setDragging(null)}
-            onDropInside={(id) => void move(id, page.wire.id)}
-            canEdit={notebook.target.kind === 'personal' || page.wire.grant?.role !== 'viewer'}
-          />
-          {kids.length > 0 && !isCollapsed ? <ul>{renderTree(page.wire.id, depth + 1)}</ul> : null}
-        </li>
-      );
-    });
-
-  return (
-    <div className="flex h-full flex-col gap-3 p-3">
-      <div className="flex gap-2">
-        <NewPageMenu create={create} />
-      </div>
-      <div className="relative">
-        <SearchIcon className="text-fg-subtle pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search pages"
-          aria-label="Search pages"
-          className="pl-8"
-        />
-      </div>
-
-      <nav aria-label="Pages" className="-mx-1 min-h-0 flex-1 overflow-y-auto">
-        {needle ? (
-          <div className="space-y-1">
-            {results.length === 0 ? (
-              <p className="text-fg-muted px-2 text-sm">No page titles match.</p>
-            ) : (
-              <ul>
-                {results.map((page) => (
-                  <li key={page.wire.id}>
-                    <PageRow
-                      page={page}
-                      depth={0}
-                      active={page.wire.id === pageId}
-                      onOpen={() => openPage(page.wire.id)}
-                      canEdit={false}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-            <button
-              type="button"
-              className="text-accent-text px-2 pt-2 text-left text-xs font-medium hover:underline disabled:opacity-60"
-              onClick={() => void searchInside()}
-              disabled={searchingBodies !== null}
-            >
-              {searchingBodies
-                ? `Searching inside pages… ${searchingBodies.done} of ${searchingBodies.total}`
-                : 'Search inside pages too'}
-            </button>
-            <p className="text-fg-subtle px-2 text-xs">
-              Search happens on this device. Your pages are never searched on our servers.
-              {live.some((page) => page.wire.relock && !relockPassed(page.wire.id))
-                ? ' Pages that ask for your passphrase are searched once you have opened them.'
-                : ''}
-            </p>
-          </div>
-        ) : (
-          <>
-            {pinned.length > 0 ? (
-              <>
-                <SectionLabel>Pinned</SectionLabel>
-                <ul className="mb-2">
-                  {pinned.map((page) => (
-                    <li key={`pinned:${page.wire.id}`}>
-                      <PageRow
-                        page={page}
-                        depth={0}
-                        active={page.wire.id === pageId}
-                        onOpen={() => openPage(page.wire.id)}
-                        canEdit={false}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : null}
-            <div
-              onDragOver={(event) => {
-                if (dragging) event.preventDefault();
-              }}
-              onDrop={(event) => {
-                const id = event.dataTransfer.getData('text/x-note-page');
-                if (id) void move(id, null);
-              }}
-            >
-              <SectionLabel>
-                {dragging ? 'Drop here to move to the top level' : 'Pages'}
-              </SectionLabel>
-            </div>
-            {live.length === 0 ? (
-              <p className="text-fg-muted px-2 text-sm">No pages yet.</p>
-            ) : (
-              <ul>{renderTree(null, 0)}</ul>
-            )}
-          </>
-        )}
-      </nav>
-
-      <button
-        type="button"
-        onClick={() => onView(view === 'trash' ? 'pages' : 'trash')}
-        className={cn(
-          'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm',
-          view === 'trash'
-            ? 'bg-surface-active text-fg'
-            : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-        )}
-      >
-        <TrashIcon className="size-4" />
-        {view === 'trash' ? 'Back to pages' : 'Trash'}
-      </button>
-    </div>
-  );
-}
-
-function SectionLabel({ children }: { children: ReactNode }) {
-  return (
-    <div className="text-fg-subtle px-2 pt-1 pb-1 text-[0.6875rem] font-semibold tracking-wider uppercase">
-      {children}
-    </div>
-  );
-}
-
-function PageRow({
-  page,
-  depth,
-  active,
-  hasChildren = false,
-  collapsed = false,
-  onToggle,
-  onOpen,
-  onAddInside,
-  dragging,
-  onDragStart,
-  onDragEnd,
-  onDropInside,
-  canEdit,
-}: {
-  page: NotePageItem;
-  depth: number;
-  active: boolean;
-  hasChildren?: boolean;
-  collapsed?: boolean;
-  onToggle?: () => void;
-  onOpen: () => void;
-  onAddInside?: () => void;
-  dragging?: string | null;
-  onDragStart?: () => void;
-  onDragEnd?: () => void;
-  onDropInside?: (id: string) => void;
-  canEdit: boolean;
-}) {
-  const [over, setOver] = useState(false);
-  const draggable = canEdit && onDragStart !== undefined;
-
-  return (
-    <div
-      className={cn(
-        'group flex items-center gap-1 rounded-md pr-1 text-sm',
-        active ? 'bg-surface-active text-fg' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-        over && 'ring-accent ring-2',
-      )}
-      style={{ paddingLeft: `${depth * 14 + 4}px` }}
-      draggable={draggable}
-      onDragStart={(event: DragEvent) => {
-        event.dataTransfer.setData('text/x-note-page', page.wire.id);
-        event.dataTransfer.effectAllowed = 'move';
-        onDragStart?.();
-      }}
-      onDragEnd={() => onDragEnd?.()}
-      onDragOver={(event) => {
-        if (dragging && dragging !== page.wire.id && onDropInside) {
-          event.preventDefault();
-          setOver(true);
-        }
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(event) => {
-        setOver(false);
-        const id = event.dataTransfer.getData('text/x-note-page');
-        if (id && id !== page.wire.id) {
-          event.stopPropagation();
-          onDropInside?.(id);
-        }
-      }}
-    >
-      <button
-        type="button"
-        className={cn(
-          'text-fg-subtle hover:bg-surface-active flex size-5 shrink-0 items-center justify-center rounded',
-          !hasChildren && 'invisible',
-        )}
-        onClick={onToggle}
-        aria-label={collapsed ? 'Show pages inside' : 'Hide pages inside'}
-        tabIndex={hasChildren ? 0 : -1}
-      >
-        {collapsed ? (
-          <ChevronRightIcon className="size-3.5" />
-        ) : (
-          <ChevronDownIcon className="size-3.5" />
-        )}
-      </button>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left"
-      >
-        <span className="shrink-0">{page.title.icon ?? '📝'}</span>
-        <span className={cn('truncate', page.locked && 'italic')}>
-          {page.title.title || 'Untitled'}
-        </span>
-        {page.wire.relock ? <LockIcon className="text-fg-subtle size-3 shrink-0" /> : null}
-      </button>
-      {onAddInside && canEdit ? (
-        <button
-          type="button"
-          className="text-fg-subtle hover:text-fg rounded p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-          onClick={onAddInside}
-          aria-label="Add a page inside"
-          title="Add a page inside"
-        >
-          <PlusIcon className="size-3.5" />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function NewPageMenu({ create }: { create: (template?: NoteTemplate) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const run = async (template?: NoteTemplate) => {
-    setBusy(true);
-    try {
-      await create(template);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex w-full">
-      <Button
-        variant="primary"
-        className="flex-1 rounded-r-none"
-        loading={busy}
-        onClick={() => void run()}
-      >
-        <PlusIcon className="size-4" />
-        New page
-      </Button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="primary"
-            className="rounded-l-none border-l border-l-white/20 px-2"
-            aria-label="New page from a template"
-          >
-            <ChevronDownIcon className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-72">
-          <DropdownMenuLabel>Start from a template</DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          {NOTE_TEMPLATES.map((template) => (
-            <DropdownMenuItem key={template.id} onSelect={() => void run(template)}>
-              <span className="mr-2">{template.title.icon}</span>
-              {template.title.title}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-}
-
 /* ── Home and Trash ────────────────────────────────────────────────────────── */
 
 function Home({
@@ -1057,7 +657,8 @@ function Home({
   create: (template?: NoteTemplate) => Promise<void>;
   openPage: (id: string | null) => void;
 }) {
-  const recent = [...notebook.pages]
+  const recent = notebook.pages
+    .filter((page) => !isFolder(page))
     .sort((a, b) => b.wire.updatedAt.localeCompare(a.wire.updatedAt))
     .slice(0, 6);
 
@@ -1116,6 +717,64 @@ function Home({
           ))}
         </div>
       </section>
+    </div>
+  );
+}
+
+/** A folder opened by its address: what is inside it, one click from each. */
+function FolderOverview({
+  notebook,
+  folder,
+  openPage,
+  onNewPage,
+}: {
+  notebook: Notebook;
+  folder: NotePageItem;
+  openPage: (id: string | null) => void;
+  onNewPage: () => void;
+}) {
+  const tree = useMemo(() => buildTree(notebook.pages), [notebook.pages]);
+  const inside = tree.children.get(folder.wire.id) ?? [];
+  return (
+    <div className="mx-auto max-w-3xl py-6">
+      <h2 className="text-fg flex items-center gap-3 text-2xl font-bold">
+        <FolderSolidIcon className={cn('size-7', folderColor(folder.title.color).text)} />
+        {folder.title.title || 'Untitled folder'}
+      </h2>
+      <p className="text-fg-muted mt-1 text-sm">
+        {inside.length === 0
+          ? 'This folder is empty.'
+          : `${inside.length} ${inside.length === 1 ? 'item' : 'items'} inside.`}
+      </p>
+      {inside.length > 0 ? (
+        <ul className="divide-line border-line mt-5 divide-y rounded-lg border">
+          {inside.map((item) => (
+            <li key={item.wire.id}>
+              <button
+                type="button"
+                onClick={() => openPage(item.wire.id)}
+                className="hover:bg-surface-hover flex w-full items-center gap-3 px-4 py-3 text-left text-sm"
+              >
+                {isFolder(item) ? (
+                  <FolderSolidIcon className={cn('size-4', folderColor(item.title.color).text)} />
+                ) : (
+                  <span>{item.title.icon ?? '📝'}</span>
+                )}
+                <span className="text-fg flex-1 truncate">
+                  {item.title.title || (isFolder(item) ? 'Untitled folder' : 'Untitled')}
+                </span>
+                <span className="text-fg-subtle text-xs">
+                  edited {formatRelativeTime(item.wire.updatedAt)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <Button className="mt-5" onClick={onNewPage}>
+        <PlusIcon className="size-4" />
+        New page in this folder
+      </Button>
     </div>
   );
 }
@@ -1195,8 +854,17 @@ function TrashView({ notebook, onBack }: { notebook: Notebook; onBack: () => voi
           {notebook.trash.map((page) => (
             <li key={page.wire.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="min-w-0">
-                <div className="text-fg truncate text-sm">
-                  {page.title.icon ?? '📝'} {page.title.title || 'Untitled'}
+                <div className="text-fg flex items-center gap-1.5 truncate text-sm">
+                  {isFolder(page) ? (
+                    <FolderSolidIcon
+                      className={cn('size-4 shrink-0', folderColor(page.title.color).text)}
+                    />
+                  ) : (
+                    <span>{page.title.icon ?? '📝'}</span>
+                  )}
+                  <span className="truncate">
+                    {page.title.title || (isFolder(page) ? 'Untitled folder' : 'Untitled')}
+                  </span>
                 </div>
                 {page.wire.deletedAt ? (
                   <div className="text-fg-subtle text-xs">

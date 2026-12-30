@@ -605,6 +605,10 @@ const SECTIONS: readonly LegalSection[] = [
           turned that on.
         </>,
         <>
+          <code className="text-fg font-mono text-[0.9em]">xecret.notes.sidebar-width.v1</code>: how
+          wide you last made the Secret Notes sidebar, in pixels.
+        </>,
+        <>
           <code className="text-fg font-mono text-[0.9em]">xecret.nudge.unlock.v1</code>: when this
           browser last offered you a faster way to unlock your vault, as a timestamp, so that the
           offer is not made again for 30 days.

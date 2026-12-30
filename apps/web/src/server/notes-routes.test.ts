@@ -284,7 +284,12 @@ async function personWithNotebook(mode: 'recoverable' | 'private') {
   return { org, user, pair, notebookKey };
 }
 
-async function createPersonalPage(notebookKey: Uint8Array, notebookKeyVersion = 1, text = 'Bank') {
+async function createPersonalPage(
+  notebookKey: Uint8Array,
+  notebookKeyVersion = 1,
+  text = 'Bank',
+  place: { kind?: 'page' | 'folder'; parentId?: string | null } = {},
+) {
   const pageId = uuidv7();
   const pageKey = generateNoteKey();
   const page = { pageId, keyVersion: 1 };
@@ -295,7 +300,8 @@ async function createPersonalPage(notebookKey: Uint8Array, notebookKeyVersion = 
     {
       body: {
         id: pageId,
-        parentId: null,
+        ...(place.kind ? { kind: place.kind } : {}),
+        parentId: place.parentId ?? null,
         position: 1,
         encTitle: await encryptNoteField({ pageKey, page, field: 'title', text: titleOf(text) }),
         encBody: await encryptNoteField({ pageKey, page, field: 'body', text: bodyOf('secret') }),
@@ -404,6 +410,35 @@ describe('a personal notebook', () => {
     const wrongKey = await save(2, 2);
     expect(wrongKey.status).toBe(409);
     expect(wrongKey.json.error?.message).toMatch(/^key_changed:/);
+  });
+
+  it('keeps pages in folders, and folders out of the page count', async () => {
+    const { notebookKey } = await personWithNotebook('private');
+    const folder = await createPersonalPage(notebookKey, 1, 'Banking', { kind: 'folder' });
+    expect(folder.answer.status).toBe(201);
+    const inside = await createPersonalPage(notebookKey, 1, 'HDFC', { parentId: folder.pageId });
+    expect(inside.answer.status).toBe(201);
+
+    // A page holds no pages.
+    const underPage = await createPersonalPage(notebookKey, 1, 'Card', {
+      parentId: inside.pageId,
+    });
+    expect(underPage.answer.status).toBe(409);
+    expect(underPage.answer.json.error?.message).toMatch(/inside folders/);
+
+    // Only the page counts towards the plan.
+    const listing = await call(modules.list, 'GET', {});
+    expect(listing.json['usage']).toMatchObject({ pages: { used: 1 } });
+    const kinds = (listing.json['pages'] as { id: string; kind: string }[]).map(
+      (page) => `${page.id === folder.pageId ? 'folder' : 'page'}:${page.kind}`,
+    );
+    expect(kinds.sort()).toEqual(['folder:folder', 'page:page']);
+
+    // A folder is neither pinned nor given files.
+    expect(
+      (await call(modules.page, 'PATCH', { pageId: folder.pageId }, { body: { pinned: true } }))
+        .status,
+    ).toBe(400);
   });
 
   it('refuses the page past the plan’s ceiling, and not one sooner', async () => {
@@ -600,7 +635,7 @@ describe('recoverable against private', () => {
 
 /* ── an organisation's shared notes ───────────────────────────────────────── */
 
-async function orgPage(org: Org, owner: KeyPair, escrow: boolean) {
+async function orgPage(org: Org, owner: KeyPair, escrow: boolean, kind?: 'folder') {
   const pageId = uuidv7();
   const pageKey = generateNoteKey();
   const page = { pageId, keyVersion: 1 };
@@ -611,6 +646,7 @@ async function orgPage(org: Org, owner: KeyPair, escrow: boolean) {
     {
       body: {
         id: pageId,
+        ...(kind ? { kind } : {}),
         parentId: null,
         position: 1,
         encTitle: await encryptNoteField({
@@ -850,7 +886,12 @@ describe('an organisation’s shared notes', () => {
     // The member makes a page P of their own and moves X under it — an editor
     // of both may — then deletes P.
     caller = f.sessionOf(member);
-    const { pageId: p, answer } = await orgPage({ ...org, owner: member }, memberPair, false);
+    const { pageId: p, answer } = await orgPage(
+      { ...org, owner: member },
+      memberPair,
+      false,
+      'folder',
+    );
     expect(answer.status).toBe(201);
     expect(
       (

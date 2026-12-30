@@ -1,3 +1,4 @@
+import { Extension } from '@tiptap/core';
 import Highlight from '@tiptap/extension-highlight';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
@@ -7,6 +8,26 @@ import StarterKit from '@tiptap/starter-kit';
 
 import { Attachment, SecureImage } from './file-nodes';
 import { SecretMark } from './secret-mark';
+
+/** Dispatched on the editor's element to open the toolbar's link field. */
+export const OPEN_LINK_EVENT = 'note-open-link';
+
+/**
+ * Shortcuts that open something rather than change the text: Ctrl/⌘+K asks the
+ * toolbar for its link field, as in every editor people already use.
+ */
+const NoteShortcuts = Extension.create({
+  name: 'noteShortcuts',
+  addKeyboardShortcuts() {
+    return {
+      'Mod-k': () => {
+        if (!this.editor.isEditable) return false;
+        this.editor.view.dom.dispatchEvent(new CustomEvent(OPEN_LINK_EVENT));
+        return true;
+      },
+    };
+  },
+});
 
 /**
  * The editor's schema and behaviour: the same for every page, built once per
@@ -43,6 +64,7 @@ export function buildExtensions() {
     Color,
     Highlight.configure({ multicolor: false }),
     SecretMark,
+    NoteShortcuts,
     SecureImage,
     Attachment,
   ];

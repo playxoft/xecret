@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import {
   Button,
@@ -15,17 +16,22 @@ import {
   useToast,
 } from '@/components/ui';
 import { cn } from '@/lib/cn';
+import { folderColor } from './folders';
 import * as notesApi from './notes-api';
 import { notesError } from './notes-errors';
+import { FolderSolidIcon } from './notes-icons';
+import { buildTree, canMoveInto, foldersAbove, isFolder, nextPosition } from './tree';
 import type { Notebook } from './use-notebook';
 
 /**
- * Moving a page under another, or to the top level, from a list — the way to
- * move pages for a keyboard, a screen reader or a touch screen, where dragging
- * in the sidebar is out of reach.
+ * Moving a page or a folder into a folder, or to the top level, from a list —
+ * the way to move things for a keyboard, a screen reader or a touch screen,
+ * where dragging in the sidebar is out of reach.
  *
- * Offered as places: every page this person can edit, except the page itself
- * and the pages inside it, which would make a loop the server refuses anyway.
+ * Offered as places: every folder this person can edit that would take it —
+ * not the folder itself or one inside it, and not one where a moved folder
+ * would end up more than five levels deep. Each shows the folders above it, so
+ * two folders called "Bank" can be told apart.
  */
 export function MovePageDialog({
   notebook,
@@ -41,59 +47,42 @@ export function MovePageDialog({
   const { toast } = useToast();
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const pages = notebook.pages;
-  const moving = pages.find((page) => page.wire.id === pageId) ?? null;
-
-  const ids = useMemo(() => new Set(pages.map((page) => page.wire.id)), [pages]);
-
-  /** The page and everything inside it, at any depth. */
-  const inside = useMemo(() => {
-    const blocked = new Set([pageId]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const page of pages) {
-        const parent = page.wire.parentId;
-        if (parent !== null && blocked.has(parent) && !blocked.has(page.wire.id)) {
-          blocked.add(page.wire.id);
-          grew = true;
-        }
-      }
-    }
-    return blocked;
-  }, [pages, pageId]);
+  const tree = useMemo(() => buildTree(notebook.pages), [notebook.pages]);
+  const moving = tree.byId.get(pageId) ?? null;
+  const currentParent = tree.parentOf(pageId);
 
   const needle = query.trim().toLowerCase();
-  const places = pages
-    .filter((page) => !inside.has(page.wire.id) && !page.locked)
-    .filter((page) => notebook.target.kind === 'personal' || page.wire.grant?.role !== 'viewer')
-    .filter((page) => needle === '' || page.title.title.toLowerCase().includes(needle))
-    .sort((a, b) => (a.title.title || 'Untitled').localeCompare(b.title.title || 'Untitled'))
+  const places = notebook.pages
+    .filter((item) => isFolder(item) && !item.locked && canMoveInto(tree, pageId, item.wire.id))
+    .filter((item) => notebook.target.kind === 'personal' || item.wire.grant?.role !== 'viewer')
+    .map((item) => ({
+      item,
+      path: foldersAbove(tree, item.wire.id)
+        .map((folder) => folder.title.title || 'Untitled folder')
+        .join(' › '),
+    }))
+    .filter(
+      ({ item, path }) =>
+        needle === '' ||
+        item.title.title.toLowerCase().includes(needle) ||
+        path.toLowerCase().includes(needle),
+    )
+    .sort((a, b) =>
+      `${a.path} › ${a.item.title.title}`.localeCompare(`${b.path} › ${b.item.title.title}`),
+    )
     .slice(0, 50);
-
-  const currentParent =
-    moving?.wire.parentId !== null &&
-    moving?.wire.parentId !== undefined &&
-    ids.has(moving.wire.parentId)
-      ? moving.wire.parentId
-      : null;
 
   async function moveTo(parentId: string | null): Promise<void> {
     // Last among its new siblings, as a drop in the sidebar puts it.
-    const siblings = pages.filter((page) => {
-      const parent =
-        page.wire.parentId !== null && ids.has(page.wire.parentId) ? page.wire.parentId : null;
-      return parent === parentId;
-    });
-    const position = siblings.reduce((max, page) => Math.max(max, page.wire.position), 0) + 1;
+    const position = nextPosition(tree, parentId);
     setBusy(parentId ?? 'top');
     try {
       await notesApi.movePage(notebook.target, pageId, { parentId, position });
-      toast({ title: 'Page moved' });
+      toast({ title: 'Moved' });
       onMoved();
     } catch (cause) {
       toast({
-        title: 'The page could not be moved',
+        title: 'That could not be moved',
         description: notesError(cause),
         variant: 'error',
       });
@@ -102,7 +91,12 @@ export function MovePageDialog({
     }
   }
 
-  const row = (key: string, label: string, parentId: string | null) => {
+  const row = (
+    key: string,
+    label: ReactNode,
+    parentId: string | null,
+    path: string | null = null,
+  ) => {
     const here = parentId === currentParent;
     return (
       <li key={key}>
@@ -116,7 +110,10 @@ export function MovePageDialog({
             here ? 'text-fg-subtle' : 'text-fg',
           )}
         >
-          <span className="truncate">{label}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="flex min-w-0 items-center gap-2 truncate">{label}</span>
+            {path ? <span className="text-fg-subtle truncate text-xs">in {path}</span> : null}
+          </span>
           {here ? <span className="text-fg-subtle shrink-0 text-xs">It is here now</span> : null}
           {busy === (parentId ?? 'top') ? (
             <span className="text-fg-subtle shrink-0 text-xs">Moving…</span>
@@ -131,27 +128,37 @@ export function MovePageDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Move “{moving?.title.title || 'Untitled'}”</DialogTitle>
-          <DialogDescription>Choose the page to put it inside, or the top level.</DialogDescription>
+          <DialogDescription>Choose a folder to put it in, or the top level.</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3">
           <Input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Find a page"
-            aria-label="Find a page to move it into"
+            placeholder="Find a folder"
+            aria-label="Find a folder to move it into"
           />
-          <ul className="-mx-1 max-h-80 overflow-y-auto" aria-label="Places to move the page">
+          <ul className="-mx-1 max-h-80 overflow-y-auto" aria-label="Places to move it">
             {needle === '' ? row('top', 'Top level', null) : null}
-            {places.map((page) =>
+            {places.map(({ item, path }) =>
               row(
-                page.wire.id,
-                `${page.title.icon ?? '📝'} ${page.title.title || 'Untitled'}`,
-                page.wire.id,
+                item.wire.id,
+                <>
+                  <FolderSolidIcon
+                    className={cn('size-4 shrink-0', folderColor(item.title.color).text)}
+                  />
+                  <span className="truncate">{item.title.title || 'Untitled folder'}</span>
+                </>,
+                item.wire.id,
+                path === '' ? null : path,
               ),
             )}
-            {places.length === 0 && needle !== '' ? (
-              <li className="text-fg-muted px-3 py-2 text-sm">No page matches.</li>
+            {places.length === 0 ? (
+              <li className="text-fg-muted px-3 py-2 text-sm">
+                {needle === ''
+                  ? 'No folders yet. Make one with the folder button beside “New page”.'
+                  : 'No folder matches.'}
+              </li>
             ) : null}
           </ul>
         </DialogBody>

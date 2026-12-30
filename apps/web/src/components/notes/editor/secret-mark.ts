@@ -65,7 +65,8 @@ export const SecretMark = Mark.create({
 
   addKeyboardShortcuts() {
     return {
-      'Mod-Shift-h': () => this.editor.commands.toggleSecret(),
+      // L for lock; Shift+H is Highlight's.
+      'Mod-Shift-l': () => this.editor.commands.toggleSecret(),
     };
   },
 

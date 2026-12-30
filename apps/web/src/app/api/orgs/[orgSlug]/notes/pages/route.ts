@@ -9,6 +9,7 @@ import {
   escrowOrgPageKey,
   orgNotes,
   requireOrgNotesSetUp,
+  requireFolderCapacity,
   requirePageCapacity,
 } from '@/server/notes-service';
 import { authenticatedRoute } from '@/server/route';
@@ -45,12 +46,14 @@ export const POST = authenticatedRoute<{ orgSlug: string }>(
 
     await services.db
       .transaction(async (tx) => {
-        await requirePageCapacity(tx, notes.space, notes.limits, 1);
+        if (body.kind === 'folder') await requireFolderCapacity(tx, notes.space, 1);
+        else await requirePageCapacity(tx, notes.space, notes.limits, 1);
         await insertNotePage(
           tx,
           notes.space,
           {
             id: body.id,
+            kind: body.kind,
             parentId: body.parentId,
             position: body.position,
             encTitle: encodeBlob(body.encTitle),

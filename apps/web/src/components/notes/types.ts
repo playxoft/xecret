@@ -21,6 +21,8 @@ export interface NotebookWire {
 
 export interface PageSummaryWire {
   id: string;
+  /** A page holds writing; a folder holds pages and folders. */
+  kind: 'page' | 'folder';
   parentId: string | null;
   position: number;
   keyVersion: number;
@@ -121,6 +123,8 @@ export interface ShareLinkWire {
 export interface NoteTitle {
   title: string;
   icon: string | null;
+  /** A folder's colour, from `FOLDER_COLORS`. Pages have none. */
+  color?: string | null;
 }
 
 /**

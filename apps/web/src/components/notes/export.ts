@@ -7,6 +7,7 @@ import type { VaultKeyMaterial } from '@/components/vault/key-store';
 import { plainText, toMarkdown } from './doc-markdown';
 import * as notesApi from './notes-api';
 import { decryptBody, decryptFile, decryptTitle, fileIdsIn, pageKey } from './notes-crypto';
+import { buildTree, foldersAbove, isFolder } from './tree';
 import type { NotebookWire, NoteDoc, NotePageItem, NotesTarget } from './types';
 
 /**
@@ -64,7 +65,8 @@ function asciiName(value: string, fallback: string): string {
 
 /**
  * Every live page as Markdown, with its pictures and files beside it, in one
- * `.zip`. Reports progress as pages complete.
+ * `.zip`, inside the same folders as in the notebook. Reports progress as
+ * pages complete.
  */
 export async function exportNotebook(params: {
   vault: VaultKeyMaterial;
@@ -76,7 +78,8 @@ export async function exportNotebook(params: {
   const entries: ZipEntryInput[] = [];
   const encoder = new TextEncoder();
   const used = new Set<string>();
-  const readable = params.pages.filter((page) => !page.locked);
+  const tree = buildTree(params.pages);
+  const readable = params.pages.filter((page) => !page.locked && !isFolder(page));
 
   const unique = (name: string): string => {
     let candidate = name;
@@ -94,7 +97,11 @@ export async function exportNotebook(params: {
       openPageBody(params.vault, params.target, item, params.notebook),
     );
     const base = asciiName(item.title.title, 'Untitled');
-    const folder = unique(base);
+    const above = foldersAbove(tree, item.wire.id)
+      .map((parent) => asciiName(parent.title.title, 'Folder'))
+      .join('/');
+    const folder = unique(above === '' ? base : `${above}/${base}`);
+    const leaf = folder.slice(folder.lastIndexOf('/') + 1);
     const files = new Map<string, string>();
 
     for (const fileId of fileIdsIn(doc)) {
@@ -120,7 +127,7 @@ export async function exportNotebook(params: {
     const markdown = toMarkdown(item.title.title, doc, {
       fileName: (fileId) => files.get(fileId) ?? null,
     });
-    entries.push({ name: `${folder}/${folder}.md`, data: encoder.encode(markdown) });
+    entries.push({ name: `${folder}/${leaf}.md`, data: encoder.encode(markdown) });
     done += 1;
     params.onProgress(done, readable.length);
   }

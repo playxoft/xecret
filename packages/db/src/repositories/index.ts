@@ -797,6 +797,8 @@ export {
   orgPagesToReseal,
   ownedOrganizationEntitlementRows,
   pagesRestoredWith,
+  countLiveNoteFolders,
+  countNoteKinds,
   pruneNoteVersions,
   purgeNotePage,
   purgeNotesData,

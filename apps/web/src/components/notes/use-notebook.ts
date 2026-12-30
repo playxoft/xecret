@@ -55,8 +55,10 @@ export interface Notebook {
   refreshing: boolean;
   reload: () => Promise<void>;
   loadTrash: () => Promise<void>;
+  /** Creates a page, or a folder, and answers its id once the listing has it. */
   createPage: (input: {
     parentId: string | null;
+    kind?: 'page' | 'folder';
     title?: NoteTitle;
     body?: NoteBody;
   }) => Promise<string>;
@@ -214,7 +216,7 @@ export function useNotebook(target: NotesTarget): Notebook {
   }, [vault, stableTarget, notebook]);
 
   const createPage = useCallback<Notebook['createPage']>(
-    async ({ parentId, title, body }) => {
+    async ({ parentId, kind, title, body }) => {
       if (vault === null) throw new Error('Unlock your vault first.');
       const id = uuidv7();
       const siblings = pages.filter((page) => page.wire.parentId === parentId);
@@ -223,6 +225,7 @@ export function useNotebook(target: NotesTarget): Notebook {
         vault,
         target: stableTarget,
         pageId: id,
+        ...(kind === 'folder' ? { kind } : {}),
         parentId,
         position,
         title: title ?? { title: '', icon: null },

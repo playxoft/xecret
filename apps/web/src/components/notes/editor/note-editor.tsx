@@ -9,13 +9,45 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
+import {
+  ariaKeyShortcuts,
+  ariaModKey,
+  CheckIcon,
+  CopyIcon,
+  Shortcut,
+  Tooltip,
+  useModKey,
+} from '@/components/ui';
+import {
+  BoldIcon,
+  BulletListIcon,
+  CheckListIcon,
+  CodeBlockIcon,
+  CodeIcon,
+  DividerIcon,
+  HiddenTextIcon,
+  HighlightIcon,
+  ImageIcon,
+  ItalicIcon,
+  LinkIcon,
+  NumberListIcon,
+  PaperclipIcon,
+  QuoteIcon,
+  RedoIcon,
+  StrikeIcon,
+  TableIcon,
+  UnderlineIcon,
+  UndoIcon,
+} from '../notes-icons';
 import type { NoteDoc } from '../types';
 import { blockCommands, filterCommands } from './commands';
 import type { BlockCommand } from './commands';
-import { buildExtensions } from './extensions';
+import { buildExtensions, OPEN_LINK_EVENT } from './extensions';
 import { FileLoaderContext } from './file-nodes';
 import type { FileLoader } from './file-nodes';
 import { scheduleClipboardClear } from './clipboard';
+import { platformKeys, SHORTCUTS } from './shortcuts';
+import type { ShortcutName } from './shortcuts';
 import './note-editor.css';
 
 /**
@@ -29,7 +61,9 @@ import './note-editor.css';
  *    leaves out;
  *  - **a menu over selected text**, for the reach-for-the-mouse moment;
  *  - **Notion's own shortcuts**: `/` for any block, `# `, `- `, `[] `, `> `,
- *    and Ctrl/⌘ + B, I, U, and Ctrl/⌘ + Shift + H to hide text.
+ *    and the usual chords — Ctrl/⌘ + B, I, U, K for a link, Ctrl/⌘ + Shift + L
+ *    to hide text. `shortcuts.ts` lists them all; every toolbar button shows
+ *    its name and its chord when hovered.
  *
  * Pasting from a web page or a word processor keeps the formatting the editor
  * understands and drops everything else — scripts, styles, and above all
@@ -104,6 +138,18 @@ function fileIdsOf(doc: ProseMirrorNode): string[] {
     }
   });
   return ids;
+}
+
+/**
+ * How far below the top of the page's scroll pane the toolbar reaches — the
+ * band the selection menu must not be drawn into.
+ */
+function toolbarClearance(editor: Editor): number {
+  const dom = editor.view.dom;
+  const toolbar = dom.closest('.note-editor')?.querySelector('[data-note-toolbar]');
+  const pane = dom.closest('main');
+  if (!toolbar || !pane) return 8;
+  return Math.max(8, toolbar.getBoundingClientRect().bottom - pane.getBoundingClientRect().top + 8);
 }
 
 /** Uploads files, encrypted, and puts a block for each where they were dropped or pasted. */
@@ -318,6 +364,15 @@ export function NoteEditor({
 
         <BubbleMenu
           editor={editor}
+          className="z-40"
+          options={{
+            placement: 'top',
+            offset: 8,
+            // The sticky toolbar covers the top of the pane: words selected
+            // just under it get the menu below them rather than behind it.
+            flip: () => ({ padding: { top: toolbarClearance(editor) } }),
+            shift: { padding: 8 },
+          }}
           shouldShow={({ editor: current, from, to }) =>
             from !== to && !current.isActive('secureImage') && !current.isActive('attachment')
           }
@@ -388,45 +443,61 @@ export function NoteEditor({
 
 /* ── The toolbar ───────────────────────────────────────────────────────────── */
 
+/** A tooltip's content: the tool's name, and its shortcut as key caps. */
+function Tip({ label, keys }: { label: string; keys: readonly string[] | undefined }) {
+  const mod = useModKey();
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      {label}
+      {keys && mod !== null ? <Shortcut keys={platformKeys(keys, mod)} /> : null}
+    </span>
+  );
+}
+
 function ToolButton({
   label,
+  shortcut,
   active,
   disabled,
   onClick,
   children,
-  shortcut,
 }: {
   label: string;
+  shortcut?: ShortcutName;
   active?: boolean;
   disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
-  shortcut?: string;
 }) {
+  const keys = shortcut === undefined ? undefined : SHORTCUTS[shortcut];
+  const mod = useModKey();
   return (
-    <button
-      type="button"
-      title={shortcut ? `${label} (${shortcut})` : label}
-      aria-label={label}
-      aria-pressed={active}
-      disabled={disabled}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onClick}
-      className={cn(
-        'inline-flex h-8 min-w-8 items-center justify-center rounded-md px-1.5 text-sm transition-colors',
-        'disabled:pointer-events-none disabled:opacity-40',
-        active
-          ? 'bg-accent-tint text-accent-text'
-          : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-      )}
-    >
-      {children}
-    </button>
+    <Tooltip content={<Tip label={label} keys={keys} />} side="bottom">
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        aria-keyshortcuts={
+          keys && mod !== null
+            ? ariaKeyShortcuts(keys.map((key) => (key === 'Mod' ? ariaModKey(mod) : key)))
+            : undefined
+        }
+        disabled={disabled}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onClick}
+        className={cn(
+          'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-sm transition-colors',
+          'disabled:pointer-events-none disabled:opacity-35 [&_svg]:size-[1.05rem]',
+          active
+            ? 'bg-accent-tint text-accent-text'
+            : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+        )}
+      >
+        {children}
+      </button>
+    </Tooltip>
   );
 }
-
-const MOD =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 
 function Toolbar({
   editor,
@@ -464,178 +535,207 @@ function Toolbar({
   });
   const [linking, setLinking] = useState(false);
 
+  // Ctrl/⌘+K, bound in `extensions.ts`, asks for the link field here.
+  useEffect(() => {
+    const dom = editor.view.dom;
+    const open = () => setLinking(true);
+    dom.addEventListener(OPEN_LINK_EVENT, open);
+    return () => dom.removeEventListener(OPEN_LINK_EVENT, open);
+  }, [editor]);
+
+  const chain = () => editor.chain().focus();
+
   return (
     <div
       role="toolbar"
       aria-label="Formatting"
-      className="border-line bg-canvas/95 sticky top-0 z-10 -mx-1 mb-4 flex flex-wrap items-center gap-0.5 border-b px-1 py-1.5 backdrop-blur"
+      data-note-toolbar=""
+      className="border-line bg-canvas/95 sticky top-0 z-10 -mx-1 mb-4 border-b backdrop-blur"
     >
-      <ToolButton
-        label="Undo"
-        shortcut={`${MOD}+Z`}
-        disabled={!state.canUndo}
-        onClick={() => editor.chain().focus().undo().run()}
-      >
-        ↶
-      </ToolButton>
-      <ToolButton
-        label="Redo"
-        shortcut={`${MOD}+Shift+Z`}
-        disabled={!state.canRedo}
-        onClick={() => editor.chain().focus().redo().run()}
-      >
-        ↷
-      </ToolButton>
-      <Divider />
-      <ToolButton
-        label="Heading 1"
-        active={state.h1}
-        onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-      >
-        <span className="font-semibold">H1</span>
-      </ToolButton>
-      <ToolButton
-        label="Heading 2"
-        active={state.h2}
-        onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-      >
-        <span className="font-semibold">H2</span>
-      </ToolButton>
-      <ToolButton
-        label="Heading 3"
-        active={state.h3}
-        onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
-      >
-        <span className="font-semibold">H3</span>
-      </ToolButton>
-      <Divider />
-      <ToolButton
-        label="Bold"
-        shortcut={`${MOD}+B`}
-        active={state.bold}
-        onClick={() => editor.chain().focus().toggleBold().run()}
-      >
-        <span className="font-bold">B</span>
-      </ToolButton>
-      <ToolButton
-        label="Italic"
-        shortcut={`${MOD}+I`}
-        active={state.italic}
-        onClick={() => editor.chain().focus().toggleItalic().run()}
-      >
-        <span className="font-serif italic">I</span>
-      </ToolButton>
-      <ToolButton
-        label="Underline"
-        shortcut={`${MOD}+U`}
-        active={state.underline}
-        onClick={() => editor.chain().focus().toggleUnderline().run()}
-      >
-        <span className="underline">U</span>
-      </ToolButton>
-      <ToolButton
-        label="Strikethrough"
-        shortcut={`${MOD}+Shift+S`}
-        active={state.strike}
-        onClick={() => editor.chain().focus().toggleStrike().run()}
-      >
-        <span className="line-through">S</span>
-      </ToolButton>
-      <ToolButton
-        label="Highlight"
-        active={state.highlight}
-        onClick={() => editor.chain().focus().toggleHighlight().run()}
-      >
-        <span className="rounded-sm bg-yellow-200 px-0.5 text-black">A</span>
-      </ToolButton>
-      <ToolButton
-        label="Inline code"
-        shortcut={`${MOD}+E`}
-        active={state.code}
-        onClick={() => editor.chain().focus().toggleCode().run()}
-      >
-        <span className="font-mono text-xs">{'</>'}</span>
-      </ToolButton>
-      <ToolButton
-        label="Hidden text"
-        shortcut={`${MOD}+Shift+H`}
-        active={state.secret}
-        onClick={() => editor.chain().focus().toggleSecret().run()}
-      >
-        <span className="flex items-center gap-1 text-xs font-medium">🔒 Hide</span>
-      </ToolButton>
-      <ToolButton label="Link" active={state.link} onClick={() => setLinking((open) => !open)}>
-        <span className="text-xs font-medium">Link</span>
-      </ToolButton>
-      <Divider />
-      <ToolButton
-        label="Bulleted list"
-        active={state.bullets}
-        onClick={() => editor.chain().focus().toggleBulletList().run()}
-      >
-        •≡
-      </ToolButton>
-      <ToolButton
-        label="Numbered list"
-        active={state.numbers}
-        onClick={() => editor.chain().focus().toggleOrderedList().run()}
-      >
-        <span className="text-xs">1.</span>
-      </ToolButton>
-      <ToolButton
-        label="Checklist"
-        active={state.todo}
-        onClick={() => editor.chain().focus().toggleTaskList().run()}
-      >
-        ☑
-      </ToolButton>
-      <ToolButton
-        label="Quote"
-        active={state.quote}
-        onClick={() => editor.chain().focus().toggleBlockquote().run()}
-      >
-        ❝
-      </ToolButton>
-      <ToolButton
-        label="Code block"
-        active={state.codeBlock}
-        onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-      >
-        <span className="font-mono text-xs">{'{ }'}</span>
-      </ToolButton>
-      <ToolButton
-        label="Table"
-        onClick={() =>
-          editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
-        }
-      >
-        ▦
-      </ToolButton>
-      <ToolButton label="Divider" onClick={() => editor.chain().focus().setHorizontalRule().run()}>
-        ―
-      </ToolButton>
-      <Divider />
-      <ToolButton label="Add a picture" disabled={!filesEnabled} onClick={onImage}>
-        <span className="text-xs font-medium">🖼 Picture</span>
-      </ToolButton>
-      <ToolButton label="Attach a file or PDF" disabled={!filesEnabled} onClick={onFile}>
-        <span className="text-xs font-medium">📎 File</span>
-      </ToolButton>
+      {/* One line, always: on a narrow window it scrolls sideways instead of wrapping. */}
+      <div className="flex [scrollbar-width:none] flex-nowrap items-center gap-px overflow-x-auto px-1 py-1.5">
+        <ToolButton
+          label="Undo"
+          shortcut="undo"
+          disabled={!state.canUndo}
+          onClick={() => chain().undo().run()}
+        >
+          <UndoIcon />
+        </ToolButton>
+        <ToolButton
+          label="Redo"
+          shortcut="redo"
+          disabled={!state.canRedo}
+          onClick={() => chain().redo().run()}
+        >
+          <RedoIcon />
+        </ToolButton>
+        <Divider />
+        <ToolButton
+          label="Heading 1"
+          shortcut="h1"
+          active={state.h1}
+          onClick={() => chain().toggleHeading({ level: 1 }).run()}
+        >
+          <span className="text-[0.8125rem] font-semibold">H1</span>
+        </ToolButton>
+        <ToolButton
+          label="Heading 2"
+          shortcut="h2"
+          active={state.h2}
+          onClick={() => chain().toggleHeading({ level: 2 }).run()}
+        >
+          <span className="text-[0.8125rem] font-semibold">H2</span>
+        </ToolButton>
+        <ToolButton
+          label="Heading 3"
+          shortcut="h3"
+          active={state.h3}
+          onClick={() => chain().toggleHeading({ level: 3 }).run()}
+        >
+          <span className="text-[0.8125rem] font-semibold">H3</span>
+        </ToolButton>
+        <Divider />
+        <ToolButton
+          label="Bold"
+          shortcut="bold"
+          active={state.bold}
+          onClick={() => chain().toggleBold().run()}
+        >
+          <BoldIcon />
+        </ToolButton>
+        <ToolButton
+          label="Italic"
+          shortcut="italic"
+          active={state.italic}
+          onClick={() => chain().toggleItalic().run()}
+        >
+          <ItalicIcon />
+        </ToolButton>
+        <ToolButton
+          label="Underline"
+          shortcut="underline"
+          active={state.underline}
+          onClick={() => chain().toggleUnderline().run()}
+        >
+          <UnderlineIcon />
+        </ToolButton>
+        <ToolButton
+          label="Strikethrough"
+          shortcut="strike"
+          active={state.strike}
+          onClick={() => chain().toggleStrike().run()}
+        >
+          <StrikeIcon />
+        </ToolButton>
+        <ToolButton
+          label="Highlight"
+          shortcut="highlight"
+          active={state.highlight}
+          onClick={() => chain().toggleHighlight().run()}
+        >
+          <HighlightIcon />
+        </ToolButton>
+        <ToolButton
+          label="Inline code"
+          shortcut="code"
+          active={state.code}
+          onClick={() => chain().toggleCode().run()}
+        >
+          <CodeIcon />
+        </ToolButton>
+        <Divider />
+        <ToolButton
+          label="Hidden text"
+          shortcut="secret"
+          active={state.secret}
+          onClick={() => chain().toggleSecret().run()}
+        >
+          <HiddenTextIcon />
+        </ToolButton>
+        <ToolButton
+          label="Link"
+          shortcut="link"
+          active={state.link || linking}
+          onClick={() => setLinking((open) => !open)}
+        >
+          <LinkIcon />
+        </ToolButton>
+        <Divider />
+        <ToolButton
+          label="Bulleted list"
+          shortcut="bullets"
+          active={state.bullets}
+          onClick={() => chain().toggleBulletList().run()}
+        >
+          <BulletListIcon />
+        </ToolButton>
+        <ToolButton
+          label="Numbered list"
+          shortcut="numbers"
+          active={state.numbers}
+          onClick={() => chain().toggleOrderedList().run()}
+        >
+          <NumberListIcon />
+        </ToolButton>
+        <ToolButton
+          label="Checklist"
+          shortcut="todo"
+          active={state.todo}
+          onClick={() => chain().toggleTaskList().run()}
+        >
+          <CheckListIcon />
+        </ToolButton>
+        <Divider />
+        <ToolButton
+          label="Quote"
+          shortcut="quote"
+          active={state.quote}
+          onClick={() => chain().toggleBlockquote().run()}
+        >
+          <QuoteIcon />
+        </ToolButton>
+        <ToolButton
+          label="Code block"
+          shortcut="codeBlock"
+          active={state.codeBlock}
+          onClick={() => chain().toggleCodeBlock().run()}
+        >
+          <CodeBlockIcon />
+        </ToolButton>
+        <ToolButton
+          label="Table"
+          onClick={() => chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
+        >
+          <TableIcon />
+        </ToolButton>
+        <ToolButton label="Divider" onClick={() => chain().setHorizontalRule().run()}>
+          <DividerIcon />
+        </ToolButton>
+        <Divider />
+        <ToolButton label="Add a picture" disabled={!filesEnabled} onClick={onImage}>
+          <ImageIcon />
+        </ToolButton>
+        <ToolButton label="Attach a file or PDF" disabled={!filesEnabled} onClick={onFile}>
+          <PaperclipIcon />
+        </ToolButton>
+      </div>
       {linking ? <LinkField editor={editor} onDone={() => setLinking(false)} /> : null}
     </div>
   );
 }
 
 function Divider() {
-  return <span aria-hidden className="bg-line mx-1 h-5 w-px" />;
+  return <span aria-hidden className="bg-line mx-1 h-5 w-px shrink-0" />;
 }
 
+/** The link field, under the toolbar: paste a link, Enter to set it, empty to remove it. */
 function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }) {
   const current = editor.getAttributes('link')['href'];
   const [value, setValue] = useState(typeof current === 'string' ? current : '');
   return (
     <form
-      className="flex w-full items-center gap-2 pt-1.5 sm:w-auto sm:pt-0 sm:pl-2"
+      className="border-line bg-surface absolute top-full left-1 z-20 mt-1 flex items-center gap-2 rounded-lg border p-1.5 shadow-lg"
       onSubmit={(event) => {
         event.preventDefault();
         const href = value.trim();
@@ -652,16 +752,20 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }) {
         value={value}
         onChange={(event) => setValue(event.target.value)}
         placeholder="Paste a link"
-        className="border-line-control bg-surface text-fg h-8 w-56 rounded-md border px-2 text-sm"
+        aria-label="Link address"
+        className="border-line-control bg-surface text-fg h-8 w-64 rounded-md border px-2 text-sm"
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onDone();
+          if (event.key === 'Escape') {
+            onDone();
+            editor.commands.focus();
+          }
         }}
       />
       <button
         type="submit"
         className="bg-accent text-accent-fg h-8 rounded-md px-3 text-sm font-medium"
       >
-        Save
+        {value.trim() === '' && typeof current === 'string' ? 'Remove' : 'Save'}
       </button>
     </form>
   );
@@ -685,6 +789,7 @@ function SelectionMenu({
       strike: current.isActive('strike'),
       secret: current.isActive('secret'),
       highlight: current.isActive('highlight'),
+      link: current.isActive('link'),
     }),
   });
   const [copied, setCopied] = useState(false);
@@ -702,52 +807,69 @@ function SelectionMenu({
     }
   }
 
+  const chain = () => editor.chain().focus();
+
   return (
-    <div className="border-line bg-surface flex items-center gap-0.5 rounded-lg border p-1 shadow-lg">
+    <div className="border-line bg-surface flex items-center gap-px rounded-lg border p-1 shadow-lg">
       <ToolButton
         label="Bold"
+        shortcut="bold"
         active={state.bold}
-        onClick={() => editor.chain().focus().toggleBold().run()}
+        onClick={() => chain().toggleBold().run()}
       >
-        <span className="font-bold">B</span>
+        <BoldIcon />
       </ToolButton>
       <ToolButton
         label="Italic"
+        shortcut="italic"
         active={state.italic}
-        onClick={() => editor.chain().focus().toggleItalic().run()}
+        onClick={() => chain().toggleItalic().run()}
       >
-        <span className="font-serif italic">I</span>
+        <ItalicIcon />
       </ToolButton>
       <ToolButton
         label="Underline"
+        shortcut="underline"
         active={state.underline}
-        onClick={() => editor.chain().focus().toggleUnderline().run()}
+        onClick={() => chain().toggleUnderline().run()}
       >
-        <span className="underline">U</span>
+        <UnderlineIcon />
       </ToolButton>
       <ToolButton
         label="Strikethrough"
+        shortcut="strike"
         active={state.strike}
-        onClick={() => editor.chain().focus().toggleStrike().run()}
+        onClick={() => chain().toggleStrike().run()}
       >
-        <span className="line-through">S</span>
+        <StrikeIcon />
       </ToolButton>
       <ToolButton
         label="Highlight"
+        shortcut="highlight"
         active={state.highlight}
-        onClick={() => editor.chain().focus().toggleHighlight().run()}
+        onClick={() => chain().toggleHighlight().run()}
       >
-        <span className="rounded-sm bg-yellow-200 px-0.5 text-black">A</span>
+        <HighlightIcon />
       </ToolButton>
       <ToolButton
-        label={state.secret ? 'Show this text' : 'Hide this text'}
-        active={state.secret}
-        onClick={() => editor.chain().focus().toggleSecret().run()}
+        label="Link"
+        shortcut="link"
+        active={state.link}
+        onClick={() => editor.view.dom.dispatchEvent(new CustomEvent(OPEN_LINK_EVENT))}
       >
-        <span className="text-xs font-medium">🔒 {state.secret ? 'Unhide' : 'Hide'}</span>
+        <LinkIcon />
       </ToolButton>
-      <ToolButton label="Copy" onClick={() => void copySelection()}>
-        <span className="text-xs font-medium">{copied ? 'Copied' : 'Copy'}</span>
+      <Divider />
+      <ToolButton
+        label={state.secret ? 'Show this text' : 'Hide this text'}
+        shortcut="secret"
+        active={state.secret}
+        onClick={() => chain().toggleSecret().run()}
+      >
+        <HiddenTextIcon />
+      </ToolButton>
+      <ToolButton label={copied ? 'Copied' : 'Copy'} onClick={() => void copySelection()}>
+        {copied ? <CheckIcon /> : <CopyIcon />}
       </ToolButton>
     </div>
   );

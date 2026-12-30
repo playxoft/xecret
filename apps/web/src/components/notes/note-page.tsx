@@ -1,5 +1,6 @@
 'use client';
 
+import type { Editor } from '@tiptap/core';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -31,6 +32,8 @@ import {
 } from '@/components/ui';
 import { readVaultKeys, subscribeVaultKeys, VaultLockedError } from '@/components/vault/key-store';
 import type { VaultKeyMaterial } from '@/components/vault/key-store';
+import { ConflictDialog } from './conflict-dialog';
+import type { PageVersion } from './conflict-dialog';
 import type { NoteEditorFiles } from './editor/note-editor';
 import { toMarkdown } from './doc-markdown';
 import { DocView } from './doc-view';
@@ -56,6 +59,7 @@ import { rekeyOrgPage } from './notebook-modes';
 import { markRelockPassed, relockPassed } from './relock';
 import { verifyPassphrase } from './security';
 import { HistoryDialog } from './history-dialog';
+import { IconPicker } from './icon-picker';
 import { MovePageDialog } from './move-page-dialog';
 import { ShareLinkDialog } from './share-link-dialog';
 import { ShareMembersDialog } from './share-members-dialog';
@@ -253,6 +257,13 @@ export function NotePage({
   const [dialog, setDialog] = useState<'history' | 'share' | 'link' | 'move' | null>(null);
   const [linkDoc, setLinkDoc] = useState<NoteDoc | null>(null);
   const [title, setTitle] = useState<NoteTitle>(item.title);
+  /** Your version as it was when the comparison opened, while it is open. */
+  const [comparing, setComparing] = useState<PageVersion | null>(null);
+  /** The editor, once it exists: Enter in the title moves the caret into it. */
+  const editorRef = useRef<Editor | null>(null);
+  const onEditorReady = useCallback((editor: Editor) => {
+    editorRef.current = editor;
+  }, []);
 
   /** The page and the key saves go under; swapped in place when the page gets a new key. */
   const live = useRef<{ page: PageWire; key: Bytes } | null>(null);
@@ -453,6 +464,30 @@ export function NotePage({
     };
   }, []);
 
+  // Ctrl/⌘+S saves now — what everybody presses out of habit — instead of
+  // opening the browser's "Save page as", which would write the decrypted page
+  // to a file.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 's' || !(event.ctrlKey || event.metaKey)) return;
+      if (event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      if (conflicted.current) {
+        toast({ title: 'Choose which version to keep first.' });
+      } else if (edits.current !== savedEdits.current) {
+        void flushRef.current();
+      } else {
+        toast({ title: 'Everything on this page is saved.' });
+      }
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [toast]);
+
   const onDocChange = useCallback(
     (doc: NoteDoc) => {
       if (latest.current === null) return;
@@ -563,32 +598,54 @@ export function NotePage({
 
   /* ── Conflict ── */
 
-  async function resolveConflict(choice: 'mine' | 'theirs' | 'both'): Promise<void> {
+  /** The version saved elsewhere, opened under whatever key the page has now. */
+  async function loadTheirs(): Promise<PageVersion & { updatedAt: string }> {
+    const current = live.current;
+    if (current === null || vault === null) throw new Error('This page is not open.');
+    const { page } = await notesApi.getPage(target, current.page.id);
+    const key =
+      page.keyVersion === current.page.keyVersion
+        ? current.key
+        : await openKeyFor(notebook, vault, page);
+    const context = { pageId: page.id, keyVersion: page.keyVersion };
+    const [theirTitle, body] = await Promise.all([
+      decryptTitle(key, context, page.encTitle),
+      decryptBody(key, context, page.encBody),
+    ]);
+    return { title: theirTitle, doc: body.doc, updatedAt: page.updatedAt };
+  }
+
+  /** Either version, saved as a page of its own beside this one. The conflict stays open. */
+  async function duplicateVersion(version: PageVersion, side: 'mine' | 'theirs'): Promise<void> {
+    const current = live.current;
+    if (current === null) return;
+    const { doc, removed } = withoutFiles(version.doc);
+    const label = side === 'mine' ? 'my copy' : 'their copy';
+    const copyTitle = `${version.title.title || 'Untitled'} (${label})`;
+    await createPage({
+      parentId: current.page.parentId,
+      title: { title: copyTitle, icon: version.title.icon },
+      body: { v: 1, doc },
+    });
+    toast({
+      title: `Saved as a new page: “${copyTitle}”.`,
+      ...(removed > 0
+        ? {
+            description:
+              'Pictures and files stay on the original page. Add them again to the copy if you need them there.',
+          }
+        : {}),
+    });
+  }
+
+  async function resolveConflict(choice: 'mine' | 'theirs'): Promise<void> {
     const current = live.current;
     const mine = latest.current;
     if (current === null || mine === null || vault === null) return;
     try {
       if (choice === 'theirs') {
         await reopen();
-        return;
-      }
-      if (choice === 'both') {
-        const { doc, removed } = withoutFiles(mine.doc);
-        const id = await createPage({
-          parentId: current.page.parentId,
-          title: { title: `${mine.title.title || 'Untitled'} (my copy)`, icon: mine.title.icon },
-          body: { v: 1, doc },
-        });
-        toast({
-          title: 'Your version was saved as a new page.',
-          ...(removed > 0
-            ? {
-                description:
-                  'Pictures and files stay on the original page. Add them again to the copy if you need them there.',
-              }
-            : {}),
-        });
-        onOpenPage(id);
+        setComparing(null);
         return;
       }
       // Keep mine: saved over theirs, under whatever key the page has now — a
@@ -604,6 +661,7 @@ export function NotePage({
       conflicted.current = false;
       setOpened((open) => (open ? { ...open, page, key } : open));
       setSave({ kind: 'dirty' });
+      setComparing(null);
       await flush();
     } catch (cause) {
       toast({ title: 'That did not work', description: notesError(cause), variant: 'error' });
@@ -670,7 +728,7 @@ export function NotePage({
   const writable = canEdit && save.kind !== 'conflict';
 
   return (
-    <article className="mx-auto w-full max-w-3xl px-1 pb-24 sm:px-4">
+    <article className="mx-auto w-full max-w-4xl px-1 pb-24 sm:px-4">
       <UnsavedChangesGuard
         when={
           save.kind === 'dirty' ||
@@ -780,23 +838,37 @@ export function NotePage({
         <Alert tone="warning" title="This page was changed somewhere else" className="mb-4">
           <p>
             Someone saved this page in another tab or on another device while you were writing, or
-            it was given a new key.
+            it was given a new key. Nothing is lost: compare the two versions, then keep one.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" variant="primary" onClick={() => void resolveConflict('both')}>
-              Keep both
-            </Button>
-            <Button size="sm" onClick={() => void resolveConflict('mine')}>
-              Keep mine
-            </Button>
-            <Button size="sm" onClick={() => void resolveConflict('theirs')}>
-              Use theirs
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                const mine = latest.current;
+                if (mine) setComparing({ title: mine.title, doc: mine.doc });
+              }}
+            >
+              Compare and choose
             </Button>
           </div>
         </Alert>
       ) : null}
 
-      <TitleField title={title} editable={writable} onChange={onTitleChange} />
+      <TitleField
+        title={title}
+        editable={writable}
+        onChange={onTitleChange}
+        onEnter={() => {
+          const editor = editorRef.current;
+          if (!editor) return;
+          // The caret goes to the start of the body, and the focus at once:
+          // Tiptap's own focus waits a frame, and a quick first keystroke
+          // would land in the title.
+          editor.commands.focus('start');
+          editor.view.focus();
+        }}
+      />
 
       {canEdit ? (
         <NoteEditor
@@ -807,11 +879,22 @@ export function NotePage({
           files={files}
           onChange={onDocChange}
           onError={showError}
+          onReady={onEditorReady}
         />
       ) : (
         <DocView doc={opened.doc} load={files?.load} revealSecrets={revealSecrets} />
       )}
 
+      {comparing !== null && save.kind === 'conflict' ? (
+        <ConflictDialog
+          mine={comparing}
+          loadTheirs={loadTheirs}
+          load={files?.load}
+          onUse={resolveConflict}
+          onDuplicate={duplicateVersion}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
       {dialog === 'history' ? (
         <HistoryDialog
           notebook={notebook}
@@ -871,35 +954,18 @@ export function NotePage({
 
 /* ── Pieces ────────────────────────────────────────────────────────────────── */
 
-const ICONS = [
-  '📝',
-  '🔑',
-  '🔐',
-  '🏦',
-  '💳',
-  '📱',
-  '📶',
-  '🪪',
-  '🪙',
-  '💿',
-  '🆘',
-  '🏠',
-  '✈️',
-  '❤️',
-  '⭐',
-  '📁',
-];
-
 function TitleField({
   title,
   editable,
   onChange,
+  onEnter,
 }: {
   title: NoteTitle;
   editable: boolean;
   onChange: (title: NoteTitle) => void;
+  /** Enter in the title: the caret goes to the start of the page's body. */
+  onEnter: () => void;
 }) {
-  const [picking, setPicking] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
 
   // Sized to its text when it opens and whenever the title is replaced — a
@@ -914,45 +980,11 @@ function TitleField({
 
   return (
     <div className="mb-2">
-      <div className="relative">
-        <button
-          type="button"
-          disabled={!editable}
-          onClick={() => setPicking((open) => !open)}
-          className="hover:bg-surface-hover mb-1 rounded-md px-1 text-4xl leading-tight transition-colors disabled:pointer-events-none"
-          aria-label="Choose an icon"
-        >
-          {title.icon ??
-            (editable ? <span className="text-fg-subtle text-sm">+ Add icon</span> : '📝')}
-        </button>
-        {picking ? (
-          <div className="border-line bg-surface absolute z-20 mt-1 grid w-72 grid-cols-8 gap-1 rounded-lg border p-2 shadow-lg">
-            {ICONS.map((icon) => (
-              <button
-                key={icon}
-                type="button"
-                className="hover:bg-surface-hover rounded p-1 text-xl"
-                onClick={() => {
-                  onChange({ ...title, icon });
-                  setPicking(false);
-                }}
-              >
-                {icon}
-              </button>
-            ))}
-            <button
-              type="button"
-              className="text-fg-muted hover:bg-surface-hover col-span-8 mt-1 rounded py-1 text-xs"
-              onClick={() => {
-                onChange({ ...title, icon: null });
-                setPicking(false);
-              }}
-            >
-              Remove icon
-            </button>
-          </div>
-        ) : null}
-      </div>
+      <IconPicker
+        icon={title.icon}
+        editable={editable}
+        onChange={(icon) => onChange({ ...title, icon })}
+      />
       <textarea
         ref={field}
         value={title.title}
@@ -962,6 +994,12 @@ function TitleField({
         placeholder="Untitled"
         aria-label="Page title"
         onChange={(event) => onChange({ ...title, title: event.target.value.replace(/\n/g, ' ') })}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            onEnter();
+          }
+        }}
         className="text-fg placeholder:text-fg-disabled [field-sizing:content] w-full resize-none overflow-hidden bg-transparent text-3xl leading-tight font-bold outline-none sm:text-4xl"
       />
     </div>
