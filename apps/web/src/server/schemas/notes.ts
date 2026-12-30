@@ -111,10 +111,13 @@ export const notebookResealSchema = z.strictObject({
   ),
 });
 
-export const NOTEBOOK_DELETE_CONFIRMATION = 'delete my notes';
-
+/**
+ * Deleting a whole notebook: the one-time proof that this person signed in
+ * again and entered the code emailed to them, minted by `POST
+ * /api/auth/reauth/verify` — the same two locks the vault reset uses.
+ */
 export const notebookDeleteSchema = z.strictObject({
-  confirm: z.literal(NOTEBOOK_DELETE_CONFIRMATION),
+  reauthProof: z.string().check(z.minLength(16), z.maxLength(200)),
 });
 
 /* ── Pages ─────────────────────────────────────────────────────────────────── */

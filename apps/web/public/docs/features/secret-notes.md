@@ -191,6 +191,14 @@ and new pictures wait until you are back under the limit.
 with its pictures and files beside it. The file is **not encrypted**: anybody
 who gets it can read it.
 
+## Deleting all your notes
+
+**Settings → Delete all my notes** deletes every page, picture and file for
+good, with the key that opens them. Nobody can bring them back. To be sure it is
+really you, xecret first asks you to sign in again and then enter a code it
+emails to you — the same two checks as a vault reset. Nothing is deleted until
+you enter the code.
+
 ## If your vault was reset
 
 If you reset your vault because you lost your passphrase and every recovery
@@ -202,4 +210,4 @@ code:
   after the reset you can bring it back from **Account settings → Vault** with
   its passphrase or a recovery code, and your notes come back with it. After
   that, **start a new notebook** deletes the old pages, because nobody can open
-  them.
+  them. It asks you to sign in again and enter an emailed code first.

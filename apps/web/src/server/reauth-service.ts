@@ -334,17 +334,19 @@ export async function assertRecentAccountOwner(
   user: UserPrincipal,
   reauthProof: string,
   now: Date = new Date(),
+  /** What the proof is spent on, for the log and the refusal: "resetting your vault". */
+  action: string = 'resetting your vault',
 ): Promise<void> {
   const refuse = (reason: string): never => {
     services.log
       .at('assertRecentAccountOwner')
       .warn(
-        `Refused a vault reset because the re-authentication proof was ${reason}. The caller ` +
+        `Refused ${action} because the re-authentication proof was ${reason}. The caller ` +
           'was told only to confirm it is them again.',
         { reason },
       );
     throw errors.forbidden(
-      'Confirm it’s you again (sign in, then enter the emailed code) before resetting your vault.',
+      `Confirm it’s you again (sign in, then enter the emailed code) before ${action}.`,
     );
   };
 

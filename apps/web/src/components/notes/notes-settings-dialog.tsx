@@ -19,10 +19,10 @@ import {
   Switch,
   useToast,
 } from '@/components/ui';
+import { DeleteNotebookDialog } from './delete-notebook-dialog';
 import { exportNotebook, saveBlob } from './export';
 import { MODE_COPY, ModeChooser } from './mode-chooser';
 import * as notesApi from './notes-api';
-import { forgetAllKeys } from './notes-crypto';
 import { notesError } from './notes-errors';
 import { switchToPrivate, switchToRecoverable } from './notebook-modes';
 import { markRelockPassed, relockPassed } from './relock';
@@ -390,22 +390,18 @@ export function NotesSettingsDialog({
             await applyMode();
           }}
         />
-        <ConfirmDialog
-          open={confirmDelete}
-          onOpenChange={setConfirmDelete}
-          title="Delete all your notes?"
-          confirmLabel="Delete everything"
-          strength="production"
-          confirmPhrase={notesApi.NOTEBOOK_DELETE_CONFIRMATION}
-          description="Every page, picture and file in your notebook is deleted for good, with the key that opens them."
-          onConfirm={async () => {
-            await notesApi.deleteNotebook();
-            forgetAllKeys();
-            setConfirmDelete(false);
-            onClose();
-            await notebook.reload();
-          }}
-        />
+        {confirmDelete && notebook.vault !== null ? (
+          <DeleteNotebookDialog
+            userId={notebook.vault.userId}
+            resumed={false}
+            onClose={() => setConfirmDelete(false)}
+            onDeleted={async () => {
+              setConfirmDelete(false);
+              onClose();
+              await notebook.reload();
+            }}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   );

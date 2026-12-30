@@ -20,6 +20,7 @@ import {
   Spinner,
   useToast,
 } from '@/components/ui';
+import { DELETE_NOTES_PARAM, DeleteNotebookDialog } from './delete-notebook-dialog';
 import { folderColor } from './folders';
 import { formatBytes } from './image-processing';
 import { ModeChooser } from './mode-chooser';
@@ -138,6 +139,19 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
 
   const current = notebook.pages.find((page) => page.wire.id === pageId) ?? null;
 
+  // Back from signing in again to delete every note: carry on where it left
+  // off, but only for the account that started it.
+  const resumeDelete =
+    notebook.target.kind === 'personal' &&
+    notebook.vault !== null &&
+    search.get(DELETE_NOTES_PARAM) === notebook.vault.userId;
+  const endResumedDelete = useCallback(() => {
+    const next = new URLSearchParams(search.toString());
+    next.delete(DELETE_NOTES_PARAM);
+    const query = next.toString();
+    router.replace(query === '' ? pathname : `${pathname}?${query}`);
+  }, [router, pathname, search]);
+
   return (
     <div
       className={cn(
@@ -170,6 +184,17 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
           privacyBlur={privacyBlur}
           onPrivacyBlurChange={writeBlurPreference}
           onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
+      {resumeDelete && notebook.vault !== null ? (
+        <DeleteNotebookDialog
+          userId={notebook.vault.userId}
+          resumed
+          onClose={endResumedDelete}
+          onDeleted={async () => {
+            endResumedDelete();
+            await notebook.reload();
+          }}
         />
       ) : null}
     </div>
@@ -455,51 +480,24 @@ function RecoverScreen({ notebook, mode }: { notebook: Notebook; mode: RecoveryM
 
 function StartAgain({ notebook }: { notebook: Notebook }) {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  if (!confirming) {
-    return (
+  return (
+    <>
       <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
         I can’t get it back — start a new notebook
       </Button>
-    );
-  }
-  return (
-    <div className="border-danger-line rounded-md border p-3 text-left text-sm">
-      <p className="text-fg">
-        This deletes every page in your old notebook for good. They cannot be opened by anyone, so
-        nothing is lost that could be recovered.
-      </p>
-      {failure ? (
-        <Alert tone="danger" className="mt-3">
-          {failure}
-        </Alert>
-      ) : null}
-      <div className="mt-3 flex gap-2">
-        <Button
-          size="sm"
-          variant="danger"
-          loading={busy}
-          onClick={async () => {
-            setBusy(true);
-            setFailure(null);
-            try {
-              await notesApi.deleteNotebook();
-              await notebook.reload();
-            } catch (cause) {
-              setFailure(notesError(cause));
-            } finally {
-              setBusy(false);
-            }
+      {confirming && notebook.vault !== null ? (
+        <DeleteNotebookDialog
+          userId={notebook.vault.userId}
+          resumed={false}
+          title="Delete your old notebook?"
+          onClose={() => setConfirming(false)}
+          onDeleted={async () => {
+            setConfirming(false);
+            await notebook.reload();
           }}
-        >
-          Delete and start again
-        </Button>
-        <Button size="sm" onClick={() => setConfirming(false)}>
-          Cancel
-        </Button>
-      </div>
-    </div>
+        />
+      ) : null}
+    </>
   );
 }
 

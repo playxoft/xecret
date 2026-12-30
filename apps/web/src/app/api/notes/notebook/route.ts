@@ -16,6 +16,7 @@ import {
   escrowNotebookKey,
   personalNotes,
 } from '@/server/notes-service';
+import { assertRecentAccountOwner } from '@/server/reauth-service';
 import { authenticatedRoute } from '@/server/route';
 import {
   notebookCreateSchema,
@@ -116,8 +117,19 @@ export const PATCH = authenticatedRoute(async ({ request, principal, services })
 
 export const DELETE = authenticatedRoute(async ({ request, principal, services }) => {
   const notes = personalNotes(principal);
+  if (principal.kind !== 'user') throw errors.forbidden('Only you can delete your notes.');
   await enforceSecretRateLimit(services, principal, 'write');
-  await parseJsonBody(request, notebookDeleteSchema);
+  const body = await parseJsonBody(request, notebookDeleteSchema);
+  // Every page, for good, with the key that opens them: only after this person
+  // signed in again and entered the code emailed to them. The proof is spent
+  // before anything is deleted, so it can never be used twice.
+  await assertRecentAccountOwner(
+    services,
+    principal,
+    body.reauthProof,
+    new Date(),
+    'deleting all your notes',
+  );
   const deleted = await deleteNotebook(services.db, notes.userId);
   return json({ deleted });
 });

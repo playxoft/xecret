@@ -101,12 +101,9 @@ export function resealNotebook(body: {
   return api.post(apiPath.notebookReseal(), body);
 }
 
-export const NOTEBOOK_DELETE_CONFIRMATION = 'delete my notes';
-
-export function deleteNotebook() {
-  return api.delete<{ deleted: number }>(apiPath.notebook(), {
-    confirm: NOTEBOOK_DELETE_CONFIRMATION,
-  });
+/** Spends the one-time proof from signing in again and the emailed code. */
+export function deleteNotebook(reauthProof: string) {
+  return api.delete<{ deleted: number }>(apiPath.notebook(), { reauthProof });
 }
 
 /* ── Organisation settings ─────────────────────────────────────────────────── */
