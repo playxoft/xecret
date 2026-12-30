@@ -151,6 +151,21 @@ export function NotesScreen({ target, heading }: NotesScreenProps) {
     const query = next.toString();
     router.replace(query === '' ? pathname : `${pathname}?${query}`);
   }, [router, pathname, search]);
+  // A different account came back from the sign-in: say so, delete nothing,
+  // and drop the marker so it does not follow every page opened from here.
+  const { toast } = useToast();
+  const strayDelete =
+    search.get(DELETE_NOTES_PARAM) !== null && notebook.vault !== null && !resumeDelete;
+  useEffect(() => {
+    if (!strayDelete) return;
+    toast({
+      title: 'Nothing was deleted',
+      description:
+        'You started deleting your notes, then signed in as a different account. Start again from Settings if you still want to.',
+      variant: 'error',
+    });
+    endResumedDelete();
+  }, [strayDelete, toast, endResumedDelete]);
 
   return (
     <div

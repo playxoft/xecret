@@ -47,7 +47,8 @@ function signInAgainUrl(userId: string): string {
   return `/api/auth/login?${new URLSearchParams({ reauth: '1', next }).toString()}`;
 }
 
-type Step = 'facts' | 'checking' | 'sign-in' | 'code';
+/** `rechecking`: after a refused delete, asked without the effect behind `checking`. */
+type Step = 'facts' | 'checking' | 'rechecking' | 'sign-in' | 'code';
 
 export function DeleteNotebookDialog({
   userId,
@@ -100,6 +101,24 @@ export function DeleteNotebookDialog({
     setAttempt((value) => value + 1);
   }
 
+  /**
+   * After the server refused the delete. Its reason stays on screen. The code
+   * already went into the proof, so a new one is needed whatever happens next;
+   * a spent proof means the attempt is over, and it is back to signing in again.
+   */
+  async function afterRefusedDelete(): Promise<void> {
+    setStep('rechecking');
+    setMfaToken(null);
+    setSent(false);
+    try {
+      const current = await fetchReauthStatus();
+      setStatus(current);
+      setStep(current.signedIn ? 'code' : 'sign-in');
+    } catch {
+      setStep('sign-in');
+    }
+  }
+
   async function sendCode(): Promise<void> {
     if (busy) return;
     setBusy(true);
@@ -140,8 +159,7 @@ export function DeleteNotebookDialog({
       setFailure(errorMessage(cause));
       setCode('');
       setTotp('');
-      // A refusal after the proof was spent needs the check again.
-      if (deleting) check();
+      if (deleting) void afterRefusedDelete();
     } finally {
       setBusy(false);
     }
@@ -167,7 +185,7 @@ export function DeleteNotebookDialog({
             </p>
           ) : null}
 
-          {step === 'checking' ? (
+          {step === 'checking' || step === 'rechecking' ? (
             <div className="text-fg-muted flex items-center gap-2 text-sm">
               <Spinner label="Checking" /> Checking…
             </div>
@@ -234,6 +252,20 @@ export function DeleteNotebookDialog({
                 </>
               )}
             </form>
+          ) : null}
+
+          {/*
+            The way back when this attempt is over — its sign-in has aged out,
+            its guesses are used, or a refused delete spent its proof — all of
+            which the server answers with "sign in again".
+          */}
+          {step === 'code' ? (
+            <a
+              href={signInAgainUrl(userId)}
+              className="text-fg-muted block text-xs font-medium hover:underline"
+            >
+              Start over: sign in again
+            </a>
           ) : null}
         </DialogBody>
         <DialogFooter>
